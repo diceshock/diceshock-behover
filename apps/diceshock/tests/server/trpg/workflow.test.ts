@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { operator, setAccess } from "@/server/services/trpg/access";
 import { mergeTrpgAccount } from "@/server/services/trpg/mergeAccount";
@@ -63,6 +64,31 @@ async function create(
   return session;
 }
 describe("TRPG workflow", () => {
+  it("queues previously unreviewed public sessions without hiding booked ones", async () => {
+    const unbooked = await create();
+    const booked = await create({
+      storeId: "b",
+      tableId: "tb",
+      startsAt: new Date(Date.now() + 86400000 * 4).toISOString(),
+      deadline: new Date(Date.now() + 86400000 * 3).toISOString(),
+    });
+    await joinSession(fixture.db, booked.id, "p1");
+    fixture.sqlite
+      .prepare(
+        "UPDATE trpg_sessions SET changed_by=NULL, revision=1 WHERE id IN (?, ?)",
+      )
+      .run(unbooked.id, booked.id);
+    fixture.sqlite.exec(
+      readFileSync(
+        new URL("../../../../../drizzle/0062_trpg_unreviewed_sessions.sql", import.meta.url),
+        "utf8",
+      ),
+    );
+    await expect(publicSession(fixture.db, unbooked.id)).rejects.toThrow(
+      "场次未发布",
+    );
+    expect((await publicSession(fixture.db, booked.id)).status).toBe("published");
+  });
   it("queues manager submissions and lets managers review their own or other stores' sessions", async () => {
     const staff = await operator(fixture.db, "staff");
     const own = await createSession(
