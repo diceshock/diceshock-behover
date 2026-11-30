@@ -16,8 +16,9 @@ export async function joinSession(db: Database, id: string, userId: string) {
   const result =
     await db.run(sql`INSERT INTO trpg_registrations (id,session_id,user_id,status,created_at)
     SELECT ${crypto.randomUUID()},s.id,${userId},CASE WHEN s.starts_at IS NULL THEN 'interested' ELSE 'pending' END,${now}
-    FROM trpg_sessions s JOIN stores st ON st.id=s.store_id
-    WHERE s.id=${id} AND st.is_active=1 AND s.status='published' AND s.host_id<>${userId}
+    FROM trpg_sessions s LEFT JOIN stores st ON st.id=s.store_id
+    WHERE s.id=${id} AND (s.store_id IS NULL OR st.is_active=1)
+      AND s.status='published' AND s.host_id<>${userId}
       AND (s.deadline IS NULL OR s.deadline>${now})
       AND (s.priority_until IS NULL OR s.priority_until<=${now} OR EXISTS
         (SELECT 1 FROM trpg_registrations r WHERE r.session_id=s.id AND r.user_id=${userId} AND r.status='interested'))
@@ -29,6 +30,10 @@ export async function joinSession(db: Database, id: string, userId: string) {
   if (!result.meta.changes) {
     const booking = await personalBooking(db, id, userId);
     const session = await findSession(db, id);
+    if (session.hostId === userId)
+      throw validationError("registration", "主持人无需报名自己的场次");
+    if (session.status !== "published")
+      throw validationError("registration", "场次尚未发布，暂不能报名");
     if (
       booking &&
       session.status === "published" &&

@@ -270,9 +270,7 @@ export function SessionEditor({
                 {busy && (
                   <span className="loading loading-spinner loading-xs" />
                 )}
-                {t(
-                  canReview && !session ? "trpg.publish" : "trpg.submitReview",
-                )}
+                {t("trpg.submitReview")}
               </button>
               <button type="button" className="btn btn-ghost" onClick={onClose}>
                 {t("common.cancel")}

@@ -50,19 +50,50 @@ async function create(
   overrides: Partial<SessionInput> = {},
   actorId = "admin",
 ) {
-  return createSession(
+  const actor = await operator(fixture.db, actorId);
+  const session = await createSession(
     fixture.db,
-    await operator(fixture.db, actorId),
+    actor,
     input(overrides),
   );
+  if (actorId === "admin") {
+    await transition(fixture.db, actor, session.id, session.revision!, "approve", "");
+    return publicSession(fixture.db, session.id);
+  }
+  return session;
 }
 describe("TRPG workflow", () => {
+  it("queues manager submissions and lets managers review their own or other stores' sessions", async () => {
+    const staff = await operator(fixture.db, "staff");
+    const own = await createSession(
+      fixture.db,
+      staff,
+      input({ hostId: "staff" }),
+    );
+    expect(own.status).toBe("pending");
+    await expect(publicSession(fixture.db, own.id)).rejects.toThrow();
+    await transition(fixture.db, staff, own.id, 1, "approve", "");
+    expect((await publicSession(fixture.db, own.id)).status).toBe("published");
+
+    const other = await create({ storeId: "b", tableId: "tb" }, "host");
+    const queue = await listSessions(fixture.db, { offset: 0, status: "pending" }, staff);
+    expect(queue.items.map((item) => item.id)).toContain(other.id);
+    expect(queue.items.find((item) => item.id === other.id)?.canReview).toBe(true);
+    await transition(fixture.db, staff, other.id, 1, "approve", "");
+    expect((await publicSession(fixture.db, other.id)).status).toBe("published");
+    await expect(
+      transition(fixture.db, staff, other.id, 2, "cancel", "取消"),
+    ).rejects.toThrow("没有该门店的审核权限");
+  });
   it("enforces store permissions and does not expose pending sessions", async () => {
     const session = await create({}, "host");
     await expect(publicSession(fixture.db, session.id)).rejects.toThrow(
       "场次未发布",
     );
     expect((await listSessions(fixture.db, { offset: 0 })).items).toEqual([]);
+    await expect(joinSession(fixture.db, session.id, "p1")).rejects.toThrow(
+      "场次尚未发布",
+    );
     expect(
       (
         await listSessions(
@@ -82,6 +113,31 @@ describe("TRPG workflow", () => {
     await expect(
       roster(fixture.db, session.id, await operator(fixture.db, "outsider")),
     ).rejects.toThrow();
+  });
+  it("accepts intent for an approved session whose store is undecided", async () => {
+    const pending = await createSession(
+      fixture.db,
+      await operator(fixture.db, "host"),
+      input({ storeId: null, tableId: null, startsAt: null, deadline: null }),
+    );
+    await expect(joinSession(fixture.db, pending.id, "p1")).rejects.toThrow(
+      "场次尚未发布",
+    );
+    await transition(
+      fixture.db,
+      await operator(fixture.db, "staff"),
+      pending.id,
+      pending.revision!,
+      "approve",
+      "",
+    );
+    await joinSession(fixture.db, pending.id, "p1");
+    expect((await playerRecords(fixture.db, "p1", false, 0)).items[0].booking?.status).toBe(
+      "interested",
+    );
+    await expect(joinSession(fixture.db, pending.id, "host")).rejects.toThrow(
+      "主持人无需报名",
+    );
   });
   it("reserves the final seat atomically and releases it on withdrawal", async () => {
     const session = await create();
@@ -140,7 +196,7 @@ describe("TRPG workflow", () => {
       fixture.db,
       admin,
       session.id,
-      1,
+      2,
       "ta",
       scheduled.startsAt!,
       scheduled.deadline!,

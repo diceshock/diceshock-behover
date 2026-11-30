@@ -45,6 +45,17 @@ export function TrpgWorkbench() {
     fetchPolicy: "network-only",
     notifyOnNetworkStatusChange: true,
   });
+  async function showPendingAfterSubmit() {
+    setMode("pending");
+    setOffset(0);
+    await refetch({
+      filters: {
+        storeId: storeId || undefined,
+        offset: 0,
+        status: "pending",
+      },
+    });
+  }
   const selected = data?.trpgSessions.items.find((s) => s.id === selectedId);
   const store = data?.trpgStores.find((s) => s.id === storeId);
   const columns = useMemo<ColumnDef<TrpgSessionFieldsFragment, unknown>[]>(
@@ -292,7 +303,7 @@ export function TrpgWorkbench() {
             storeId={selected?.storeId || storeId}
             canReview={selected?.canReview ?? !!store?.canReview}
             session={selected}
-            onSaved={() => refetch()}
+            onSaved={showPendingAfterSubmit}
             onClose={() => setEditing(false)}
           />
         )}
@@ -301,7 +312,7 @@ export function TrpgWorkbench() {
             key="tbd"
             storeId={null}
             canReview={!!data?.trpgStores.some((s) => s.canReview)}
-            onSaved={() => refetch()}
+            onSaved={showPendingAfterSubmit}
             onClose={() => setTbdEditing(false)}
           />
         )}

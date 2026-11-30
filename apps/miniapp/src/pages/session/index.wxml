@@ -33,8 +33,8 @@
     </view>
     <view class="panel">
       <view class="heading">{{session.storeName}}</view>
-      <view>{{session.tableName}}</view>
-      <view class="muted">{{session.address}}</view>
+      <view wx:if="{{session.tableName}}">{{session.tableName}}</view>
+      <view wx:if="{{session.address}}" class="muted">{{session.address}}</view>
       <image wx:if="{{media.image}}" src="{{media.image}}" mode="widthFix" class="store-image" lazy-load bindtap="preview" binderror="imageError" aria-label="门店寻店指引"/>
       <button wx:if="{{session.address}}" bindtap="copyAddress">复制地址</button>
       <button wx:if="{{media.phone}}" bindtap="call">联系门店</button>

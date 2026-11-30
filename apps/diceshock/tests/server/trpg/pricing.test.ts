@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { sessionInput } from "@/shared/trpg/validation";
 import { sessionPricing } from "@/shared/trpg/pricing";
 import { operator } from "@/server/services/trpg/access";
-import { createSession } from "@/server/services/trpg/sessions";
+import { createSession, transition } from "@/server/services/trpg/sessions";
 import { publicSession } from "@/server/services/trpg/queries";
 import { createDatabase } from "./database";
 let fixture: ReturnType<typeof createDatabase>;
@@ -13,6 +13,8 @@ it.each(["commercial", "club", "test"])("persists and returns %s pricing without
  const parsed = sessionInput.parse(input(type));
  expect(parsed.feeCents).toBe(type === "commercial" ? 11800 : 0);
  const session = await createSession(fixture.db, await operator(fixture.db, "admin"), parsed);
+ expect(session.status).toBe("pending");
+ await transition(fixture.db, await operator(fixture.db, "admin"), session.id, 1, "approve", "");
  expect((await publicSession(fixture.db, session.id)).sessionType).toBe(type);
  await expect(createSession(fixture.db, await operator(fixture.db, "admin"), sessionInput.parse({...input(type === "club" ? "test" : "club"), requestId: parsed.requestId}))).rejects.toThrow();
 });

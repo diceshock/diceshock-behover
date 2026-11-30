@@ -23,7 +23,7 @@ export function GuildMailbox() {
     try {
       await task();
       await query.refetch();
-      setMessage("已保存");
+      setMessage("回复已保存，提问者可在小程序公会信箱查看");
     } catch (e) {
       setError(e instanceof Error ? e.message : "操作失败");
     } finally {
@@ -61,11 +61,18 @@ export function GuildMailbox() {
                   );
                 }}
               >
-                <h3 className="font-bold">
-                  {m.kind === "wish" ? "许愿" : "建议"} · {m.nickname}
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-bold">
+                    {m.kind === "wish" ? "许愿" : "建议"} · {m.nickname}
+                  </h3>
+                  <span
+                    className={`badge badge-sm ${m.reply ? "badge-success" : "badge-warning"}`}
+                  >
+                    {m.reply ? "已回复" : "待回复"}
+                  </span>
+                </div>
                 <p className="whitespace-pre-wrap py-3">{m.message}</p>
-                <Field label="回复">
+                <Field label="回复给提问者">
                   <textarea
                     className="textarea w-full"
                     name="reply"
@@ -75,7 +82,7 @@ export function GuildMailbox() {
                   />
                 </Field>
                 <button className="btn" disabled={busy}>
-                  保存回复
+                  {m.reply ? "更新回复" : "回复客人"}
                 </button>
               </form>
             ))}

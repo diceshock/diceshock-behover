@@ -49,6 +49,11 @@ it('keeps private mail isolated and restricts replies and management queries',as
   await expect(services.replyMail(f.db,p,String(list[0].id),'reply')).rejects.toThrow();
   await services.replyMail(f.db,await operator(f.db,'staff'),String(list[0].id),'Thanks');
   expect((await services.mailbox(f.db,p,false,0))[0].reply).toBe('Thanks');
+  await services.sendMail(f.db,await operator(f.db,'p2'),'suggestion','Another private message','mail-2');
+  const managed=await services.mailbox(f.db,await operator(f.db,'staff'),true,0);
+  expect(managed.map(m=>m.reply)).toEqual([null,'Thanks']);
+  expect((await services.mailbox(f.db,p,false,0)).map(m=>m.message)).toEqual(['A private wish']);
+  expect((await services.mailbox(f.db,await operator(f.db,'p2'),false,0)).map(m=>m.message)).toEqual(['Another private message']);
   const r=await executeGraphQL('{trpgMail(managed:true){id message}}',{},ctx('p1'));expect(r.errors?.length).toBeGreaterThan(0);
 });
 it('serves real GraphQL catalog and vouchers, and rejects unauthenticated redemption',async()=>{

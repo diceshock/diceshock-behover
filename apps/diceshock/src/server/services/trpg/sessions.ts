@@ -13,6 +13,7 @@ import {
   requireAnyReviewer,
   requireHost,
   requireReviewer,
+  requireSessionReviewer,
 } from "./access";
 import { findSession, present } from "./queries";
 
@@ -63,7 +64,7 @@ export async function createSession(
   }
   const { startsAt, deadline } = times(input);
   const now = Date.now();
-  const status = canReview(actor, storeId) ? "published" : "pending";
+  const status = "pending";
   // The availability predicate and insert execute as one D1 statement.
   const result = await db.run(sql`INSERT INTO trpg_sessions
     (id,store_id,host_id,table_id,title,description,module_name,game_system,status,starts_at,deadline,
@@ -167,7 +168,9 @@ export async function transition(
   reason: string,
 ) {
   const row = await findSession(db, id);
-  requireReviewer(actor, row.storeId);
+  if (action === "approve" || action === "return")
+    requireSessionReviewer(actor);
+  else requireReviewer(actor, row.storeId);
   if ((action === "return" || action === "cancel") && !reason)
     throw conflict("请填写原因");
   const now = Date.now();
