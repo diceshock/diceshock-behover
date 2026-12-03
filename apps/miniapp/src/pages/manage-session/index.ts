@@ -167,6 +167,12 @@ definePage({
         action,
         reason,
       });
+      if (action === "approve" || action === "return") {
+        wx.navigateBack({
+          fail: () => wx.redirectTo({ url: "/pages/workbench/index" }),
+        });
+        return;
+      }
       await this.load();
     });
   },

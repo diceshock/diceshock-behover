@@ -26,6 +26,7 @@ export const canEnterDashboard = (actor: Operator) =>
   actor.role === "admin" || actor.role === "staff";
 export const canReviewAny = (actor: Operator) =>
   actor.role === "admin" || actor.role === "staff";
+export const canReviewSession = canReviewAny;
 export const canReview = (actor: Operator, storeId: string | null) =>
   storeId === null
     ? canReviewAny(actor)
@@ -144,6 +145,9 @@ export function requireAnyHost(actor: Operator) {
 }
 export function requireAnyReviewer(actor: Operator) {
   if (!canReviewAny(actor)) throw forbidden("没有审核权限");
+}
+export function requireSessionReviewer(actor: Operator) {
+  if (!canReviewSession(actor)) throw forbidden("没有场次审核权限");
 }
 export function requireReviewer(actor: Operator, storeId: string | null) {
   if (!canReview(actor, storeId)) throw forbidden("没有该门店的审核权限");

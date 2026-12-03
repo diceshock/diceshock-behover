@@ -129,7 +129,7 @@ export async function mailbox(
     createdAt: number;
     nickname: string;
   }>(
-    sql`SELECT m.id,m.kind,m.message,m.reply,m.created_at AS createdAt,i.nickname FROM trpg_mail m JOIN user_info i ON i.id=m.user_id WHERE ${managed ? 1 : sql`m.user_id=${actor.id}`} ORDER BY m.created_at DESC,m.id LIMIT 30 OFFSET ${offset}`,
+    sql`SELECT m.id,m.kind,m.message,m.reply,m.created_at AS createdAt,i.nickname FROM trpg_mail m JOIN user_info i ON i.id=m.user_id WHERE ${managed ? 1 : sql`m.user_id=${actor.id}`} ORDER BY ${managed ? sql`m.reply IS NOT NULL,` : sql``} m.created_at DESC,m.id LIMIT 30 OFFSET ${offset}`,
   );
 }
 export async function replyMail(

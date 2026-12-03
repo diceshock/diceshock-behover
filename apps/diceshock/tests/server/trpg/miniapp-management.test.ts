@@ -49,7 +49,6 @@ it('runs the miniapp submit, return, edit, approve workflow with scoped permissi
  expect((await call('transition',{id,revision:1,action:'approve'},'host')).errors?.length).toBeGreaterThan(0);
  f.sqlite.exec("UPDATE trpg_access SET store_id='b' WHERE user_id='staff'");
  expect((await call('managedSession',{id},'staff')).data?.trpgManagedSession).toMatchObject({canReview:true});
- f.sqlite.exec("UPDATE trpg_access SET store_id='a' WHERE user_id='staff'");
  expect((await call('transition',{id,revision:1,action:'return',reason:'补充介绍'},'staff')).errors).toBeUndefined();
  expect((await call('resubmitSession',{id,revision:2,input:{...i,description:'已补充介绍'}},'host')).errors).toBeUndefined();
  expect((await call('transition',{id,revision:3,action:'approve'},'staff')).errors).toBeUndefined();
@@ -62,7 +61,8 @@ it('runs the miniapp submit, return, edit, approve workflow with scoped permissi
 it('validates the client schedule and registration review operations',async()=>{
  const i=input();expect((await call('createSession',{input:i},'staff')).errors).toBeUndefined();
  const id=i.requestId,start=new Date(Date.now()+86400000*3).toISOString(),deadline=new Date(Date.now()+86400000*2).toISOString();
- expect((await call('schedule',{id,revision:1,tableId:'ta',startsAt:start,deadline},'staff')).errors).toBeUndefined();
+ expect((await call('transition',{id,revision:1,action:'approve'},'staff')).errors).toBeUndefined();
+ expect((await call('schedule',{id,revision:2,tableId:'ta',startsAt:start,deadline},'staff')).errors).toBeUndefined();
  expect((await call('join',{id},'p1')).errors).toBeUndefined();
  const roster=await call('roster',{id},'staff');expect(roster.errors).toBeUndefined();
  const registrationId=(roster.data?.trpgRoster as {items:{id:string}[]}).items[0].id;

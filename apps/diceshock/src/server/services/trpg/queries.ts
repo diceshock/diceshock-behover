@@ -24,6 +24,7 @@ import {
   canHost,
   canReview,
   canReviewAny,
+  canReviewSession,
   type Operator,
   requireDirectoryReviewer,
   requireHost,
@@ -149,10 +150,13 @@ export function sessionQuery(db: Database) {
 type Row = Awaited<ReturnType<ReturnType<typeof sessionQuery>["all"]>>[number];
 export function present(row: Row, actor?: Operator) {
   const { hostId, changedBy: _changedBy, heldCount, ...rest } = row;
+  const sessionReview =
+    !!actor && row.status === "pending" && canReviewSession(actor);
   const manage =
-    actor &&
-    canHost(actor, row.storeId) &&
-    (hostId === actor.id || canReview(actor, row.storeId));
+    sessionReview ||
+    (!!actor &&
+      canHost(actor, row.storeId) &&
+      (hostId === actor.id || canReview(actor, row.storeId)));
   return {
     ...rest,
     storeName: row.storeName ?? "地点待定",
@@ -160,7 +164,7 @@ export function present(row: Row, actor?: Operator) {
     reason: manage ? row.reason : null,
     remaining: Math.max(0, row.capacity - heldCount),
     pendingCount: heldCount - row.confirmedCount,
-    canReview: !!actor && canReview(actor, row.storeId),
+    canReview: sessionReview || (!!actor && canReview(actor, row.storeId)),
     canEdit: !!manage && row.status === "returned",
     registrationOpen:
       row.status === "published" &&
@@ -221,6 +225,7 @@ export async function listSessions(
               : sql`0=1`,
           ),
           canReviewAny(actor) ? isNull(sessions.storeId) : sql`0=1`,
+          canReviewSession(actor) ? eq(sessions.status, "pending") : sql`0=1`,
         )
     : and(
         eq(sessions.status, "published"),
@@ -368,8 +373,13 @@ export async function roster(
   offset = 0,
 ) {
   const row = await findSession(db, id);
-  requireHost(actor, row.storeId);
-  if (row.hostId !== actor.id && !canReview(actor, row.storeId))
+  const sessionReview = row.status === "pending" && canReviewSession(actor);
+  if (!sessionReview) requireHost(actor, row.storeId);
+  if (
+    !sessionReview &&
+    row.hostId !== actor.id &&
+    !canReview(actor, row.storeId)
+  )
     throw notFound("场次不存在");
   const entries = await db
     .select({
