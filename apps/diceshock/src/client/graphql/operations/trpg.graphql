@@ -48,6 +48,8 @@ query TrpgDashboard($filters: TrpgFilters) {
     id
     nickname
     admin
+    canManage
+    canHost
   }
 }
 

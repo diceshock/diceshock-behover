@@ -58,6 +58,8 @@ export function TrpgWorkbench() {
   }
   const selected = data?.trpgSessions.items.find((s) => s.id === selectedId);
   const store = data?.trpgStores.find((s) => s.id === storeId);
+  const canManage = data?.trpgProfile.canManage;
+  const canHost = data?.trpgProfile.canHost;
   const columns = useMemo<ColumnDef<TrpgSessionFieldsFragment, unknown>[]>(
     () => [
       { accessorKey: "title", header: t("trpg.title"), size: 240 },
@@ -95,7 +97,7 @@ export function TrpgWorkbench() {
   return (
     <div className="flex-1 overflow-auto">
       <div className="mx-auto flex w-full max-w-screen-2xl flex-col gap-4 p-4 md:p-6">
-        {data?.trpgStores.some((s) => s.canReview) && <ManagementNav />}
+        {canManage && <ManagementNav />}
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold">{t("trpgOps.schedule")}</h1>
@@ -119,7 +121,9 @@ export function TrpgWorkbench() {
                 setTbdEditing(false);
               }}
             >
-              <option value="">{t("trpg.allStores")}</option>
+              <option value="">
+                {t(canManage ? "store.allStores" : "trpg.allStores")}
+              </option>
               {data?.trpgStores.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -143,7 +147,7 @@ export function TrpgWorkbench() {
             <button
               type="button"
               className="btn"
-              disabled={loading}
+              disabled={loading || !canHost}
               onClick={() => {
                 setSelectedId("");
                 setEditing(false);
@@ -279,7 +283,7 @@ export function TrpgWorkbench() {
             />
           </div>
         )}
-        {!storeId && (
+        {!storeId && !!data?.trpgStores.length && (
           <p className="text-sm text-base-content/70">
             {t("trpgOps.selectStoreToCreate")}
           </p>
@@ -294,8 +298,10 @@ export function TrpgWorkbench() {
             {t("common.retry")}
           </button>
         )}
-        {!loading && !error && data?.trpgStores.length === 0 && (
-          <div className="alert">{t("trpg.noAccess")}</div>
+        {!loading && !error && data && !data.trpgStores.length && (
+          <div className="alert">
+            {t(canHost ? "trpg.noAvailableStores" : "trpg.noAccess")}
+          </div>
         )}
         {editing && (selected || storeId) && (
           <SessionEditor
@@ -311,7 +317,7 @@ export function TrpgWorkbench() {
           <SessionEditor
             key="tbd"
             storeId={null}
-            canReview={!!data?.trpgStores.some((s) => s.canReview)}
+            canReview={!!canManage}
             onSaved={showPendingAfterSubmit}
             onClose={() => setTbdEditing(false)}
           />

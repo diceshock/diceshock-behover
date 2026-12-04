@@ -4,6 +4,7 @@ import { operator, setAccess } from "@/server/services/trpg/access";
 import { mergeTrpgAccount } from "@/server/services/trpg/mergeAccount";
 import {
   listSessions,
+  listStores,
   playerRecords,
   publicSession,
   roster,
@@ -90,7 +91,16 @@ describe("TRPG workflow", () => {
     expect((await publicSession(fixture.db, booked.id)).status).toBe("published");
   });
   it("queues manager submissions and lets managers review their own or other stores' sessions", async () => {
+    fixture.sqlite.prepare("DELETE FROM trpg_access WHERE user_id = ?").run("staff");
     const staff = await operator(fixture.db, "staff");
+    const admin = await operator(fixture.db, "admin");
+    for (const reviewer of [admin, staff]) {
+      expect(reviewer.access).toEqual([]);
+      expect(await listStores(fixture.db, reviewer)).toMatchObject([
+        { id: "a", canReview: true },
+        { id: "b", canReview: true },
+      ]);
+    }
     const own = await createSession(
       fixture.db,
       staff,
