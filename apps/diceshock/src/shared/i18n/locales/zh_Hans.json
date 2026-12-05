@@ -1346,6 +1346,7 @@
     "details": "查看详情",
     "page": "第 {page} 页",
     "noAccess": "暂无授权门店，请联系管理员。",
+    "noAvailableStores": "暂无可选门店。可在「待审核」查看待审场次。",
     "status": {
       "pending": "待审核",
       "returned": "已退回",

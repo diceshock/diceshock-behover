@@ -1257,6 +1257,7 @@
     "details": "Details",
     "page": "Page {page}",
     "noAccess": "No authorized stores. Contact an administrator.",
+    "noAvailableStores": "No stores to select. Open Pending Review to see sessions awaiting review.",
     "status": {
       "pending": "Pending review",
       "returned": "Returned",

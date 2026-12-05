@@ -57,7 +57,7 @@ export type TrpgDashboardQueryVariables = Exact<{
 }>;
 
 
-export type TrpgDashboardQuery = { trpgStores: Array<{ id: string, name: string, canReview: boolean }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, storeId: string | null, storeName: string, address: string | null, tableId: string | null, tableName: string | null, hostName: string, title: string, description: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, capacity: number, minimum: number, timeHint: string, tags: Array<string>, revision: number | null, reason: string | null, confirmedCount: number, interestedCount: number, pendingCount: number, remaining: number, canReview: boolean, canEdit: boolean, registrationOpen: boolean }> }, trpgProfile: { id: string, nickname: string, admin: boolean } };
+export type TrpgDashboardQuery = { trpgStores: Array<{ id: string, name: string, canReview: boolean }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, storeId: string | null, storeName: string, address: string | null, tableId: string | null, tableName: string | null, hostName: string, title: string, description: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, capacity: number, minimum: number, timeHint: string, tags: Array<string>, revision: number | null, reason: string | null, confirmedCount: number, interestedCount: number, pendingCount: number, remaining: number, canReview: boolean, canEdit: boolean, registrationOpen: boolean }> }, trpgProfile: { id: string, nickname: string, admin: boolean, canManage: boolean, canHost: boolean } };
 
 export type TrpgResourcesQueryVariables = Exact<{
   storeId: string | number;
@@ -275,6 +275,8 @@ export const TrpgDashboardDocument = gql`
     id
     nickname
     admin
+    canManage
+    canHost
   }
 }
     ${TrpgSessionFieldsFragmentDoc}`;
