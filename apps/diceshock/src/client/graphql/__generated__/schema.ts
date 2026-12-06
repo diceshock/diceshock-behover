@@ -17,12 +17,17 @@ export type Active = {
   boardGames: Array<BoardGameSummary>;
   content?: Maybe<Scalars['String']['output']>;
   createdAt?: Maybe<Scalars['String']['output']>;
-  creator?: Maybe<UserProfile>;
+  creator?: Maybe<PublicUser>;
   creatorId: Scalars['ID']['output'];
   date: Scalars['String']['output'];
+  format?: Maybe<Scalars['String']['output']>;
+  hiddenAt?: Maybe<Scalars['String']['output']>;
+  hiddenReason?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   isGame: Scalars['Boolean']['output'];
+  isOfficial: Scalars['Boolean']['output'];
   isSystemRecommended: Scalars['Boolean']['output'];
+  kind: Scalars['String']['output'];
   maxPlayers: Scalars['Int']['output'];
   registrations: Array<ActiveRegistration>;
   storeId?: Maybe<Scalars['ID']['output']>;
@@ -42,10 +47,12 @@ export type ActiveFilterInput = {
   creator?: InputMaybe<Scalars['String']['input']>;
   dateFrom?: InputMaybe<Scalars['String']['input']>;
   dateTo?: InputMaybe<Scalars['String']['input']>;
+  kind?: InputMaybe<Scalars['String']['input']>;
   pagination?: InputMaybe<CursorPaginationInput>;
   search?: InputMaybe<Scalars['String']['input']>;
   sortBy?: InputMaybe<Scalars['String']['input']>;
   sortOrder?: InputMaybe<SortOrder>;
+  source?: InputMaybe<Scalars['String']['input']>;
   status?: InputMaybe<Array<Scalars['String']['input']>>;
   store?: InputMaybe<Scalars['String']['input']>;
   type?: InputMaybe<Scalars['String']['input']>;
@@ -53,6 +60,7 @@ export type ActiveFilterInput = {
 
 export type ActiveListInput = {
   dateRange?: InputMaybe<ActiveDateRange>;
+  kind?: InputMaybe<Scalars['String']['input']>;
   pagination?: InputMaybe<CursorPaginationInput>;
   showExpired?: InputMaybe<Scalars['Boolean']['input']>;
   storeId?: InputMaybe<Scalars['ID']['input']>;
@@ -94,6 +102,7 @@ export type ActiveParticipantsChangedPayload = {
 export type ActiveRegistration = {
   __typename?: 'ActiveRegistration';
   activeId: Scalars['ID']['output'];
+  avatarUrl?: Maybe<Scalars['String']['output']>;
   createdAt?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   isWatching: Scalars['Boolean']['output'];
@@ -189,6 +198,7 @@ export type BoardGameSummary = {
   bestPlayerNum?: Maybe<Scalars['String']['output']>;
   category?: Maybe<Scalars['String']['output']>;
   content?: Maybe<Scalars['String']['output']>;
+  coverUrl?: Maybe<Scalars['String']['output']>;
   engName?: Maybe<Scalars['String']['output']>;
   gstoneId?: Maybe<Scalars['Int']['output']>;
   gstoneRating?: Maybe<Scalars['Float']['output']>;
@@ -246,7 +256,9 @@ export type CreateActiveInput = {
   boardGameId?: InputMaybe<Scalars['ID']['input']>;
   content?: InputMaybe<Scalars['String']['input']>;
   date: Scalars['String']['input'];
+  format?: InputMaybe<Scalars['String']['input']>;
   isGame?: InputMaybe<Scalars['Boolean']['input']>;
+  kind?: InputMaybe<Scalars['String']['input']>;
   maxPlayers: Scalars['Int']['input'];
   storeId?: InputMaybe<Scalars['ID']['input']>;
   time?: InputMaybe<Scalars['String']['input']>;
@@ -729,6 +741,7 @@ export type Mutation = {
   gszRegister: GszCustomer;
   gszScoreAdd: MahjongMatch;
   gszScoreUpdate: MahjongMatch;
+  hideActive: Active;
   joinActive: ActiveRegistration;
   joinTrpgSession: OperationResult;
   leaveActive?: Maybe<Active>;
@@ -758,6 +771,7 @@ export type Mutation = {
   renameMediaObject: MediaObject;
   replyTrpgMail: OperationResult;
   requestSmsCode: SmsCodeResult;
+  restoreActive: Active;
   restorePricingSnapshot: PricingSnapshot;
   restoreWechatMenuSnapshot: WechatMenuSnapshot;
   resubmitTrpgSession: OperationResult;
@@ -798,6 +812,7 @@ export type Mutation = {
   updateProfile: UserInfoUpdateResult;
   updateShortlinkExpiry: Shortlink;
   updateTable: Table;
+  updateTrpgNickname: OperationResult;
   updateUser: UserProfile;
   updateUserRole: UserProfile;
   upsertBusinessCard: BusinessCard;
@@ -986,6 +1001,12 @@ export type MutationGszScoreUpdateArgs = {
 };
 
 
+export type MutationHideActiveArgs = {
+  id: Scalars['ID']['input'];
+  reason?: InputMaybe<Scalars['String']['input']>;
+};
+
+
 export type MutationJoinActiveArgs = {
   input: JoinActiveInput;
 };
@@ -1131,6 +1152,11 @@ export type MutationReplyTrpgMailArgs = {
 
 export type MutationRequestSmsCodeArgs = {
   input: RequestSmsCodeInput;
+};
+
+
+export type MutationRestoreActiveArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -1361,6 +1387,11 @@ export type MutationUpdateShortlinkExpiryArgs = {
 
 export type MutationUpdateTableArgs = {
   input: UpdateTableInput;
+};
+
+
+export type MutationUpdateTrpgNicknameArgs = {
+  nickname: Scalars['String']['input'];
 };
 
 
@@ -1646,6 +1677,13 @@ export enum PricingSnapshotStatus {
   Published = 'PUBLISHED'
 }
 
+export type PublicUser = {
+  __typename?: 'PublicUser';
+  avatarUrl?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  nickname: Scalars['String']['output'];
+};
+
 export type PublishArticleInput = {
   /** If true, immediately publish after creating draft */
   autoPublish?: InputMaybe<Scalars['Boolean']['input']>;
@@ -1687,6 +1725,7 @@ export type Query = {
   mediaObjects: MediaListResult;
   membershipPlansByUser: Array<MembershipPlan>;
   myActiveOccupancies: Array<ActiveOccupancySummary>;
+  myActives: Array<Active>;
   myBadges: Array<UserBadge>;
   myBusinessCard?: Maybe<BusinessCard>;
   myMahjongMatches: Array<MahjongMatch>;
@@ -1722,6 +1761,7 @@ export type Query = {
   trpgMemberHistory: TrpgSessionPage;
   trpgMembers: Array<TrpgMember>;
   trpgMyRecords: TrpgSessionPage;
+  trpgParticipants: Array<TrpgPublicParticipant>;
   trpgProfile: TrpgProfile;
   trpgRewards: Array<TrpgReward>;
   trpgRoster: TrpgRosterPage;
@@ -2004,6 +2044,7 @@ export type QueryTrpgHostsArgs = {
 
 
 export type QueryTrpgMailArgs = {
+  kind?: InputMaybe<Scalars['String']['input']>;
   managed?: InputMaybe<Scalars['Boolean']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
 };
@@ -2030,6 +2071,11 @@ export type QueryTrpgMembersArgs = {
 export type QueryTrpgMyRecordsArgs = {
   archive?: InputMaybe<Scalars['Boolean']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryTrpgParticipantsArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -2515,12 +2561,20 @@ export type TrpgMember = {
 export type TrpgProfile = {
   __typename?: 'TrpgProfile';
   admin: Scalars['Boolean']['output'];
+  avatarUrl?: Maybe<Scalars['String']['output']>;
   balanceCents: Scalars['Int']['output'];
   canHost: Scalars['Boolean']['output'];
   canManage: Scalars['Boolean']['output'];
   id: Scalars['ID']['output'];
   nickname: Scalars['String']['output'];
   points: Scalars['Int']['output'];
+};
+
+export type TrpgPublicParticipant = {
+  __typename?: 'TrpgPublicParticipant';
+  avatarUrl?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  nickname: Scalars['String']['output'];
 };
 
 export type TrpgReward = {
@@ -2665,6 +2719,7 @@ export type UpdateActiveInput = {
   boardGameId?: InputMaybe<Scalars['ID']['input']>;
   content?: InputMaybe<Scalars['String']['input']>;
   date?: InputMaybe<Scalars['String']['input']>;
+  format?: InputMaybe<Scalars['String']['input']>;
   id: Scalars['ID']['input'];
   isGame?: InputMaybe<Scalars['Boolean']['input']>;
   maxPlayers?: InputMaybe<Scalars['Int']['input']>;

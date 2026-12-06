@@ -41,10 +41,12 @@ function ActiveEditorPage() {
     date: "",
     time: "",
     maxPlayers: 1,
+    format: "",
     boardGameId: "",
     content: "",
     isGame: true,
   });
+  const [activeKind, setActiveKind] = useState("board");
   const updateForm = (recipe: (draft: typeof form) => void) =>
     setForm(produce(recipe));
 
@@ -57,11 +59,16 @@ function ActiveEditorPage() {
     variables: { id },
     onCompleted: (res) => {
       const active = res.managedActive;
+      setActiveKind(active.kind ?? "board");
       setForm({
         title: active.title,
         date: active.date,
         time: active.time ?? "",
         maxPlayers: active.maxPlayers,
+        format: (active.format ?? (active.kind === "mahjong" ? "东风" : "")) as
+          | ""
+          | "东风"
+          | "半庄",
         boardGameId: active.boardGameId ?? "",
         content: active.content ?? "",
         isGame: active.isGame ?? true,
@@ -133,8 +140,16 @@ function ActiveEditorPage() {
 
       setSubmitting(true);
       try {
-        const { title, date, time, maxPlayers, boardGameId, content, isGame } =
-          result.data;
+        const {
+          title,
+          date,
+          time,
+          maxPlayers,
+          format,
+          boardGameId,
+          content,
+          isGame,
+        } = result.data;
         await updateActiveMutation({
           variables: {
             input: {
@@ -143,6 +158,7 @@ function ActiveEditorPage() {
               date,
               time: time || null,
               maxPlayers,
+              format: format || null,
               boardGameId: boardGameId?.trim() || null,
               content: content?.trim() || null,
               isGame,
@@ -287,6 +303,31 @@ function ActiveEditorPage() {
                   required
                 />
               </label>
+
+              <label className="flex flex-col gap-2">
+                <span className="label text-sm font-semibold">玩法</span>
+                <div className="input input-bordered w-full flex items-center">
+                  {activeKind === "mahjong" ? "日麻" : "桌游"}
+                </div>
+              </label>
+
+              {activeKind === "mahjong" && (
+                <label className="flex flex-col gap-2">
+                  <span className="label text-sm font-semibold">日麻玩法</span>
+                  <select
+                    className="select select-bordered w-full"
+                    value={form.format}
+                    onChange={(e) =>
+                      updateForm((d) => {
+                        d.format = e.target.value as "" | "东风" | "半庄";
+                      })
+                    }
+                  >
+                    <option value="东风">东风</option>
+                    <option value="半庄">半庄</option>
+                  </select>
+                </label>
+              )}
 
               <label className="flex flex-col gap-2">
                 <span className="label text-sm font-semibold">

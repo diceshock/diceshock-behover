@@ -35,6 +35,7 @@ export const trpgMemberResolvers: ResolverMap = {
         await actor(ctx),
         !!args.managed,
         parse(offset, args.offset),
+        parse(z.enum(["suggestion", "wish", "report"]).optional(), args.kind),
       ),
   },
   Mutation: {
@@ -75,7 +76,7 @@ export const trpgMemberResolvers: ResolverMap = {
     sendTrpgMail: async (_, args, ctx) => {
       const input = parse(
         z.object({
-          kind: z.enum(["suggestion", "wish"]),
+          kind: z.enum(["suggestion", "wish", "report"]),
           message: z.string().trim().min(2).max(2000),
           requestId: id,
         }),

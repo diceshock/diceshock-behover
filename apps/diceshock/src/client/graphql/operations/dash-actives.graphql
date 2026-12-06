@@ -4,9 +4,14 @@ query ManagedActives($filter: ActiveFilterInput) {
     creatorId
     creator {
       id
-      name
+      nickname
     }
     title
+    kind
+    format
+    isOfficial
+    hiddenAt
+    hiddenReason
     boardGameId
     boardGame {
       id
@@ -38,9 +43,14 @@ query ManagedActive($id: ID!) {
     creatorId
     creator {
       id
-      name
+      nickname
     }
     title
+    kind
+    format
+    isOfficial
+    hiddenAt
+    hiddenReason
     boardGameId
     boardGame {
       id
@@ -94,5 +104,20 @@ mutation UpdateActive($input: UpdateActiveInput!) {
 mutation RemoveActiveRegistration($registrationId: ID!) {
   removeActiveRegistration(registrationId: $registrationId) {
     id
+  }
+}
+
+mutation HideActive($id: ID!, $reason: String) {
+  hideActive(id: $id, reason: $reason) {
+    id
+    hiddenAt
+    hiddenReason
+  }
+}
+
+mutation RestoreActive($id: ID!) {
+  restoreActive(id: $id) {
+    id
+    hiddenAt
   }
 }

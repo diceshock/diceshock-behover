@@ -206,10 +206,17 @@ type ActiveRegistration {
   createdAt: String
 }
 
+type PublicUser {
+  id: ID!
+  nickname: String!
+  avatarUrl: String
+}
+
 type Active {
   id: ID!
   creatorId: ID!
-  creator: UserProfile
+  creator: PublicUser
+  isOfficial: Boolean!
   title: String!
   kind: String!
   format: String
@@ -224,6 +231,8 @@ type Active {
   isGame: Boolean!
   isSystemRecommended: Boolean!
   registrations: [ActiveRegistration!]!
+  hiddenAt: String
+  hiddenReason: String
   createdAt: String
   updatedAt: String
 }
@@ -284,7 +293,9 @@ extend type Mutation {
   createActive(input: CreateActiveInput!): Active! # @auth(role: CUSTOMER)
   joinActive(input: JoinActiveInput!): ActiveRegistration! # @auth(role: CUSTOMER)
   leaveActive(activeId: ID!): Active # @auth(role: CUSTOMER)
-  updateActive(input: UpdateActiveInput!): Active! # @auth(role: STAFF)
+  updateActive(input: UpdateActiveInput!): Active!
+  hideActive(id: ID!, reason: String): Active!
+  restoreActive(id: ID!): Active! # @auth(role: STAFF)
   removeActive(id: ID!): Active! # @auth(role: STAFF)
   removeActiveRegistration(registrationId: ID!): ActiveRegistration! # @auth(role: STAFF)
   batchRemoveActives(ids: [ID!]!): [Active!]! # @auth(role: STAFF)
@@ -1514,6 +1525,8 @@ input ActiveFilterInput {
   store: String
   type: String
   creator: String
+  kind: String
+  source: String
   dateFrom: String
   dateTo: String
   sortBy: String
@@ -1858,7 +1871,7 @@ input TrpgRewardInput { id: ID! title: String! description: String! cover: Strin
 extend type Query {
   trpgRewards(managed: Boolean = false): [TrpgReward!]!
   trpgVouchers(offset: Int = 0): [TrpgVoucher!]!
-  trpgMail(managed: Boolean = false, offset: Int = 0): [TrpgMail!]!
+  trpgMail(managed: Boolean = false, offset: Int = 0, kind: String): [TrpgMail!]!
 }
 extend type Mutation {
   saveTrpgReward(input: TrpgRewardInput!): OperationResult!

@@ -83,10 +83,7 @@ definePage({
           active.kind === "mahjong"
             ? `日麻 · ${active.format ?? "东风"}`
             : "桌游",
-        sourceLabel:
-          active.creator?.role === "ADMIN" || active.creator?.role === "STAFF"
-            ? "官方发布"
-            : "玩家发起",
+        sourceLabel: active.isOfficial ? "官方发布" : "玩家发起",
         participants,
         joined: active.registrations.some(
           (person) => person.userId === profileId,
@@ -133,7 +130,7 @@ definePage({
   report() {
     const title = this.data.active?.title ?? "";
     wx.navigateTo({
-      url: `/pages/mailbox/index?report=${encodeURIComponent(title)}`,
+      url: `/pages/mailbox/index?report=${encodeURIComponent(title)}&id=${encodeURIComponent(this.activeId)}`,
     });
   },
   join() {

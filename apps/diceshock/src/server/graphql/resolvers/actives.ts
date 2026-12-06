@@ -217,20 +217,32 @@ function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
     row.boardGame as Record<string, unknown> | null | undefined,
   );
   const creatorRow = row.creator as Record<string, unknown> | null | undefined;
-  // DB roles are lowercase; the GraphQL UserRole enum uses uppercase values.
+  const creatorInfo = creatorRow?.userInfo as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  // Public API: never expose account names or roles, only a display identity.
   const creator = creatorRow
     ? {
-        ...creatorRow,
-        role:
-          typeof creatorRow.role === "string"
-            ? creatorRow.role.toUpperCase()
-            : undefined,
+        id: creatorRow.id,
+        nickname:
+          (typeof creatorInfo?.nickname === "string" && creatorInfo.nickname) ||
+          (typeof creatorRow.name === "string" && creatorRow.name) ||
+          "玩家",
+        avatarUrl:
+          (typeof creatorInfo?.avatar_url === "string" &&
+            creatorInfo.avatar_url) ||
+          (typeof creatorRow.image === "string" && creatorRow.image) ||
+          null,
       }
     : null;
+  const isOfficial =
+    creatorRow?.role === "staff" || creatorRow?.role === "admin";
   return {
     id: row.id,
     creatorId: row.creator_id ?? row.creatorId,
     creator,
+    isOfficial,
     title: row.title,
     kind: row.game_kind ?? row.kind ?? "board",
     format: row.format ?? null,
@@ -249,6 +261,10 @@ function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
     registrations: registrations
       ? registrations.map((r) => toGqlRegistration(r))
       : [],
+    hiddenAt: row.hidden_at
+      ? new Date(row.hidden_at as number).toISOString()
+      : null,
+    hiddenReason: (row.hidden_reason as string | null | undefined) ?? null,
     createdAt: row.create_at
       ? new Date(row.create_at as number).toISOString()
       : null,
@@ -276,7 +292,10 @@ async function fetchActive(
     where: (a, { eq }) => eq(a.id, id),
     with: {
       boardGame: true,
-      creator: { columns: { id: true, name: true, image: true, role: true } },
+      creator: {
+        columns: { id: true, name: true, image: true, role: true },
+        with: { userInfo: { columns: { nickname: true, avatar_url: true } } },
+      },
       registrations: {
         columns: {
           id: true,
@@ -510,7 +529,7 @@ export const activesResolvers = {
         with: { registrations: true },
       });
 
-      if (!active) throw notFound("Active not found");
+      if (!active || active.hidden_at) throw notFound("Active not found");
       if (active.creator_id === ctx.userId) {
         throw validationError(
           "activeId",
@@ -665,6 +684,14 @@ export const activesResolvers = {
 
       if (fields.date !== undefined) validatePlayerDate(fields.date);
       if (fields.maxPlayers !== undefined) {
+        const taken = (
+          (active.registrations ?? []) as Record<string, unknown>[]
+        ).filter((reg) => !reg.is_watching).length;
+        if (fields.maxPlayers < taken)
+          throw validationError(
+            "maxPlayers",
+            `已有 ${taken} 人报名，名额不能少于已报名人数`,
+          );
         if (kind === "mahjong") {
           if (fields.maxPlayers < 3 || fields.maxPlayers > 4)
             throw validationError("maxPlayers", "日麻局需要 3 或 4 人");
@@ -722,6 +749,55 @@ export const activesResolvers = {
       return toGqlActive(updated);
     },
 
+    async hideActive(
+      _source: unknown,
+      args: { id: string; reason?: string | null },
+      ctx: GQLContext,
+    ) {
+      requireAuth(ctx);
+      requireStaff(ctx);
+      const input = zodToGraphQLError(
+        z.object({
+          id: z.string().min(1),
+          reason: z.string().trim().max(200).nullable().optional(),
+        }),
+        args,
+      );
+      const tdb = dbFactory(ctx.env.DB);
+      const [updated] = await tdb
+        .update(activesTable)
+        .set({
+          hidden_at: new Date(),
+          hidden_reason: input.reason?.trim() || null,
+          update_at: new Date(),
+        })
+        .where(drizzle.eq(activesTable.id, input.id))
+        .returning();
+      if (!updated) throw notFound("Active not found");
+      const fresh = await fetchActiveOrThrow(tdb, input.id);
+      return toGqlActive(fresh);
+    },
+    async restoreActive(
+      _source: unknown,
+      args: { id: string },
+      ctx: GQLContext,
+    ) {
+      requireAuth(ctx);
+      requireStaff(ctx);
+      const input = zodToGraphQLError(
+        z.object({ id: z.string().min(1) }),
+        args,
+      );
+      const tdb = dbFactory(ctx.env.DB);
+      const [updated] = await tdb
+        .update(activesTable)
+        .set({ hidden_at: null, hidden_reason: null, update_at: new Date() })
+        .where(drizzle.eq(activesTable.id, input.id))
+        .returning();
+      if (!updated) throw notFound("Active not found");
+      const fresh = await fetchActiveOrThrow(tdb, input.id);
+      return toGqlActive(fresh);
+    },
     async removeActive(
       _source: unknown,
       args: { id: string },
@@ -801,6 +877,9 @@ export const activesResolvers = {
           boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
+            with: {
+              userInfo: { columns: { nickname: true, avatar_url: true } },
+            },
           },
           registrations: {
             columns: {
@@ -839,8 +918,9 @@ export const activesResolvers = {
       const bounds = activeDateBounds(input.dateRange, today);
       const limit = Math.min(input.pagination?.limit ?? 20, 50);
       const rows = await tdb.query.activesTable.findMany({
-        where: (a, { gte, lte, eq, and }) => {
+        where: (a, { gte, lte, eq, and, isNull }) => {
           const conditions: ReturnType<typeof eq>[] = [];
+          conditions.push(isNull(a.hidden_at));
           if (!input.showExpired) conditions.push(gte(a.date, bounds.from));
           if (bounds.to) conditions.push(lte(a.date, bounds.to));
           if (input.storeId) conditions.push(eq(a.store_id, input.storeId));
@@ -853,6 +933,9 @@ export const activesResolvers = {
           boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
+            with: {
+              userInfo: { columns: { nickname: true, avatar_url: true } },
+            },
           },
           registrations: {
             columns: {
@@ -888,6 +971,7 @@ export const activesResolvers = {
       );
       const tdb = dbFactory(ctx.env.DB);
       const row = await fetchActiveOrThrow(tdb, input.id);
+      if (row.hidden_at) throw notFound("Active not found");
       const [enriched] = await withRegistrantProfiles(tdb, [row]);
       return toGqlActive(enriched);
     },
@@ -896,13 +980,17 @@ export const activesResolvers = {
       requireAuth(ctx);
       const tdb = dbFactory(ctx.env.DB);
       const rows = await tdb.query.activesTable.findMany({
-        where: (a, { eq }) => eq(a.creator_id, ctx.userId),
+        where: (a, { eq, and, isNull }) =>
+          and(eq(a.creator_id, ctx.userId), isNull(a.hidden_at)),
         orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
         limit: 50,
         with: {
           boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
+            with: {
+              userInfo: { columns: { nickname: true, avatar_url: true } },
+            },
           },
           registrations: {
             columns: {
@@ -961,6 +1049,8 @@ export const activesResolvers = {
           store?: string | null;
           type?: string | null;
           creator?: string | null;
+          kind?: string | null;
+          source?: string | null;
           sortBy?: string | null;
           sortOrder?: "ASC" | "DESC" | null;
           pagination?: { cursor?: string | null; limit?: number | null } | null;
@@ -981,6 +1071,9 @@ export const activesResolvers = {
             boardGame: true,
             creator: {
               columns: { id: true, name: true, image: true, role: true },
+              with: {
+                userInfo: { columns: { nickname: true, avatar_url: true } },
+              },
             },
             registrations: {
               columns: {
@@ -1013,9 +1106,32 @@ export const activesResolvers = {
       const hasActive = statuses.includes("active");
       const hasExpired = statuses.includes("expired");
 
+      const officialIds =
+        filter.source === "official" || filter.source === "player"
+          ? (
+              await tdb.query.users.findMany({
+                where: (u, { inArray }) =>
+                  inArray(u.role, ["staff", "admin"] as const),
+                columns: { id: true },
+              })
+            ).map((u) => u.id)
+          : [];
+
       const rows = await tdb.query.activesTable.findMany({
-        where: (a, { eq, like, gte, lt, gt, and }) => {
+        where: (a, { eq, like, gte, lt, gt, and, inArray, notInArray }) => {
           const conds: ReturnType<typeof eq>[] = [];
+          if (filter.kind)
+            conds.push(eq(a.game_kind, filter.kind as "board" | "mahjong"));
+          if (filter.source === "official") {
+            conds.push(
+              officialIds.length > 0
+                ? inArray(a.creator_id, officialIds)
+                : eq(a.creator_id, "__none__"),
+            );
+          }
+          if (filter.source === "player" && officialIds.length > 0) {
+            conds.push(notInArray(a.creator_id, officialIds));
+          }
 
           if (filter.search) {
             conds.push(like(a.title, `%${filter.search}%`));
@@ -1066,6 +1182,9 @@ export const activesResolvers = {
           boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
+            with: {
+              userInfo: { columns: { nickname: true, avatar_url: true } },
+            },
           },
           registrations: {
             columns: {

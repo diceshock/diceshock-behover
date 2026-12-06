@@ -152,10 +152,11 @@ fragment ActiveFields on Active {
     playerNum
     bestPlayerNum
   }
+  isOfficial
   creator {
     id
-    name
-    role
+    nickname
+    avatarUrl
   }
   registrations {
     id

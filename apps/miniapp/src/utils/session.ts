@@ -41,6 +41,17 @@ export function localTime(iso: string | null | undefined): string {
     : "时间待定";
 }
 
+/** Fee copy comes from the server's feeCents so prices never drift. */
+export function priceText(cents: number): string {
+  if (!Number.isFinite(cents) || cents <= 0) return "到店支付";
+  const yuan = cents / 100;
+  return `¥${Number.isInteger(yuan) ? yuan : yuan.toFixed(2)} / 人`;
+}
+
+export function priceDetail(cents: number): string {
+  return cents > 0 ? "到场后向门店支付" : "到店按门店价格支付";
+}
+
 export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
   const price = pricingFor(row.sessionType);
   const booking = row.booking ?? null;
@@ -49,8 +60,8 @@ export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
     timeText: localTime(row.startsAt),
     deadlineText: localTime(row.deadline),
     typeText: price.label,
-    feeText: price.summary,
-    feeDetail: price.detail,
+    feeText: priceText(row.feeCents),
+    feeDetail: priceDetail(row.feeCents),
     progressText:
       row.confirmedCount >= row.minimum
         ? "已成团"

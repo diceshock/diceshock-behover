@@ -21,9 +21,10 @@ definePage({
   onLoad(options: Record<string, string | undefined>) {
     const report = options.report;
     if (report) {
+      const activeId = options.id ? `（约局 ID：${options.id}）` : "";
       this.setData({
-        kind: "suggestion",
-        message: `举报约局：${decodeURIComponent(report)}。请说明问题：`,
+        kind: "report",
+        message: `举报约局：${decodeURIComponent(report)}${activeId}。请说明问题：`,
       });
     }
   },

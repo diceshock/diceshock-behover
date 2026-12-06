@@ -27,9 +27,11 @@ import {
   ArticleType,
   SortOrder,
   useBatchRemoveActivesMutation,
+  useHideActiveMutation,
   useManagedActivesQuery,
   usePublishArticleToWechatMutation,
   useRemoveActiveMutation,
+  useRestoreActiveMutation,
 } from "@/client/graphql/__generated__";
 import { useIsMobile } from "@/client/hooks/useIsMobile";
 import {
@@ -91,6 +93,9 @@ function RouteComponent() {
     [filters, query],
   );
 
+  const [kindFilter, setKindFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+
   const filter = useMemo<ActiveFilterInput>(() => {
     const input: ActiveFilterInput = {};
     if (gqlVars.search) input.search = gqlVars.search as string;
@@ -103,6 +108,8 @@ function RouteComponent() {
     if (gqlVars.store) input.store = gqlVars.store as string;
     if (gqlVars.dateFrom) input.dateFrom = gqlVars.dateFrom as string;
     if (gqlVars.dateTo) input.dateTo = gqlVars.dateTo as string;
+    if (kindFilter) input.kind = kindFilter;
+    if (sourceFilter) input.source = sourceFilter;
 
     if (gqlVars.sortBy) {
       input.sortBy = gqlVars.sortBy as string;
@@ -115,7 +122,7 @@ function RouteComponent() {
 
     input.pagination = { limit: BATCH_SIZE };
     return input;
-  }, [gqlVars, sorting]);
+  }, [gqlVars, sorting, kindFilter, sourceFilter]);
 
   const { data, loading, error, refetch, fetchMore, networkStatus } =
     useManagedActivesQuery({
@@ -143,6 +150,31 @@ function RouteComponent() {
   const [removeActiveMutation] = useRemoveActiveMutation({
     refetchQueries: ["ManagedActives"],
   });
+  const [hideActiveMutation] = useHideActiveMutation({
+    refetchQueries: ["ManagedActives"],
+  });
+  const [restoreActiveMutation] = useRestoreActiveMutation({
+    refetchQueries: ["ManagedActives"],
+  });
+
+  const toggleHidden = async (row: ActiveItem) => {
+    try {
+      if (row.hiddenAt) {
+        if (!window.confirm(`恢复上架「${row.title}」？`)) return;
+        await restoreActiveMutation({ variables: { id: row.id } });
+        msg.success("已恢复上架");
+        return;
+      }
+      const reason = window.prompt("下架原因（可留空）", "门店下架");
+      if (reason === null) return;
+      await hideActiveMutation({
+        variables: { id: row.id, reason: reason.trim() || null },
+      });
+      msg.success("已下架，玩家端不再显示");
+    } catch (e) {
+      msg.error(e instanceof Error ? e.message : "操作失败");
+    }
+  };
   const [batchRemoveActivesMutation] = useBatchRemoveActivesMutation({
     refetchQueries: ["ManagedActives"],
   });
@@ -361,6 +393,40 @@ function RouteComponent() {
           ),
       },
       {
+        accessorKey: "kind",
+        size: 110,
+        header: "玩法",
+        cell: ({ row }) =>
+          row.original.kind === "mahjong" ? (
+            <span className="badge badge-warning badge-sm">
+              日麻 · {row.original.format ?? "东风"}
+            </span>
+          ) : (
+            <span className="badge badge-info badge-sm">桌游</span>
+          ),
+      },
+      {
+        accessorKey: "boardGame",
+        size: 160,
+        header: "桌游",
+        cell: ({ row }) => (
+          <span className="text-sm">
+            {row.original.boardGame?.schName ?? "—"}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "isOfficial",
+        size: 80,
+        header: "来源",
+        cell: ({ row }) =>
+          row.original.isOfficial ? (
+            <span className="badge badge-ghost badge-sm">官方</span>
+          ) : (
+            <span className="badge badge-success badge-sm">玩家</span>
+          ),
+      },
+      {
         accessorKey: "date",
         header: t("dashActives.date"),
         size: 155,
@@ -390,13 +456,22 @@ function RouteComponent() {
         accessorKey: "creator",
         size: 110,
         header: t("dashActives.creator"),
-        cell: ({ row }) => row.original.creator?.name ?? "—",
+        cell: ({ row }) => row.original.creator?.nickname ?? "—",
       },
       {
         accessorKey: "status",
         size: 125,
         header: t("dashActives.status"),
         cell: ({ row }) => {
+          if (row.original.hiddenAt)
+            return (
+              <span
+                className="badge badge-error badge-sm"
+                title={row.original.hiddenReason ?? "门店下架"}
+              >
+                已下架
+              </span>
+            );
           const isExpired = row.original.date < shanghaiToday;
           return isExpired ? (
             <span className="badge badge-ghost badge-sm">
@@ -436,6 +511,32 @@ function RouteComponent() {
           {t("dashActives.refresh")}
         </button>
       </header>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2">
+          <span className="text-base-content/70">玩法</span>
+          <select
+            className="select select-sm select-bordered"
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value)}
+          >
+            <option value="">全部</option>
+            <option value="board">桌游</option>
+            <option value="mahjong">日麻</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2">
+          <span className="text-base-content/70">来源</span>
+          <select
+            className="select select-sm select-bordered"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+          >
+            <option value="">全部</option>
+            <option value="official">官方</option>
+            <option value="player">玩家</option>
+          </select>
+        </label>
+      </div>
       <ActiveFilters filters={filters} query={query} onChange={changeFilters} />
       <div
         className="flex flex-wrap items-center justify-between gap-2 text-sm text-base-content/70"
@@ -556,6 +657,15 @@ function RouteComponent() {
                     <li>
                       <button
                         type="button"
+                        onClick={() => void toggleHidden(row)}
+                      >
+                        <TrashIcon className="size-4" />
+                        {row.hiddenAt ? "恢复上架" : "下架"}
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        type="button"
                         className="text-error"
                         onClick={() => openDeleteDialog(row)}
                       >
@@ -583,6 +693,13 @@ function RouteComponent() {
                     aria-label={`发布到微信: ${row.title}`}
                   >
                     <PaperPlaneTiltIcon className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => void toggleHidden(row)}
+                  >
+                    {row.hiddenAt ? "恢复上架" : "下架"}
                   </button>
                   <button
                     type="button"

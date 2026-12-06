@@ -38,6 +38,8 @@ const leave = activesResolvers.Mutation.leaveActive as unknown as Resolver;
 const list = activesResolvers.Query.actives as unknown as Resolver;
 const detail = activesResolvers.Query.active as unknown as Resolver;
 const mine = activesResolvers.Query.myActives as unknown as Resolver;
+const hide = activesResolvers.Mutation.hideActive as unknown as Resolver;
+const restore = activesResolvers.Mutation.restoreActive as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -215,6 +217,85 @@ describe("player-organized actives", () => {
     await expect(createBoard({ boardGameId: "missing" })).rejects.toThrow(
       "桌游不存在",
     );
+  });
+
+  it("11 | refuses to shrink below the joined players", async () => {
+    const active = await createBoard({ maxPlayers: 4 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "carol" }),
+    );
+    await expect(
+      update(
+        null,
+        { input: { id: active.id, maxPlayers: 2 } },
+        context(),
+      ),
+    ).rejects.toThrow("已有 3 人报名");
+    const shrunk = (await update(
+      null,
+      { input: { id: active.id, maxPlayers: 3 } },
+      context(),
+    )) as Record<string, unknown>;
+    expect(shrunk.maxPlayers).toBe(3);
+  });
+
+  it("12 | hides an active from public lists and blocks joining", async () => {
+    const active = await createBoard();
+    const staffCtx = context({ userId: "staff", role: "staff" });
+    await hide(null, { id: active.id, reason: "门店下架" }, staffCtx);
+    const publicList = (await list(null, { input: {} }, context())) as {
+      items: Array<Record<string, unknown>>;
+    };
+    expect(publicList.items.map((item) => item.id)).not.toContain(active.id);
+    await expect(
+      detail(null, { id: active.id }, context()),
+    ).rejects.toThrow("Active not found");
+    await expect(
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "bob" }),
+      ),
+    ).rejects.toThrow("Active not found");
+    await restore(null, { id: active.id }, staffCtx);
+    const restored = (await detail(
+      null,
+      { id: active.id },
+      context(),
+    )) as Record<string, unknown>;
+    expect(restored.id).toBe(active.id);
+  });
+
+  it("13 | returns a public creator identity and official flag", async () => {
+    const playerActive = await createBoard();
+    const playerDetail = (await detail(
+      null,
+      { id: playerActive.id },
+      context(),
+    )) as Record<string, unknown>;
+    const playerCreator = playerDetail.creator as Record<string, unknown>;
+    expect(playerCreator.nickname).toBe("Alice");
+    expect(playerCreator).not.toHaveProperty("role");
+    expect(playerDetail.isOfficial).toBe(false);
+
+    const official = (await create(
+      null,
+      { input: boardInput({ title: "official group" }) },
+      context({ userId: "staff", role: "staff" }),
+    )) as Record<string, unknown>;
+    const officialDetail = (await detail(
+      null,
+      { id: official.id },
+      context(),
+    )) as Record<string, unknown>;
+    expect(officialDetail.isOfficial).toBe(true);
   });
 
   it("9 | rejects joining a full group", async () => {

@@ -192,6 +192,8 @@ export const activesTable = sqlite.sqliteTable(
     is_system_recommended: sqlite
       .integer("is_system_recommended", { mode: "boolean" })
       .$default(() => false),
+    hidden_at: sqlite.integer("hidden_at", { mode: "timestamp_ms" }),
+    hidden_reason: sqlite.text("hidden_reason"),
     create_at: sqlite
       .integer("create_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),

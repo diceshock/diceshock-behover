@@ -19,10 +19,12 @@ export type ActiveFilterInput = {
   creator?: string | null | undefined;
   dateFrom?: string | null | undefined;
   dateTo?: string | null | undefined;
+  kind?: string | null | undefined;
   pagination?: CursorPaginationInput | null | undefined;
   search?: string | null | undefined;
   sortBy?: string | null | undefined;
   sortOrder?: SortOrder | null | undefined;
+  source?: string | null | undefined;
   status?: Array<string> | null | undefined;
   store?: string | null | undefined;
   type?: string | null | undefined;
@@ -30,6 +32,7 @@ export type ActiveFilterInput = {
 
 export type ActiveListInput = {
   dateRange?: ActiveDateRange | null | undefined;
+  kind?: string | null | undefined;
   pagination?: CursorPaginationInput | null | undefined;
   showExpired?: boolean | null | undefined;
   storeId?: string | number | null | undefined;
@@ -76,7 +79,9 @@ export type CreateActiveInput = {
   boardGameId?: string | number | null | undefined;
   content?: string | null | undefined;
   date: string;
+  format?: string | null | undefined;
   isGame?: boolean | null | undefined;
+  kind?: string | null | undefined;
   maxPlayers: number;
   storeId?: string | number | null | undefined;
   time?: string | null | undefined;
@@ -387,6 +392,7 @@ export type UpdateActiveInput = {
   boardGameId?: string | number | null | undefined;
   content?: string | null | undefined;
   date?: string | null | undefined;
+  format?: string | null | undefined;
   id: string | number;
   isGame?: boolean | null | undefined;
   maxPlayers?: number | null | undefined;
@@ -494,14 +500,14 @@ export type GetActivesQueryVariables = Exact<{
 }>;
 
 
-export type GetActivesQuery = { actives: { items: Array<{ id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, name: string | null, nickname: string | null, uid: string | null, image: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> }>, pageInfo: { offset: number, limit: number, total: number | null, nextCursor: string | null, hasMore: boolean } } };
+export type GetActivesQuery = { actives: { items: Array<{ id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> }>, pageInfo: { offset: number, limit: number, total: number | null, nextCursor: string | null, hasMore: boolean } } };
 
 export type GetActiveQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetActiveQuery = { active: { id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, name: string | null, nickname: string | null, uid: string | null, image: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> } };
+export type GetActiveQuery = { active: { id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> } };
 
 export type JoinActiveMutationVariables = Exact<{
   activeId: string | number;
@@ -593,14 +599,14 @@ export type ManagedActivesQueryVariables = Exact<{
 }>;
 
 
-export type ManagedActivesQuery = { managedActives: Array<{ id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, name: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> }> };
+export type ManagedActivesQuery = { managedActives: Array<{ id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> }> };
 
 export type ManagedActiveQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type ManagedActiveQuery = { managedActive: { id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, name: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> } };
+export type ManagedActiveQuery = { managedActive: { id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> } };
 
 export type RemoveActiveMutationVariables = Exact<{
   id: string | number;
@@ -629,6 +635,21 @@ export type RemoveActiveRegistrationMutationVariables = Exact<{
 
 
 export type RemoveActiveRegistrationMutation = { removeActiveRegistration: { id: string } };
+
+export type HideActiveMutationVariables = Exact<{
+  id: string | number;
+  reason?: string | null | undefined;
+}>;
+
+
+export type HideActiveMutation = { hideActive: { id: string, hiddenAt: string | null, hiddenReason: string | null } };
+
+export type RestoreActiveMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RestoreActiveMutation = { restoreActive: { id: string, hiddenAt: string | null } };
 
 export type PublishArticleToWechatMutationVariables = Exact<{
   input: Types.PublishArticleInput;
@@ -1456,10 +1477,8 @@ export const GetActivesDocument = gql`
       creatorId
       creator {
         id
-        name
         nickname
-        uid
-        image
+        avatarUrl
       }
       title
       boardGameId
@@ -1547,10 +1566,8 @@ export const GetActiveDocument = gql`
     creatorId
     creator {
       id
-      name
       nickname
-      uid
-      image
+      avatarUrl
     }
     title
     boardGameId
@@ -2184,9 +2201,14 @@ export const ManagedActivesDocument = gql`
     creatorId
     creator {
       id
-      name
+      nickname
     }
     title
+    kind
+    format
+    isOfficial
+    hiddenAt
+    hiddenReason
     boardGameId
     boardGame {
       id
@@ -2255,9 +2277,14 @@ export const ManagedActiveDocument = gql`
     creatorId
     creator {
       id
-      name
+      nickname
     }
     title
+    kind
+    format
+    isOfficial
+    hiddenAt
+    hiddenReason
     boardGameId
     boardGame {
       id
@@ -2458,6 +2485,76 @@ export function useRemoveActiveRegistrationMutation(baseOptions?: Apollo.Mutatio
 export type RemoveActiveRegistrationMutationHookResult = ReturnType<typeof useRemoveActiveRegistrationMutation>;
 export type RemoveActiveRegistrationMutationResult = Apollo.MutationResult<Types.RemoveActiveRegistrationMutation>;
 export type RemoveActiveRegistrationMutationOptions = Apollo.BaseMutationOptions<Types.RemoveActiveRegistrationMutation, Types.RemoveActiveRegistrationMutationVariables>;
+export const HideActiveDocument = gql`
+    mutation HideActive($id: ID!, $reason: String) {
+  hideActive(id: $id, reason: $reason) {
+    id
+    hiddenAt
+    hiddenReason
+  }
+}
+    `;
+export type HideActiveMutationFn = Apollo.MutationFunction<Types.HideActiveMutation, Types.HideActiveMutationVariables>;
+
+/**
+ * __useHideActiveMutation__
+ *
+ * To run a mutation, you first call `useHideActiveMutation` within a React component and pass it any options that fit your needs.
+ * When your component renders, `useHideActiveMutation` returns a tuple that includes:
+ * - A mutate function that you can call at any time to execute the mutation
+ * - An object with fields that represent the current status of the mutation's execution
+ *
+ * @param baseOptions options that will be passed into the mutation, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options-2;
+ *
+ * @example
+ * const [hideActiveMutation, { data, loading, error }] = useHideActiveMutation({
+ *   variables: {
+ *      id: // value for 'id'
+ *      reason: // value for 'reason'
+ *   },
+ * });
+ */
+export function useHideActiveMutation(baseOptions?: Apollo.MutationHookOptions<Types.HideActiveMutation, Types.HideActiveMutationVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useMutation<Types.HideActiveMutation, Types.HideActiveMutationVariables>(HideActiveDocument, options);
+      }
+export type HideActiveMutationHookResult = ReturnType<typeof useHideActiveMutation>;
+export type HideActiveMutationResult = Apollo.MutationResult<Types.HideActiveMutation>;
+export type HideActiveMutationOptions = Apollo.BaseMutationOptions<Types.HideActiveMutation, Types.HideActiveMutationVariables>;
+export const RestoreActiveDocument = gql`
+    mutation RestoreActive($id: ID!) {
+  restoreActive(id: $id) {
+    id
+    hiddenAt
+  }
+}
+    `;
+export type RestoreActiveMutationFn = Apollo.MutationFunction<Types.RestoreActiveMutation, Types.RestoreActiveMutationVariables>;
+
+/**
+ * __useRestoreActiveMutation__
+ *
+ * To run a mutation, you first call `useRestoreActiveMutation` within a React component and pass it any options that fit your needs.
+ * When your component renders, `useRestoreActiveMutation` returns a tuple that includes:
+ * - A mutate function that you can call at any time to execute the mutation
+ * - An object with fields that represent the current status of the mutation's execution
+ *
+ * @param baseOptions options that will be passed into the mutation, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options-2;
+ *
+ * @example
+ * const [restoreActiveMutation, { data, loading, error }] = useRestoreActiveMutation({
+ *   variables: {
+ *      id: // value for 'id'
+ *   },
+ * });
+ */
+export function useRestoreActiveMutation(baseOptions?: Apollo.MutationHookOptions<Types.RestoreActiveMutation, Types.RestoreActiveMutationVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useMutation<Types.RestoreActiveMutation, Types.RestoreActiveMutationVariables>(RestoreActiveDocument, options);
+      }
+export type RestoreActiveMutationHookResult = ReturnType<typeof useRestoreActiveMutation>;
+export type RestoreActiveMutationResult = Apollo.MutationResult<Types.RestoreActiveMutation>;
+export type RestoreActiveMutationOptions = Apollo.BaseMutationOptions<Types.RestoreActiveMutation, Types.RestoreActiveMutationVariables>;
 export const PublishArticleToWechatDocument = gql`
     mutation PublishArticleToWechat($input: PublishArticleInput!) {
   publishArticleToWechat(input: $input) {

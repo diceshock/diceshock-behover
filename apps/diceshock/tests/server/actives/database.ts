@@ -28,6 +28,8 @@ export function createActiveDatabase() {
       content TEXT,
       is_game INTEGER DEFAULT 1,
       is_system_recommended INTEGER DEFAULT 0,
+      hidden_at INTEGER,
+      hidden_reason TEXT,
       create_at INTEGER,
       update_at INTEGER
     );

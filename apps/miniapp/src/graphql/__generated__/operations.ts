@@ -99,13 +99,6 @@ export type UpdateActiveInput = {
   title?: string | null | undefined;
 };
 
-export type UserRole =
-  | 'ADMIN'
-  | 'CUSTOMER'
-  | 'HOST'
-  | 'MEMBER'
-  | 'STAFF';
-
 export type SessionFieldsFragment = { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
 
 export type ManagedSessionFieldsFragment = { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
@@ -167,21 +160,21 @@ export type BoardGameQueryVariables = Exact<{
 
 export type BoardGameQuery = { ownedBoardGame: { category: string | null, mode: string | null, content: string | null, id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null } | null };
 
-export type ActiveFieldsFragment = { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, name: string | null, role: UserRole } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> };
+export type ActiveFieldsFragment = { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> };
 
 export type ActivesQueryVariables = Exact<{
   input?: ActiveListInput | null | undefined;
 }>;
 
 
-export type ActivesQuery = { actives: { items: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, name: string | null, role: UserRole } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }>, pageInfo: { hasMore: boolean, total: number | null } } };
+export type ActivesQuery = { actives: { items: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }>, pageInfo: { hasMore: boolean, total: number | null } } };
 
 export type ActiveQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type ActiveQuery = { active: { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, name: string | null, role: UserRole } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> } };
+export type ActiveQuery = { active: { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> } };
 
 export type JoinActiveMutationVariables = Exact<{
   input: JoinActiveInput;
@@ -200,7 +193,7 @@ export type LeaveActiveMutation = { leaveActive: { id: string } | null };
 export type MyActivesQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type MyActivesQuery = { myActives: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, name: string | null, role: UserRole } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }> };
+export type MyActivesQuery = { myActives: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }> };
 
 export type CreateActiveMutationVariables = Exact<{
   input: CreateActiveInput;
@@ -479,10 +472,11 @@ export const ActiveFieldsFragmentDoc = new TypedDocumentString(`
     playerNum
     bestPlayerNum
   }
+  isOfficial
   creator {
     id
-    name
-    role
+    nickname
+    avatarUrl
   }
   registrations {
     id
@@ -720,10 +714,11 @@ export const ActivesDocument = new TypedDocumentString(`
     playerNum
     bestPlayerNum
   }
+  isOfficial
   creator {
     id
-    name
-    role
+    nickname
+    avatarUrl
   }
   registrations {
     id
@@ -758,10 +753,11 @@ export const ActiveDocument = new TypedDocumentString(`
     playerNum
     bestPlayerNum
   }
+  isOfficial
   creator {
     id
-    name
-    role
+    nickname
+    avatarUrl
   }
   registrations {
     id
@@ -810,10 +806,11 @@ export const MyActivesDocument = new TypedDocumentString(`
     playerNum
     bestPlayerNum
   }
+  isOfficial
   creator {
     id
-    name
-    role
+    nickname
+    avatarUrl
   }
   registrations {
     id

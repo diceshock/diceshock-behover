@@ -195,6 +195,7 @@ export type TrpgRewardsAdminQuery = { trpgProfile: { admin: boolean }, trpgStore
 
 export type TrpgMailboxAdminQueryVariables = Exact<{
   offset?: number | null | undefined;
+  kind?: string | null | undefined;
 }>;
 
 
@@ -1029,8 +1030,8 @@ export type TrpgRewardsAdminLazyQueryHookResult = ReturnType<typeof useTrpgRewar
 export type TrpgRewardsAdminSuspenseQueryHookResult = ReturnType<typeof useTrpgRewardsAdminSuspenseQuery>;
 export type TrpgRewardsAdminQueryResult = Apollo.QueryResult<TrpgRewardsAdminQuery, TrpgRewardsAdminQueryVariables>;
 export const TrpgMailboxAdminDocument = gql`
-    query TrpgMailboxAdmin($offset: Int = 0) {
-  trpgMail(managed: true, offset: $offset) {
+    query TrpgMailboxAdmin($offset: Int = 0, $kind: String) {
+  trpgMail(managed: true, offset: $offset, kind: $kind) {
     id
     kind
     message
@@ -1054,6 +1055,7 @@ export const TrpgMailboxAdminDocument = gql`
  * const { data, loading, error } = useTrpgMailboxAdminQuery({
  *   variables: {
  *      offset: // value for 'offset'
+ *      kind: // value for 'kind'
  *   },
  * });
  */
