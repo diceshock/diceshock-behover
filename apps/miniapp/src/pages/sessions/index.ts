@@ -176,7 +176,8 @@ definePage({
   ) {
     const kind = e.currentTarget.dataset.key ?? "";
     if (kind === this.data.kind) return;
-    this.setData({ kind });
+    // 筛选面板只属于跑团；切到桌游/日麻时收起，避免回来还停在筛选态。
+    this.setData({ kind, filtersOpen: false });
     this.rebuildFeed();
   },
   toggleFilters() {
