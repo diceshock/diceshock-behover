@@ -111,6 +111,8 @@ query Records($archive: Boolean, $offset: Int) {
 fragment ActiveFields on Active {
   id
   title
+  kind
+  format
   date
   time
   maxPlayers
@@ -118,6 +120,11 @@ fragment ActiveFields on Active {
   isGame
   storeId
   creatorId
+  creator {
+    id
+    name
+    role
+  }
   registrations {
     id
     userId
@@ -153,6 +160,30 @@ mutation JoinActive($input: JoinActiveInput!) {
 
 mutation LeaveActive($activeId: ID!) {
   leaveActive(activeId: $activeId) {
+    id
+  }
+}
+
+query MyActives {
+  myActives {
+    ...ActiveFields
+  }
+}
+
+mutation CreateActive($input: CreateActiveInput!) {
+  createActive(input: $input) {
+    id
+  }
+}
+
+mutation UpdateActive($input: UpdateActiveInput!) {
+  updateActive(input: $input) {
+    id
+  }
+}
+
+mutation RemoveActive($id: ID!) {
+  removeActive(id: $id) {
     id
   }
 }

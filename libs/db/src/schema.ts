@@ -179,6 +179,11 @@ export const activesTable = sqlite.sqliteTable(
       .text("board_game_id")
       .references(() => boardGamesTable.id),
     store_id: sqlite.text("store_id").references(() => storesTable.id),
+    game_kind: sqlite
+      .text("game_kind", { enum: ["board", "mahjong"] })
+      .notNull()
+      .default("board"),
+    format: sqlite.text(), // mahjong: 东风 / 半庄
     date: sqlite.text().notNull(), // "YYYY-MM-DD"
     time: sqlite.text(), // "HH:mm"
     max_players: sqlite.int().notNull(),

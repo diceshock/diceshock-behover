@@ -210,6 +210,8 @@ type Active {
   creatorId: ID!
   creator: UserProfile
   title: String!
+  kind: String!
+  format: String
   boardGameId: ID
   boardGame: BoardGameSummary
   boardGames: [BoardGameSummary!]!
@@ -235,10 +237,13 @@ input ActiveListInput {
   showExpired: Boolean = false
   dateRange: ActiveDateRange
   storeId: ID
+  kind: String
 }
 
 input CreateActiveInput {
   title: String!
+  kind: String = "board"
+  format: String
   boardGameId: ID
   date: String!
   time: String
@@ -251,6 +256,7 @@ input CreateActiveInput {
 input UpdateActiveInput {
   id: ID!
   title: String
+  format: String
   boardGameId: ID
   date: String
   time: String
@@ -267,6 +273,7 @@ input JoinActiveInput {
 extend type Query {
   actives(input: ActiveListInput = {}): ActiveListResult!
   active(id: ID!): Active!
+  myActives: [Active!]!
   activeParticipants(activeId: ID!): [ActiveRegistration!]! # @auth(role: CUSTOMER)
   managedActives(storeId: ID, filter: ActiveFilterInput): [Active!]! # @auth(role: STAFF)
   managedActive(id: ID!): Active! # @auth(role: STAFF)

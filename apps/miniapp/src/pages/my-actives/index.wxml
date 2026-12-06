@@ -1,0 +1,25 @@
+<view class="page">
+  <view class="section">我发起的局</view>
+
+  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="load">重试</button></view>
+
+  <view wx:if="{{!loggedIn}}" class="panel">
+    <view class="muted">登录后可以查看自己发起的桌游局和日麻局。</view>
+    <button class="primary" bindtap="login">微信登录</button>
+  </view>
+
+  <block wx:else>
+    <button class="primary" bindtap="create">＋ 发起约局</button>
+    <view wx:if="{{!busy && !cards.length}}" class="empty">还没有发起的局，来组一个吧。</view>
+    <button wx:for="{{cards}}" wx:key="id" class="card group-card" data-id="{{item.id}}" bindtap="open">
+      <view class="row">
+        <text class="board-badge">{{item.kindLabel}}</text>
+        <text class="session-status is-{{item.statusKind}}">{{item.statusLabel}}</text>
+      </view>
+      <view class="card-title">{{item.title}}</view>
+      <view class="muted">{{item.dateText}} {{item.timeText}}<text wx:if="{{item.storeName}}"> · {{item.storeName}}</text></view>
+      <view class="muted">{{item.countText}}</view>
+    </button>
+    <view wx:if="{{busy}}" class="empty">正在加载…</view>
+  </block>
+</view>

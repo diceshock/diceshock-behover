@@ -18,6 +18,15 @@ definePage({
   /** Idempotency key reused while the same payload is retried. */
   key: null as string | null,
   payload: null as string | null,
+  onLoad(options: Record<string, string | undefined>) {
+    const report = options.report;
+    if (report) {
+      this.setData({
+        kind: "suggestion",
+        message: `举报约局：${decodeURIComponent(report)}。请说明问题：`,
+      });
+    }
+  },
   onShow() {
     if (token()) this.refresh();
   },

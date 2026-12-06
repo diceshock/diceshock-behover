@@ -51,25 +51,68 @@ export async function subject(env: Env, code: string) {
   return { provider: `wechat-miniapp:${appid}`, openid };
 }
 
-export async function verifiedPhone(env: Env, code: string) {
+async function stableToken(env: Env): Promise<string> {
   const config = credentials(env);
   const key = `miniapp:stable-token:${config.appid}`;
-  let token = await env.KV.get(key).catch(() => null);
-  if (!token) {
-    const data = await wechat<
-      WechatResult & { access_token?: string; expires_in?: number }
-    >(new URL("https://api.weixin.qq.com/cgi-bin/stable_token"), {
-      ...config,
-      grant_type: "client_credential",
-      force_refresh: false,
+  const cached = await env.KV.get(key).catch(() => null);
+  if (cached) return cached;
+  const data = await wechat<
+    WechatResult & { access_token?: string; expires_in?: number }
+  >(new URL("https://api.weixin.qq.com/cgi-bin/stable_token"), {
+    ...config,
+    grant_type: "client_credential",
+    force_refresh: false,
+  });
+  if (!data.access_token)
+    throw new HTTPException(503, { message: "微信未返回验证凭证" });
+  await env.KV.put(key, data.access_token, {
+    expirationTtl: Math.max(60, (data.expires_in ?? 7200) - 300),
+  }).catch(() => {});
+  return data.access_token;
+}
+
+/**
+ * WeChat UGC text security check. Returns false for risky content (87014);
+ * other API errors throw so the caller can decide to fail open.
+ */
+export async function msgSecCheck(
+  env: Env,
+  openid: string,
+  content: string,
+): Promise<boolean> {
+  const token = await stableToken(env);
+  const url = new URL("https://api.weixin.qq.com/wxa/msg_sec_check");
+  url.searchParams.set("access_token", token);
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      content: content.slice(0, 2500),
+      version: 2,
+      scene: 2,
+      openid,
+    }),
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => null);
+  const data = await response
+    ?.json<{
+      errcode?: number;
+      errmsg?: string;
+      result?: { suggest?: string };
+    }>()
+    .catch(() => null);
+  if (!data)
+    throw new HTTPException(503, { message: "内容安全检测暂时不可用" });
+  if (data.errcode === 87014) return false;
+  if (data.errcode)
+    throw new HTTPException(400, {
+      message: `内容安全检测失败（${data.errcode}）`,
     });
-    if (!data.access_token)
-      throw new HTTPException(503, { message: "微信未返回验证凭证" });
-    token = data.access_token;
-    await env.KV.put(key, token, {
-      expirationTtl: Math.max(60, (data.expires_in ?? 7200) - 300),
-    }).catch(() => {});
-  }
+  return data.result?.suggest !== "risky";
+}
+
+export async function verifiedPhone(env: Env, code: string) {
+  const token = await stableToken(env);
   const url = new URL(
     "https://api.weixin.qq.com/wxa/business/getuserphonenumber",
   );

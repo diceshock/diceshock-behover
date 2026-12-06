@@ -4,6 +4,7 @@ import {
   JoinActiveDocument,
   LeaveActiveDocument,
   ProfileDocument,
+  RemoveActiveDocument,
   StoresDocument,
 } from "../../graphql/__generated__/operations";
 import { graphql, mediaUrl, token } from "../../services/client";
@@ -26,9 +27,12 @@ definePage({
     dateText: "",
     timeText: "",
     storeName: "",
+    kindLabel: "桌游",
+    sourceLabel: "玩家发起",
     participants: [] as Participant[],
     joined: false,
     isCreator: false,
+    othersCount: 0,
   },
   activeId: "",
   onLoad(options: Record<string, string | undefined>) {
@@ -66,18 +70,64 @@ definePage({
       initial: (person.nickname ?? "?").slice(0, 1),
       isWatching: person.isWatching,
     }));
+    const othersCount = active.registrations.filter(
+      (person) => !person.isWatching && person.userId !== active.creatorId,
+    ).length;
     if (!this.disposed)
       this.setData({
         active,
         dateText: dateLabel(active.date),
         timeText: active.time ?? "时间待定",
         storeName,
+        kindLabel:
+          active.kind === "mahjong"
+            ? `日麻 · ${active.format ?? "东风"}`
+            : "桌游",
+        sourceLabel:
+          active.creator?.role === "ADMIN" || active.creator?.role === "STAFF"
+            ? "官方发布"
+            : "玩家发起",
         participants,
         joined: active.registrations.some(
           (person) => person.userId === profileId,
         ),
         isCreator: !!profileId && active.creatorId === profileId,
+        othersCount,
       });
+    wx.setNavigationBarTitle({
+      title: active.kind === "mahjong" ? "日麻约局" : "桌游约局",
+    });
+  },
+  edit() {
+    wx.navigateTo({
+      url: `/pages/active-edit/index?id=${encodeURIComponent(this.activeId)}`,
+    });
+  },
+  cancel() {
+    if (this.data.othersCount > 0) {
+      wx.showToast({
+        title: "已有玩家报名，请联系门店取消",
+        icon: "none",
+      });
+      return;
+    }
+    wx.showModal({
+      title: "取消这个局",
+      content: "取消后这个局会下架，其他玩家将看不到它。",
+      success: (result) => {
+        if (!result.confirm) return;
+        this.run(async () => {
+          await graphql(RemoveActiveDocument, { id: this.activeId });
+          wx.navigateBack();
+        });
+      },
+    });
+  },
+  report() {
+    const title = this.data.active?.title ?? "";
+    wx.navigateTo({
+      url: `/pages/mailbox/index?report=${encodeURIComponent(title)}`,
+    });
   },
   join() {
     if (!token()) {
@@ -102,7 +152,9 @@ definePage({
   onShareAppMessage() {
     const active = this.data.active;
     return {
-      title: active ? `${active.title} · 桌游约局` : "骰子奇兵桌游约局",
+      title: active
+        ? `${active.title} · ${this.data.kindLabel}约局`
+        : "骰子奇兵约局",
       path: `/pages/active/index?id=${encodeURIComponent(this.activeId)}`,
     };
   },

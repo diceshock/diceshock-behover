@@ -4,7 +4,7 @@ import type { BoardCard } from "./board";
 export type FeedStatusKind = "open" | "hot" | "done" | "closed" | "tbd";
 
 export interface FeedCard {
-  kind: "trpg" | "board";
+  kind: "trpg" | "board" | "mahjong";
   id: string;
   title: string;
   timeLabel: string;
@@ -85,15 +85,16 @@ function activeCard(
   const full = registered >= active.maxPlayers;
   const remaining = Math.max(0, active.maxPlayers - registered);
   const expired = active.date < today;
+  const isMahjong = active.kind === "mahjong";
   const statusKind: FeedStatusKind =
     expired || full ? "closed" : remaining <= 2 ? "hot" : "open";
   return {
-    kind: "board",
+    kind: isMahjong ? "mahjong" : "board",
     id: active.id,
     title: active.title,
     timeLabel: active.time ?? "时间待定",
     branchLabel: storeName,
-    gameSystem: "桌游",
+    gameSystem: isMahjong ? `日麻 · ${active.format ?? "东风"}` : "桌游",
     typeLabel: `${registered} / ${active.maxPlayers} 人`,
     feeLabel: "",
     seatLabel: full ? "已满" : expired ? "已结束" : `还差 ${remaining} 人`,
@@ -103,7 +104,7 @@ function activeCard(
         : 0,
     statusLabel: expired ? "已结束" : full ? "已满" : "招募中",
     statusKind,
-    systemShort: "桌游",
+    systemShort: isMahjong ? "日麻" : "桌游",
     cover: "",
   };
 }
@@ -123,7 +124,10 @@ export function buildFeed(options: {
   const inRange = (date: string): boolean =>
     !range.from || (date >= range.from && (!range.to || date < range.to));
   const showTrpg = options.kind === "" || options.kind === "trpg";
-  const showBoard = options.kind === "" || options.kind === "board";
+  const showActives =
+    options.kind === "" ||
+    options.kind === "board" ||
+    options.kind === "mahjong";
 
   if (showTrpg) {
     for (const card of options.sessionCards) {
@@ -151,8 +155,10 @@ export function buildFeed(options: {
     }
   }
 
-  if (showBoard) {
+  if (showActives) {
     for (const active of options.actives) {
+      if (options.kind === "board" && active.kind !== "board") continue;
+      if (options.kind === "mahjong" && active.kind !== "mahjong") continue;
       if (options.branch && active.storeId !== options.branch) continue;
       if (range.from && !inRange(active.date)) continue;
       groupFor(groups, active.date).cards.push(

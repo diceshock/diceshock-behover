@@ -4,6 +4,8 @@
     "pages/account/index",
     "pages/session/index",
     "pages/active/index",
+    "pages/active-edit/index",
+    "pages/my-actives/index",
     "pages/login/index",
     "pages/mailbox/index",
     "pages/rewards/index",

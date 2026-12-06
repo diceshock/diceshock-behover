@@ -56,23 +56,21 @@
 
   <view class="section row home-section">
     <text>{{kind === 'mahjong' ? '日麻约局' : '近期约局'}}</text>
-    <text class="muted">{{feedTotal}} 场</text>
+    <view class="home-section-actions">
+      <button wx:if="{{kind !== 'trpg'}}" class="chip chip-create" bindtap="createActive">＋ 发起约局</button>
+      <text class="muted">{{feedTotal}} 场</text>
+    </view>
   </view>
 
   <view wx:if="{{error}}" class="error">{{error}}<button bindtap="refresh">重试</button></view>
 
-  <view wx:if="{{kind === 'mahjong'}}" class="card empty-card">
-    <view class="board-badge">日麻</view>
-    日麻约局正在接入：桌位、东风/半庄、缺人信息会在这里出现。现在可以先看「全部」里的跑团和桌游局。
-  </view>
-
-  <block wx:else>
+  <block>
     <view wx:if="{{busy && !feedTotal}}" class="card skeleton-card">
       <view class="skeleton-line"></view>
       <view class="skeleton-line short"></view>
     </view>
     <view wx:if="{{!busy && !error && !feedTotal}}" class="card empty-card">
-      {{queryFrom || queryRule || queryTag || queryAvailable ? '没有符合条件的局，换个日期或门店试试。' : '近期还在筹备中，欢迎稍后再来看看。'}}
+      {{kind === 'mahjong' ? '还没有日麻局，来发起一个吧。' : queryFrom || queryRule || queryTag || queryAvailable ? '没有符合条件的局，换个日期或门店试试。' : '近期还在筹备中，欢迎稍后再来看看。'}}
     </view>
 
     <view wx:if="{{feed.length}}" class="recruitment-list">

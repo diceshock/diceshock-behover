@@ -254,10 +254,13 @@ definePage({
     const { id, kind } = e.currentTarget.dataset;
     wx.navigateTo({
       url:
-        kind === "board"
+        kind === "board" || kind === "mahjong"
           ? `/pages/active/index?id=${encodeURIComponent(id)}`
           : `/pages/session/index?id=${encodeURIComponent(id)}`,
     });
+  },
+  createActive() {
+    wx.navigateTo({ url: "/pages/active-edit/index" });
   },
   onShareAppMessage() {
     return {

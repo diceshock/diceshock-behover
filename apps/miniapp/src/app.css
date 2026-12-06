@@ -1021,3 +1021,46 @@ button::after {
   color: #6d7f73;
   font-size: 20rpx;
 }
+
+/* ---------- Player-organized groups ---------- */
+.home-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+.page .home-section-actions button.chip-create {
+  width: auto;
+  min-height: 56rpx;
+  margin: 0;
+  padding: 0 20rpx;
+  font-size: 23rpx;
+  font-weight: 600;
+  border: 1rpx dashed #9fb4a6;
+  background: #fff;
+  color: #17442a;
+}
+.form-hint {
+  margin: 4rpx 0 12rpx;
+}
+.page button.group-card {
+  display: block;
+  width: 100%;
+  margin: 0 0 12rpx;
+  padding: 22rpx;
+  text-align: left;
+  background: var(--paper);
+  color: #20362c;
+  font-weight: 400;
+}
+.group-card .board-badge {
+  margin-bottom: 0;
+}
+.group-card .session-status {
+  margin-left: auto;
+}
+.report-link {
+  margin-top: 16rpx;
+  color: #6d7f73;
+  font-size: 22rpx;
+  text-align: right;
+}

@@ -1,0 +1,56 @@
+<view class="page">
+  <view wx:if="{{error}}" class="error" role="alert">{{error}}</view>
+
+  <view class="section">{{editingId ? '编辑约局' : '发起约局'}}</view>
+
+  <view class="kind-tabs">
+    <button class="kind-tab {{kind === 'board' ? 'is-active' : ''}}" data-kind="board" bindtap="pickKind">桌游</button>
+    <button class="kind-tab {{kind === 'mahjong' ? 'is-active' : ''}}" data-kind="mahjong" bindtap="pickKind">日麻</button>
+  </view>
+  <view class="muted form-hint">跑团由官方发布；玩家可以发起桌游局和日麻局。</view>
+
+  <view class="card">
+    <view class="label">约局标题</view>
+    <input value="{{title}}" data-key="title" bindinput="field" maxlength="40" placeholder="例如：周五晚《阿瓦隆》新手局"/>
+
+    <view class="label">门店</view>
+    <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" data-key="storeIndex" bindchange="pick">
+      <view class="picker">{{stores[storeIndex].name}} ▾</view>
+    </picker>
+
+    <view class="split">
+      <view>
+        <view class="label">日期</view>
+        <picker mode="date" value="{{date}}" start="{{minDate}}" data-key="date" bindchange="pick">
+          <view class="picker">{{date || '选择日期'}}</view>
+        </picker>
+      </view>
+      <view>
+        <view class="label">时间</view>
+        <picker mode="time" value="{{time}}" data-key="time" bindchange="pick">
+          <view class="picker">{{time || '选择时间'}}</view>
+        </picker>
+      </view>
+    </view>
+
+    <view class="split">
+      <view>
+        <view class="label">人数上限</view>
+        <input type="number" value="{{maxPlayers}}" data-key="maxPlayers" bindinput="field" maxlength="2"/>
+      </view>
+      <view wx:if="{{kind === 'mahjong'}}">
+        <view class="label">玩法</view>
+        <picker range="{{formats}}" value="{{formatIndex}}" data-key="formatIndex" bindchange="pick">
+          <view class="picker">{{formats[formatIndex]}} ▾</view>
+        </picker>
+      </view>
+    </view>
+
+    <view class="label">说明（选填）</view>
+    <textarea value="{{content}}" data-key="content" bindinput="field" maxlength="300" auto-height placeholder="想玩什么、适合新手吗、是否需要自带零食……"/>
+    <view class="muted form-hint">说明会公开显示；请到店与门店确认桌位，报名后可在群里沟通。</view>
+  </view>
+
+  <button class="primary" bindtap="submit" disabled="{{busy}}" loading="{{busy}}">{{editingId ? '保存修改' : '发起约局'}}</button>
+  <button bindtap="cancel" disabled="{{busy}}">取消</button>
+</view>

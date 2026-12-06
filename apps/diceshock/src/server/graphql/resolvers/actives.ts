@@ -1,20 +1,88 @@
 import dbFactory, {
+  accounts,
   activeRegistrationsTable,
   activesTable,
   drizzle,
   userInfoTable,
 } from "@lib/db";
 import { z } from "zod/v4";
+import { hasRole } from "@/server/apis/wechat/graphql/permissions";
+import { msgSecCheck } from "@/server/providers/wechatMiniapp";
 import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
-import { requireAuth, requireStaff } from "../guards";
+import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
+
+const PLAYER_ACTIVE_LIMIT = 3;
+const ACTIVE_MAX_DAYS_AHEAD = 90;
+const MAHJONG_FORMATS = ["东风", "半庄"] as const;
+
+/** Calendar date in the store timezone (UTC+8). */
+function storeToday(): string {
+  return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00+08:00`) + days * 86400000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+function validatePlayerDate(date: string): void {
+  const today = storeToday();
+  if (date < today) throw validationError("date", "不能发起过去的局");
+  if (date > addDays(today, ACTIVE_MAX_DAYS_AHEAD))
+    throw validationError("date", `最多提前 ${ACTIVE_MAX_DAYS_AHEAD} 天发起`);
+}
+
+/**
+ * Player-facing content check. Skipped in local dev (no miniapp credentials)
+ * and when the account has no WeChat openid; WeChat API failures fail open so
+ * an outage cannot block group creation, while risky results fail closed.
+ */
+async function assertUserContent(
+  ctx: GQLContext,
+  texts: Array<string | null | undefined>,
+): Promise<void> {
+  const content = texts
+    .filter((text): text is string => !!text && text.trim().length > 0)
+    .join("\n")
+    .trim();
+  if (!content || !ctx.userId) return;
+  if (!ctx.env.DS_WECHAT_MINI_APP_ID || !ctx.env.DS_WECHAT_MINI_APP_SECRET) {
+    console.warn(
+      "[actives] content check skipped: miniapp credentials missing",
+    );
+    return;
+  }
+  const account = await ctx.db
+    .select({ openId: accounts.providerAccountId })
+    .from(accounts)
+    .where(
+      drizzle.and(
+        drizzle.eq(accounts.userId, ctx.userId),
+        drizzle.like(accounts.provider, "wechat-miniapp:%"),
+      ),
+    )
+    .get();
+  if (!account?.openId) return;
+  const safe = await msgSecCheck(ctx.env, account.openId, content).catch(
+    (error) => {
+      console.warn("[actives] content check unavailable, allowing", error);
+      return true;
+    },
+  );
+  if (!safe)
+    throw validationError("content", "内容包含不适合展示的信息，请修改后重试");
+}
 
 // ─── Zod Schemas ──────────────────────────────────────────────────────────
 
 const createActiveSchema = z.object({
   title: z.string().min(1).max(100),
+  kind: z.enum(["board", "mahjong"]).default("board"),
+  format: z.string().trim().max(10).nullish(),
   boardGameId: z.string().optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
   time: z
@@ -39,6 +107,7 @@ const leaveActiveSchema = z.object({
 const updateActiveSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1).max(100).optional(),
+  format: z.string().trim().max(10).nullish(),
   boardGameId: z.string().nullable().optional(),
   date: z
     .string()
@@ -74,6 +143,7 @@ const activeListSchema = z.object({
   storeId: z.string().nullish(),
   showExpired: z.boolean().optional(),
   dateRange: z.enum(["TODAY", "WEEK", "MONTH", "YEAR"]).nullish(),
+  kind: z.enum(["board", "mahjong"]).nullish(),
   pagination: z
     .object({
       cursor: z.string().nullish(),
@@ -109,11 +179,24 @@ function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
   const registrations = row.registrations as
     | Record<string, unknown>[]
     | undefined;
+  const creatorRow = row.creator as Record<string, unknown> | null | undefined;
+  // DB roles are lowercase; the GraphQL UserRole enum uses uppercase values.
+  const creator = creatorRow
+    ? {
+        ...creatorRow,
+        role:
+          typeof creatorRow.role === "string"
+            ? creatorRow.role.toUpperCase()
+            : undefined,
+      }
+    : null;
   return {
     id: row.id,
     creatorId: row.creator_id ?? row.creatorId,
-    creator: row.creator ?? null,
+    creator,
     title: row.title,
+    kind: row.game_kind ?? row.kind ?? "board",
+    format: row.format ?? null,
     boardGameId: row.board_game_id ?? row.boardGameId ?? null,
     boardGame: row.boardGame ?? null,
     boardGames: row.boardGames ?? (row.boardGame ? [row.boardGame] : []),
@@ -155,7 +238,7 @@ async function fetchActive(
   const row = await tdb.query.activesTable.findFirst({
     where: (a, { eq }) => eq(a.id, id),
     with: {
-      creator: { columns: { id: true, name: true, image: true } },
+      creator: { columns: { id: true, name: true, image: true, role: true } },
       registrations: {
         columns: {
           id: true,
@@ -296,13 +379,48 @@ export const activesResolvers = {
     ) {
       requireAuth(ctx);
       const input = zodToGraphQLError(createActiveSchema, args.input);
+      const isStaff = hasRole(ctx.role, "staff");
+      const kind = input.kind;
+      let format = input.format?.trim() || null;
+      if (kind === "mahjong") {
+        if (input.maxPlayers < 3 || input.maxPlayers > 4)
+          throw validationError("maxPlayers", "日麻局需要 3 或 4 人");
+        if (!format || !(MAHJONG_FORMATS as readonly string[]).includes(format))
+          throw validationError("format", "请选择东风或半庄");
+      } else {
+        format = null;
+      }
+      validatePlayerDate(input.date);
 
       const tdb = dbFactory(ctx.env.DB);
+      if (input.storeId) {
+        const store = await tdb.query.storesTable.findFirst({
+          where: (s, { eq }) => eq(s.id, input.storeId as string),
+          columns: { id: true },
+        });
+        if (!store) throw validationError("storeId", "门店不存在");
+      }
+      if (!isStaff) {
+        const upcoming = await tdb.query.activesTable.findMany({
+          where: (a, { eq, gte, and }) =>
+            and(eq(a.creator_id, ctx.userId), gte(a.date, storeToday())),
+          columns: { id: true },
+        });
+        if (upcoming.length >= PLAYER_ACTIVE_LIMIT)
+          throw validationError(
+            "active",
+            `同时最多发起 ${PLAYER_ACTIVE_LIMIT} 个未开始的局`,
+          );
+        await assertUserContent(ctx, [input.title, input.content]);
+      }
+
       const [inserted] = await tdb
         .insert(activesTable)
         .values({
           creator_id: ctx.userId,
           title: input.title,
+          game_kind: kind,
+          format,
           board_game_id: input.boardGameId ?? null,
           date: input.date,
           time: input.time ?? null,
@@ -416,6 +534,15 @@ export const activesResolvers = {
           creator_id: true,
           is_system_recommended: true,
         },
+        with: {
+          registrations: {
+            columns: {
+              id: true,
+              user_id: true,
+              is_watching: true,
+            },
+          },
+        },
       });
 
       if (!active) throw notFound("Active not found");
@@ -427,6 +554,17 @@ export const activesResolvers = {
       }
 
       if (active.creator_id === ctx.userId) {
+        // Creator deletes: never silently drop other players' seats.
+        if (!hasRole(ctx.role, "staff")) {
+          const others = active.registrations.filter(
+            (reg) => !reg.is_watching && reg.user_id !== ctx.userId,
+          );
+          if (others.length > 0)
+            throw validationError(
+              "activeId",
+              `已有 ${others.length} 人报名，请联系门店取消`,
+            );
+        }
         // Creator deletes: remove all registrations + active
         await tdb
           .delete(activeRegistrationsTable)
@@ -469,16 +607,47 @@ export const activesResolvers = {
       args: { input: unknown },
       ctx: GQLContext,
     ) {
-      requireStaff(ctx);
+      requireAuth(ctx);
       const input = zodToGraphQLError(updateActiveSchema, args.input);
 
       const tdb = dbFactory(ctx.env.DB);
+      const active = await fetchActiveOrThrow(tdb, input.id);
+      // 后台可以改任意局；玩家只能改自己发起的局。
+      requireOwner(ctx, active, "creator_id");
+      const isStaff = hasRole(ctx.role, "staff");
+      const kind = (active.game_kind as string | undefined) ?? "board";
       const { id, ...fields } = input;
+
+      if (fields.date !== undefined) validatePlayerDate(fields.date);
+      if (fields.maxPlayers !== undefined) {
+        if (kind === "mahjong") {
+          if (fields.maxPlayers < 3 || fields.maxPlayers > 4)
+            throw validationError("maxPlayers", "日麻局需要 3 或 4 人");
+        } else if (fields.maxPlayers < 2 || fields.maxPlayers > 50) {
+          throw validationError("maxPlayers", "桌游局需要 2 到 50 人");
+        }
+      }
+      if (fields.format !== undefined && fields.format !== null) {
+        if (kind !== "mahjong")
+          throw validationError("format", "只有日麻局可以设置东风/半庄");
+        if (!(MAHJONG_FORMATS as readonly string[]).includes(fields.format))
+          throw validationError("format", "请选择东风或半庄");
+      }
+      if (
+        !isStaff &&
+        (fields.title !== undefined || fields.content !== undefined)
+      )
+        await assertUserContent(ctx, [
+          fields.title ?? (active.title as string),
+          fields.content ?? (active.content as string | null),
+        ]);
 
       const updateData: Record<string, unknown> = {
         update_at: new Date(),
       };
       if (fields.title !== undefined) updateData.title = fields.title;
+      if (fields.format !== undefined)
+        updateData.format = fields.format || null;
       if (fields.boardGameId !== undefined)
         updateData.board_game_id = fields.boardGameId;
       if (fields.date !== undefined) updateData.date = fields.date;
@@ -497,8 +666,8 @@ export const activesResolvers = {
         .set(updateData)
         .where(drizzle.eq(activesTable.id, id));
 
-      const active = await fetchActiveOrThrow(tdb, id);
-      return toGqlActive(active);
+      const updated = await fetchActiveOrThrow(tdb, id);
+      return toGqlActive(updated);
     },
 
     async removeActive(
@@ -506,11 +675,24 @@ export const activesResolvers = {
       args: { id: string },
       ctx: GQLContext,
     ) {
-      requireStaff(ctx);
+      requireAuth(ctx);
       const input = zodToGraphQLError(removeActiveSchema, args);
 
       const tdb = dbFactory(ctx.env.DB);
       const active = await fetchActiveOrThrow(tdb, input.id);
+      requireOwner(ctx, active, "creator_id");
+      const isStaff = hasRole(ctx.role, "staff");
+      // 玩家取消时不能静默清空别人的报名；已有其他玩家时交给门店处理。
+      if (!isStaff) {
+        const others = (
+          (active.registrations ?? []) as Record<string, unknown>[]
+        ).filter((reg) => !reg.is_watching && reg.user_id !== ctx.userId);
+        if (others.length > 0)
+          throw validationError(
+            "id",
+            `已有 ${others.length} 人报名，请联系门店取消`,
+          );
+      }
 
       await tdb
         .delete(activeRegistrationsTable)
@@ -564,7 +746,9 @@ export const activesResolvers = {
       const rows = await tdb.query.activesTable.findMany({
         where: (a, { inArray }) => inArray(a.id, input.ids),
         with: {
-          creator: { columns: { id: true, name: true, image: true } },
+          creator: {
+            columns: { id: true, name: true, image: true, role: true },
+          },
           registrations: {
             columns: {
               id: true,
@@ -607,12 +791,15 @@ export const activesResolvers = {
           if (!input.showExpired) conditions.push(gte(a.date, bounds.from));
           if (bounds.to) conditions.push(lte(a.date, bounds.to));
           if (input.storeId) conditions.push(eq(a.store_id, input.storeId));
+          if (input.kind) conditions.push(eq(a.game_kind, input.kind));
           return conditions.length > 0 ? and(...conditions) : undefined;
         },
         orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
         limit,
         with: {
-          creator: { columns: { id: true, name: true, image: true } },
+          creator: {
+            columns: { id: true, name: true, image: true, role: true },
+          },
           registrations: {
             columns: {
               id: true,
@@ -649,6 +836,35 @@ export const activesResolvers = {
       const row = await fetchActiveOrThrow(tdb, input.id);
       const [enriched] = await withRegistrantProfiles(tdb, [row]);
       return toGqlActive(enriched);
+    },
+    // 我发起的局：创建者自己的列表，含已过期的局，按日期升序。
+    async myActives(_source: unknown, _args: unknown, ctx: GQLContext) {
+      requireAuth(ctx);
+      const tdb = dbFactory(ctx.env.DB);
+      const rows = await tdb.query.activesTable.findMany({
+        where: (a, { eq }) => eq(a.creator_id, ctx.userId),
+        orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
+        limit: 50,
+        with: {
+          creator: {
+            columns: { id: true, name: true, image: true, role: true },
+          },
+          registrations: {
+            columns: {
+              id: true,
+              active_id: true,
+              user_id: true,
+              is_watching: true,
+              create_at: true,
+            },
+          },
+        },
+      });
+      const items = await withRegistrantProfiles(
+        tdb,
+        rows as Record<string, unknown>[],
+      );
+      return items.map((row) => toGqlActive(row));
     },
     async activeParticipants(
       _source: unknown,
@@ -707,7 +923,9 @@ export const activesResolvers = {
           where: storeId ? (a, { eq }) => eq(a.store_id, storeId) : undefined,
           orderBy: (a, { desc }) => desc(a.create_at),
           with: {
-            creator: { columns: { id: true, name: true, image: true } },
+            creator: {
+              columns: { id: true, name: true, image: true, role: true },
+            },
             registrations: {
               columns: {
                 id: true,
@@ -789,7 +1007,9 @@ export const activesResolvers = {
         },
         limit,
         with: {
-          creator: { columns: { id: true, name: true, image: true } },
+          creator: {
+            columns: { id: true, name: true, image: true, role: true },
+          },
           registrations: {
             columns: {
               id: true,
