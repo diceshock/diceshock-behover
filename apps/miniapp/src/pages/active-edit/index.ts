@@ -25,6 +25,9 @@ definePage({
     kind: "board" as Kind,
     title: "",
     content: "",
+    boardGameId: "",
+    boardGameName: "",
+    boardGameCover: "",
     stores: [{ id: "", name: "不指定门店" }] as StoreOption[],
     storeIndex: 0,
     date: localDate(1),
@@ -37,15 +40,49 @@ definePage({
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
     const kind = options.kind === "mahjong" ? "mahjong" : "board";
-    this.setData({ editingId: id, kind });
+    this.setData({
+      editingId: id,
+      kind,
+      boardGameId: options.boardGameId ?? "",
+      boardGameName: options.boardGameName
+        ? decodeURIComponent(options.boardGameName)
+        : "",
+    });
   },
   onShow() {
     if (!token()) {
       wx.navigateTo({ url: "/pages/login/index" });
       return;
     }
+    this.takePickedGame();
     this.loadStores();
     if (this.data.editingId) this.loadActive();
+  },
+  takePickedGame() {
+    const raw = wx.getStorageSync<string>("pending-board-game");
+    if (!raw) return;
+    wx.removeStorageSync("pending-board-game");
+    try {
+      const picked = JSON.parse(raw) as {
+        id?: string;
+        name?: string;
+        coverUrl?: string;
+      };
+      if (picked.id)
+        this.setData({
+          boardGameId: picked.id,
+          boardGameName: picked.name ?? "",
+          boardGameCover: picked.coverUrl ?? "",
+        });
+    } catch {
+      // Ignore a malformed handoff and let the user pick again.
+    }
+  },
+  chooseGame() {
+    wx.navigateTo({ url: "/pages/games/index?pick=1" });
+  },
+  clearGame() {
+    this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
   async loadStores() {
     const { trpgStores } = await graphql(StoresDocument);
@@ -69,6 +106,9 @@ definePage({
       kind: active.kind === "mahjong" ? "mahjong" : "board",
       title: active.title,
       content: active.content ?? "",
+      boardGameId: active.boardGame?.id ?? "",
+      boardGameName: active.boardGame?.schName ?? "",
+      boardGameCover: active.boardGame?.coverUrl ?? "",
       date: active.date,
       time: active.time ?? "19:00",
       maxPlayers: String(active.maxPlayers),
@@ -141,6 +181,7 @@ definePage({
             id: d.editingId,
             title,
             format: format ?? null,
+            boardGameId: d.boardGameId || undefined,
             date: d.date,
             time: d.time || undefined,
             maxPlayers,
@@ -155,6 +196,7 @@ definePage({
           title,
           kind: d.kind,
           format,
+          boardGameId: d.boardGameId || undefined,
           storeId: store?.id || undefined,
           date: d.date,
           time: d.time || undefined,

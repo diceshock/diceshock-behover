@@ -96,6 +96,7 @@ export function createActiveDatabase() {
     INSERT INTO user_info(id,uid,nickname,phone,points) SELECT id,id,name,'13800000000',0 FROM "user";
     INSERT INTO account(userId,type,provider,providerAccountId) VALUES ('alice','oauth','wechat-miniapp:test','openid-alice');
     INSERT INTO stores(id,code,name,is_active) VALUES ('s1','s1','Store One',1);
+    INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num) VALUES ('g1','Test Game','Test Game EN','[2,3,4]','[3]');
   `);
 
   return { db: dbFactory(d1), d1, sqlite };

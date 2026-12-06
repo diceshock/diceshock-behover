@@ -86,6 +86,7 @@ function activeCard(
   const remaining = Math.max(0, active.maxPlayers - registered);
   const expired = active.date < today;
   const isMahjong = active.kind === "mahjong";
+  const gameName = active.boardGame?.schName ?? "";
   const statusKind: FeedStatusKind =
     expired || full ? "closed" : remaining <= 2 ? "hot" : "open";
   return {
@@ -94,7 +95,9 @@ function activeCard(
     title: active.title,
     timeLabel: active.time ?? "时间待定",
     branchLabel: storeName,
-    gameSystem: isMahjong ? `日麻 · ${active.format ?? "东风"}` : "桌游",
+    gameSystem: isMahjong
+      ? `日麻 · ${active.format ?? "东风"}`
+      : gameName || "桌游",
     typeLabel: `${registered} / ${active.maxPlayers} 人`,
     feeLabel: "",
     seatLabel: full ? "已满" : expired ? "已结束" : `还差 ${remaining} 人`,
@@ -104,8 +107,8 @@ function activeCard(
         : 0,
     statusLabel: expired ? "已结束" : full ? "已满" : "招募中",
     statusKind,
-    systemShort: isMahjong ? "日麻" : "桌游",
-    cover: "",
+    systemShort: isMahjong ? "日麻" : gameName ? gameName.slice(0, 2) : "桌游",
+    cover: active.boardGame?.coverUrl ?? "",
   };
 }
 

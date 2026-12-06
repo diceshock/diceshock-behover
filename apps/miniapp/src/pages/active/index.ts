@@ -98,6 +98,13 @@ definePage({
       title: active.kind === "mahjong" ? "日麻约局" : "桌游约局",
     });
   },
+  openGame() {
+    const gameId = this.data.active?.boardGame?.id;
+    if (!gameId) return;
+    wx.navigateTo({
+      url: `/pages/game/index?id=${encodeURIComponent(gameId)}`,
+    });
+  },
   edit() {
     wx.navigateTo({
       url: `/pages/active-edit/index?id=${encodeURIComponent(this.activeId)}`,

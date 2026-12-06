@@ -201,6 +201,22 @@ describe("player-organized actives", () => {
     expect(remaining).toHaveLength(0);
   });
 
+  it("10 | binds a board game and validates its id", async () => {
+    const active = await createBoard({ boardGameId: "g1" });
+    const fetched = (await detail(
+      null,
+      { id: active.id },
+      context(),
+    )) as Record<string, unknown>;
+    expect(fetched.boardGame).toMatchObject({
+      id: "g1",
+      schName: "Test Game",
+    });
+    await expect(createBoard({ boardGameId: "missing" })).rejects.toThrow(
+      "桌游不存在",
+    );
+  });
+
   it("9 | rejects joining a full group", async () => {
     const active = await createBoard({
       maxPlayers: 2,

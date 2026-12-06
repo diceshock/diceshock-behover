@@ -18,6 +18,19 @@
       <view class="picker">{{stores[storeIndex].name}} ▾</view>
     </picker>
 
+    <view wx:if="{{kind === 'board'}}">
+      <view class="label">桌游</view>
+      <view wx:if="{{boardGameName}}" class="game-picked">
+        <image wx:if="{{boardGameCover}}" class="game-picked-cover" src="{{boardGameCover}}" mode="aspectFill"/>
+        <text class="game-picked-name">{{boardGameName}}</text>
+        <view class="game-picked-actions">
+          <button class="chip" bindtap="chooseGame">更换</button>
+          <button class="chip" bindtap="clearGame">清除</button>
+        </view>
+      </view>
+      <button wx:else class="chip game-pick-empty" bindtap="chooseGame">从桌游库选择</button>
+    </view>
+
     <view class="split">
       <view>
         <view class="label">日期</view>

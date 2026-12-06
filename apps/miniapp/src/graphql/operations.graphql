@@ -108,6 +108,31 @@ query Records($archive: Boolean, $offset: Int) {
   }
 }
 
+fragment BoardGameFields on BoardGameSummary {
+  id
+  schName
+  engName
+  playerNum
+  bestPlayerNum
+  coverUrl
+  gstoneRating
+}
+
+query BoardGames($input: BoardGameFilterInput) {
+  ownedBoardGames(input: $input) {
+    ...BoardGameFields
+  }
+}
+
+query BoardGame($id: ID!) {
+  ownedBoardGame(id: $id) {
+    ...BoardGameFields
+    category
+    mode
+    content
+  }
+}
+
 fragment ActiveFields on Active {
   id
   title
@@ -120,6 +145,13 @@ fragment ActiveFields on Active {
   isGame
   storeId
   creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
   creator {
     id
     name

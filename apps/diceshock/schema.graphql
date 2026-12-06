@@ -90,6 +90,7 @@ type BoardGameSummary {
   playerNum: String
   bestPlayerNum: String
   content: String
+  coverUrl: String
   removeDate: String
 }
 

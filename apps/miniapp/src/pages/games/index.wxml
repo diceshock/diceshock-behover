@@ -1,0 +1,28 @@
+<view class="page games-page">
+  <view class="games-search">
+    <input placeholder="搜索桌游名称" value="{{search}}" bindinput="inputSearch" bindconfirm="search" confirm-type="search"/>
+    <button class="primary" bindtap="search" disabled="{{busy}}">搜索</button>
+  </view>
+
+  <view wx:if="{{pickMode}}" class="muted games-hint">选一款桌游，回到发起页继续。</view>
+
+  <view class="player-chips">
+    <button wx:for="{{playerChips}}" wx:key="key" class="chip {{player === item.key ? 'primary' : ''}}" data-key="{{item.key}}" bindtap="pickPlayer">{{item.label}}</button>
+  </view>
+
+  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="search">重试</button></view>
+
+  <view wx:if="{{!busy && !games.length}}" class="empty">没有找到桌游，换个关键词或人数试试。</view>
+
+  <view class="game-grid">
+    <button wx:for="{{games}}" wx:key="id" class="game-tile" data-id="{{item.id}}" data-name="{{item.name}}" data-cover="{{item.coverUrl}}" bindtap="open">
+      <image wx:if="{{item.coverUrl}}" class="game-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load/>
+      <view wx:else class="game-cover is-empty">{{item.initial}}</view>
+      <view class="game-name">{{item.name}}</view>
+      <view class="game-meta">{{item.playerText}}<text wx:if="{{item.bestText}}"> · {{item.bestText}}</text></view>
+      <view wx:if="{{item.rating}}" class="game-rating">★ {{item.rating}}</view>
+    </button>
+  </view>
+
+  <button wx:if="{{hasMore}}" bindtap="more" loading="{{busy}}">加载更多</button>
+</view>

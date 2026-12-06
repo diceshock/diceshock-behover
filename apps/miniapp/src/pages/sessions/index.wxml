@@ -57,6 +57,7 @@
   <view class="section row home-section">
     <text>{{kind === 'mahjong' ? '日麻约局' : '近期约局'}}</text>
     <view class="home-section-actions">
+      <button wx:if="{{kind === 'board' || kind === ''}}" class="chip chip-create" bindtap="openGames">桌游库</button>
       <button wx:if="{{kind !== 'trpg'}}" class="chip chip-create" bindtap="createActive">＋ 发起约局</button>
       <text class="muted">{{feedTotal}} 场</text>
     </view>

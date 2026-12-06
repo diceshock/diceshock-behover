@@ -175,10 +175,47 @@ function toGqlRegistration(
   };
 }
 
+function boardGameCoverUrl(content: unknown): string | null {
+  if (!content || typeof content !== "object") return null;
+  const col = content as { sch_cover_url?: unknown; eng_cover_url?: unknown };
+  if (typeof col.sch_cover_url === "string" && col.sch_cover_url)
+    return col.sch_cover_url;
+  if (typeof col.eng_cover_url === "string" && col.eng_cover_url)
+    return col.eng_cover_url;
+  return null;
+}
+
+function toGqlBoardGame(
+  row: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!row) return null;
+  return {
+    id: row.id,
+    schName: row.sch_name ?? row.schName ?? null,
+    engName: row.eng_name ?? row.engName ?? null,
+    gstoneId: row.gstone_id ?? row.gstoneId ?? null,
+    gstoneRating: row.gstone_rating ?? row.gstoneRating ?? null,
+    category: row.category ? JSON.stringify(row.category) : null,
+    mode: row.mode ? JSON.stringify(row.mode) : null,
+    playerNum: row.player_num ? JSON.stringify(row.player_num) : null,
+    bestPlayerNum: row.best_player_num
+      ? JSON.stringify(row.best_player_num)
+      : null,
+    content: row.content ? JSON.stringify(row.content) : null,
+    coverUrl: boardGameCoverUrl(row.content),
+    removeDate: row.removeDate
+      ? new Date(row.removeDate as number).toISOString()
+      : null,
+  };
+}
+
 function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
   const registrations = row.registrations as
     | Record<string, unknown>[]
     | undefined;
+  const boardGame = toGqlBoardGame(
+    row.boardGame as Record<string, unknown> | null | undefined,
+  );
   const creatorRow = row.creator as Record<string, unknown> | null | undefined;
   // DB roles are lowercase; the GraphQL UserRole enum uses uppercase values.
   const creator = creatorRow
@@ -198,8 +235,8 @@ function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
     kind: row.game_kind ?? row.kind ?? "board",
     format: row.format ?? null,
     boardGameId: row.board_game_id ?? row.boardGameId ?? null,
-    boardGame: row.boardGame ?? null,
-    boardGames: row.boardGames ?? (row.boardGame ? [row.boardGame] : []),
+    boardGame,
+    boardGames: boardGame ? [boardGame] : [],
     storeId: row.store_id ?? row.storeId ?? null,
     date: row.date,
     time: row.time ?? null,
@@ -238,6 +275,7 @@ async function fetchActive(
   const row = await tdb.query.activesTable.findFirst({
     where: (a, { eq }) => eq(a.id, id),
     with: {
+      boardGame: true,
       creator: { columns: { id: true, name: true, image: true, role: true } },
       registrations: {
         columns: {
@@ -399,6 +437,13 @@ export const activesResolvers = {
           columns: { id: true },
         });
         if (!store) throw validationError("storeId", "门店不存在");
+      }
+      if (input.boardGameId) {
+        const game = await tdb.query.boardGamesTable.findFirst({
+          where: (g, { eq }) => eq(g.id, input.boardGameId as string),
+          columns: { id: true },
+        });
+        if (!game) throw validationError("boardGameId", "桌游不存在");
       }
       if (!isStaff) {
         const upcoming = await tdb.query.activesTable.findMany({
@@ -633,6 +678,13 @@ export const activesResolvers = {
         if (!(MAHJONG_FORMATS as readonly string[]).includes(fields.format))
           throw validationError("format", "请选择东风或半庄");
       }
+      if (fields.boardGameId) {
+        const game = await tdb.query.boardGamesTable.findFirst({
+          where: (g, { eq }) => eq(g.id, fields.boardGameId as string),
+          columns: { id: true },
+        });
+        if (!game) throw validationError("boardGameId", "桌游不存在");
+      }
       if (
         !isStaff &&
         (fields.title !== undefined || fields.content !== undefined)
@@ -746,6 +798,7 @@ export const activesResolvers = {
       const rows = await tdb.query.activesTable.findMany({
         where: (a, { inArray }) => inArray(a.id, input.ids),
         with: {
+          boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
           },
@@ -797,6 +850,7 @@ export const activesResolvers = {
         orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
         limit,
         with: {
+          boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
           },
@@ -846,6 +900,7 @@ export const activesResolvers = {
         orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
         limit: 50,
         with: {
+          boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
           },
@@ -923,6 +978,7 @@ export const activesResolvers = {
           where: storeId ? (a, { eq }) => eq(a.store_id, storeId) : undefined,
           orderBy: (a, { desc }) => desc(a.create_at),
           with: {
+            boardGame: true,
             creator: {
               columns: { id: true, name: true, image: true, role: true },
             },
@@ -1007,6 +1063,7 @@ export const activesResolvers = {
         },
         limit,
         with: {
+          boardGame: true,
           creator: {
             columns: { id: true, name: true, image: true, role: true },
           },

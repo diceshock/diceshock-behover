@@ -259,6 +259,9 @@ definePage({
           : `/pages/session/index?id=${encodeURIComponent(id)}`,
     });
   },
+  openGames() {
+    wx.navigateTo({ url: "/pages/games/index" });
+  },
   createActive() {
     wx.navigateTo({ url: "/pages/active-edit/index" });
   },
