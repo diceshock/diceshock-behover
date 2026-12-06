@@ -1,6 +1,6 @@
 <view class="page home-page">
   <view class="home-top">
-    <image class="home-logo" src="/brand/logo-mark.svg" mode="aspectFit" aria-label="DiceShock"/>
+    <image class="home-wordmark" src="/brand/logo-wordmark.svg" mode="aspectFit" aria-label="DiceShock"/>
     <picker class="store-wrap" mode="selector" range="{{storeLabels}}" value="{{storeIndex}}" bindchange="selectStore">
       <view class="store-picker">
         <text class="store-name">{{storeLabel}}</text>

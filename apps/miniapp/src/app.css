@@ -1,4 +1,4 @@
-﻿page {
+page {
   --brand-green: #7efba9;
   --ink: #000;
   --paper: #fff;
@@ -563,10 +563,10 @@ button::after {
   gap: 16rpx;
   margin-bottom: 18rpx;
 }
-.home-logo {
+.home-wordmark {
   flex: 0 0 auto;
-  width: 64rpx;
-  height: 64rpx;
+  width: 168rpx;
+  height: 46rpx;
 }
 .store-wrap {
   flex: 1;
