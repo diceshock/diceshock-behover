@@ -2,18 +2,34 @@ import {
   ProfileDocument,
   type ProfileQuery,
   RecordsDocument,
+  UpdateTrpgNicknameDocument,
 } from "../../graphql/__generated__/operations";
 import {
   auth,
   clearToken,
   graphql,
+  mediaUrl,
   qrConfirm,
   token,
+  uploadAvatar,
 } from "../../services/client";
 import { definePage } from "../../utils/page";
 import { type SessionView, sessionView } from "../../utils/session";
 
-type Profile = ProfileQuery["trpgProfile"] & { balanceText: string };
+type Profile = ProfileQuery["trpgProfile"] & {
+  balanceText: string;
+  avatarUrl: string;
+  initial: string;
+};
+
+function profileView(profile: ProfileQuery["trpgProfile"]): Profile {
+  return {
+    ...profile,
+    avatarUrl: mediaUrl(profile.avatarUrl),
+    initial: profile.nickname.slice(0, 1),
+    balanceText: (profile.balanceCents / 100).toFixed(2),
+  };
+}
 
 definePage({
   data: {
@@ -22,6 +38,7 @@ definePage({
     archive: false,
     records: [] as SessionView[],
     hasMore: false,
+    nicknameDraft: "",
   },
   onShow() {
     const loggedIn = !!token();
@@ -36,12 +53,42 @@ definePage({
       const { trpgProfile } = await graphql(ProfileDocument);
       if (!this.disposed)
         this.setData({
-          profile: {
-            ...trpgProfile,
-            balanceText: (trpgProfile.balanceCents / 100).toFixed(2),
-          },
+          profile: profileView(trpgProfile),
+          nicknameDraft: trpgProfile.nickname,
         });
       await this.loadRecords(false);
+    });
+  },
+  async reloadProfile() {
+    const { trpgProfile } = await graphql(ProfileDocument);
+    if (!this.disposed)
+      this.setData({
+        profile: profileView(trpgProfile),
+        nicknameDraft: trpgProfile.nickname,
+      });
+  },
+  nicknameInput(e: WechatMiniprogram.Input) {
+    this.setData({ nicknameDraft: e.detail.value });
+  },
+  saveNickname() {
+    const nickname = this.data.nicknameDraft.trim();
+    if (!nickname || nickname.length > 30) {
+      this.setData({ error: "昵称请填写 1 到 30 个字" });
+      return;
+    }
+    this.run(async () => {
+      await graphql(UpdateTrpgNicknameDocument, { nickname });
+      await this.reloadProfile();
+      wx.showToast({ title: "昵称已更新", icon: "success" });
+    });
+  },
+  chooseAvatar(e: { detail: { avatarUrl?: string } }) {
+    const filePath = e.detail.avatarUrl;
+    if (!filePath) return;
+    this.run(async () => {
+      await uploadAvatar(filePath);
+      await this.reloadProfile();
+      wx.showToast({ title: "头像已更新", icon: "success" });
     });
   },
   async loadRecords(append: boolean) {

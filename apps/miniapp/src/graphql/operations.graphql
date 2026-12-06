@@ -72,17 +72,29 @@ query Session($id: ID!) {
     ...SessionFields
     ...BookingFields
   }
+  trpgParticipants(id: $id) {
+    id
+    nickname
+    avatarUrl
+  }
 }
 
 query Profile {
   trpgProfile {
     id
     nickname
+    avatarUrl
     points
     balanceCents
     admin
     canManage
     canHost
+  }
+}
+
+mutation UpdateTrpgNickname($nickname: String!) {
+  updateTrpgNickname(nickname: $nickname) {
+    success
   }
 }
 

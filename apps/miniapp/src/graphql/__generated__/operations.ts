@@ -60,12 +60,19 @@ export type SessionQueryVariables = Exact<{
 }>;
 
 
-export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null } };
+export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }, trpgParticipants: Array<{ id: string, nickname: string, avatarUrl: string | null }> };
 
 export type ProfileQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type ProfileQuery = { trpgProfile: { id: string, nickname: string, points: number, balanceCents: number, admin: boolean, canManage: boolean, canHost: boolean } };
+export type ProfileQuery = { trpgProfile: { id: string, nickname: string, avatarUrl: string | null, points: number, balanceCents: number, admin: boolean, canManage: boolean, canHost: boolean } };
+
+export type UpdateTrpgNicknameMutationVariables = Exact<{
+  nickname: string;
+}>;
+
+
+export type UpdateTrpgNicknameMutation = { updateTrpgNickname: { success: boolean } };
 
 export type RecordsQueryVariables = Exact<{
   archive?: boolean | null | undefined;
@@ -358,6 +365,11 @@ export const SessionDocument = new TypedDocumentString(`
     ...SessionFields
     ...BookingFields
   }
+  trpgParticipants(id: $id) {
+    id
+    nickname
+    avatarUrl
+  }
 }
     fragment SessionFields on TrpgSession {
   id
@@ -398,6 +410,7 @@ export const ProfileDocument = new TypedDocumentString(`
   trpgProfile {
     id
     nickname
+    avatarUrl
     points
     balanceCents
     admin
@@ -406,6 +419,13 @@ export const ProfileDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProfileQuery, ProfileQueryVariables>;
+export const UpdateTrpgNicknameDocument = new TypedDocumentString(`
+    mutation UpdateTrpgNickname($nickname: String!) {
+  updateTrpgNickname(nickname: $nickname) {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateTrpgNicknameMutation, UpdateTrpgNicknameMutationVariables>;
 export const RecordsDocument = new TypedDocumentString(`
     query Records($archive: Boolean, $offset: Int) {
   trpgMyRecords(archive: $archive, offset: $offset) {

@@ -1,5 +1,5 @@
-import { userInfoTable, users } from "@lib/db";
-import { and, eq, or, sql } from "drizzle-orm";
+import { trpgRegistrations, userInfoTable, users } from "@lib/db";
+import { and, asc, eq, or, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
   bookingAction,
@@ -10,6 +10,7 @@ import {
   trpgReason,
   trpgRevision,
 } from "@/shared/trpg/validation";
+import { cfImageUrl } from "@/shared/utils/cfImage";
 import * as access from "../../services/trpg/access";
 import * as queries from "../../services/trpg/queries";
 import * as registrations from "../../services/trpg/registrations";
@@ -73,6 +74,31 @@ export const trpgResolvers: ResolverMap = {
     },
     trpgSession: async (_source, args, ctx) =>
       queries.publicSession(ctx.db, parse(idInput, args).id),
+    // 玩家端只需要昵称与头像；手机号和报名备注不对外返回。
+    trpgParticipants: async (_source, args, ctx) => {
+      const id = parse(idInput, args).id;
+      await queries.publicSession(ctx.db, id);
+      const rows = await ctx.db
+        .select({
+          id: users.id,
+          nickname: userInfoTable.nickname,
+          avatarUrl: userInfoTable.avatar_url,
+        })
+        .from(trpgRegistrations)
+        .innerJoin(users, eq(users.id, trpgRegistrations.userId))
+        .innerJoin(userInfoTable, eq(userInfoTable.id, users.id))
+        .where(
+          and(
+            eq(trpgRegistrations.sessionId, id),
+            eq(trpgRegistrations.status, "confirmed"),
+          ),
+        )
+        .orderBy(asc(trpgRegistrations.createdAt), asc(trpgRegistrations.id));
+      return rows.map((row) => ({
+        ...row,
+        avatarUrl: row.avatarUrl ? cfImageUrl(row.avatarUrl) : null,
+      }));
+    },
     trpgTables: async (_source, args, ctx) =>
       queries.listTables(
         ctx.db,
@@ -89,6 +115,7 @@ export const trpgResolvers: ResolverMap = {
         .select({
           id: userInfoTable.id,
           nickname: userInfoTable.nickname,
+          avatarUrl: userInfoTable.avatar_url,
           points: sql<number>`coalesce(${userInfoTable.points},0)`,
           balanceCents: sql<number>`(SELECT coalesce(sum(amount),0)
         FROM user_membership_plans WHERE user_id=${userInfoTable.id} AND plan_type='stored_value')`,
@@ -98,6 +125,7 @@ export const trpgResolvers: ResolverMap = {
         .get();
       return {
         ...profile,
+        avatarUrl: profile?.avatarUrl ? cfImageUrl(profile.avatarUrl) : null,
         admin: user.role === "admin",
         canManage: access.canEnterDashboard(user),
         canHost: access.canHostAny(user),
@@ -326,6 +354,19 @@ export const trpgResolvers: ResolverMap = {
         args,
       );
       await access.setAccess(ctx.db, await actor(ctx), input);
+      return ok();
+    },
+    // 玩家自助修改展示在玩家名单里的昵称。
+    updateTrpgNickname: async (_source, args, ctx) => {
+      const user = await actor(ctx);
+      const input = parse(
+        z.object({ nickname: z.string().trim().min(1).max(30) }),
+        args,
+      );
+      await ctx.db
+        .update(userInfoTable)
+        .set({ nickname: input.nickname })
+        .where(eq(userInfoTable.id, user.id));
       return ok();
     },
   },

@@ -909,3 +909,75 @@ button::after {
   padding: 0 12rpx;
   font-size: 27rpx;
 }
+
+/* ---------- Players in a session: avatar wall with public nicknames ---------- */
+.player-head {
+  align-items: baseline;
+}
+.player-head .heading {
+  margin: 6rpx 0;
+}
+.player-wall {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 20rpx 12rpx;
+  margin-top: 10rpx;
+}
+.player-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8rpx;
+  min-width: 0;
+}
+.player-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96rpx;
+  height: 96rpx;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #e3ece5;
+}
+.player-avatar-fallback {
+  background: var(--brand-green);
+  color: #101412;
+  font-size: 34rpx;
+  font-weight: 700;
+}
+.player-name {
+  overflow: hidden;
+  max-width: 100%;
+  color: #20362c;
+  font-size: 22rpx;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Account: avatar picker + public nickname ---------- */
+.profile-header {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+.profile-meta {
+  min-width: 0;
+  flex: 1;
+}
+.page .profile-header button.avatar-picker {
+  flex: 0 0 120rpx;
+  width: 120rpx;
+  min-height: 120rpx;
+  height: 120rpx;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.page .profile-header button.avatar-picker .player-avatar {
+  width: 120rpx;
+  height: 120rpx;
+  font-size: 42rpx;
+}

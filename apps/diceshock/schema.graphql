@@ -1836,6 +1836,7 @@ type TrpgProfile {
   canHost: Boolean!
   id: ID!
   nickname: String!
+  avatarUrl: String
   points: Int!
   balanceCents: Int!
   admin: Boolean!
@@ -1856,6 +1857,13 @@ extend type Mutation {
   consumeTrpgVoucher(id: ID!, storeId: ID!): OperationResult!
   sendTrpgMail(kind: String!, message: String!, requestId: String!): OperationResult!
   replyTrpgMail(id: ID!, reply: String!): OperationResult!
+  updateTrpgNickname(nickname: String!): OperationResult!
+}
+
+type TrpgPublicParticipant {
+  id: ID!
+  nickname: String!
+  avatarUrl: String
 }
 
 type TrpgSession {
@@ -1936,6 +1944,7 @@ extend type Query {
   trpgStores(managed: Boolean = false): [TrpgStore!]!
   trpgSessions(filters: TrpgFilters, managed: Boolean = false): TrpgSessionPage!
   trpgSession(id: ID!): TrpgSession!
+  trpgParticipants(id: ID!): [TrpgPublicParticipant!]!
   trpgManagedSession(id: ID!): TrpgSession!
   trpgTables(storeId: ID!): [TrpgTable!]!
   trpgHosts(storeId: ID!): [TrpgMember!]!

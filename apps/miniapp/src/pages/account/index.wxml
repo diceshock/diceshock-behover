@@ -9,7 +9,20 @@
     <button bindtap="login">重新登录</button>
   </view>
   <view wx:if="{{profile}}" class="panel">
-    <view class="heading">{{profile.nickname}}</view>
+    <view class="profile-header">
+      <button class="avatar-picker" open-type="chooseAvatar" bindchooseavatar="chooseAvatar" disabled="{{busy}}" aria-label="更换头像">
+        <image wx:if="{{profile.avatarUrl}}" class="player-avatar" src="{{profile.avatarUrl}}" mode="aspectFill"/>
+        <view wx:else class="player-avatar player-avatar-fallback">{{profile.initial}}</view>
+      </button>
+      <view class="profile-meta">
+        <view class="heading">{{profile.nickname}}</view>
+        <view class="muted">点头像更换，昵称和头像会显示在同场次的玩家名单里</view>
+      </view>
+    </view>
+    <view class="label">公开昵称</view>
+    <input type="nickname" value="{{nicknameDraft}}" bindinput="nicknameInput" maxlength="30" placeholder="填写玩家昵称" aria-label="公开昵称"/>
+    <button bindtap="saveNickname" disabled="{{busy || !nicknameDraft || nicknameDraft === profile.nickname}}">保存昵称</button>
+    <view class="muted">手机号只用于关联会员和确认报名，不会公开。</view>
     <view class="row"><text class="card-title">会员账户</text><text class="tag">两店通用</text></view><view class="split"><view><text class="muted">余额</text><view class="card-title">¥{{profile.balanceText}}</view></view><view><text class="muted">积分</text><view class="card-title">{{profile.points}}</view></view></view><navigator url="/pages/rewards/index" class="label">积分兑换商城 ›</navigator><navigator url="/pages/mailbox/index" class="label">我的公会来信 ›</navigator><navigator url="/pages/pricing/index" class="label">收费说明 ›</navigator>
     <navigator wx:if="{{profile.canHost}}" url="/pages/workbench/index" class="card"><view class="card-title">{{profile.canManage ? "门店管理" : "主持工作台"}} ›</view><view class="muted">{{profile.canManage ? "提交场次 · 场次审核 · 报名管理" : "发起新团 · 查看进度 · 报名名单"}}</view></navigator>
         <button wx:if="{{profile.canManage || profile.canHost}}" bindtap="scanLogin" disabled="{{busy}}">扫码登录电脑后台</button>

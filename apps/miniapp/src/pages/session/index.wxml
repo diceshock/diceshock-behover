@@ -44,6 +44,21 @@
     </view>
 
     <view class="panel">
+      <view class="row player-head">
+        <text class="heading">谁在这个团</text>
+        <text class="muted">{{participants.length}} / {{session.capacity}} 人</text>
+      </view>
+      <view wx:if="{{participants.length}}" class="player-wall">
+        <view wx:for="{{participants}}" wx:key="id" class="player-chip">
+          <image wx:if="{{item.avatarUrl}}" class="player-avatar" src="{{item.avatarUrl}}" mode="aspectFill" aria-label="{{item.nickname}}的头像"/>
+          <view wx:else class="player-avatar player-avatar-fallback">{{item.initial}}</view>
+          <text class="player-name">{{item.nickname}}</text>
+        </view>
+      </view>
+      <view wx:else class="muted">还没有已确认的玩家；门店确认席位后会显示在这里。</view>
+    </view>
+
+    <view class="panel">
       <view class="heading">{{session.storeName}}</view>
       <view wx:if="{{session.tableName}}">{{session.tableName}}</view>
       <view wx:if="{{session.address}}" class="muted">{{session.address}}</view>
