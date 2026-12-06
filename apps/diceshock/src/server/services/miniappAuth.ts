@@ -107,8 +107,23 @@ export async function miniappVerify(
   ]);
   const account = await lookupAccount(db, provider, openid);
   if (!account || account.phone !== phone) {
+    const existingWechat = await dbFactory(db)
+      .select({ phone: userInfoTable.phone })
+      .from(accounts)
+      .innerJoin(userInfoTable, eq(userInfoTable.id, accounts.userId))
+      .where(
+        and(
+          eq(accounts.provider, provider),
+          eq(accounts.providerAccountId, openid),
+        ),
+      )
+      .get();
+    const message =
+      existingWechat?.phone && existingWechat.phone !== phone
+        ? "此微信号之前关联的手机号与本次验证的不同。请联系门店店员核对并更新手机号后重试。"
+        : "此手机号对应的会员资料无法自动关联。请联系门店店员核对手机号后重试。";
     throw new HTTPException(409, {
-      message: "手机号与现有会员资料需要核对，请联系店员",
+      message,
     });
   }
   return issueSession(db, account);

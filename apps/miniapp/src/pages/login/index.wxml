@@ -6,9 +6,10 @@
     <button wx:if="{{!phoneNeeded}}" class="primary" bindtap="login" loading="{{busy}}" disabled="{{busy}}">微信登录</button>
     <block wx:else>
       <view>怎么称呼你？</view>
-      <input type="nickname" value="{{nickname}}" bindinput="nickname" placeholder="填写昵称" maxlength="24" aria-label="昵称"/>
+      <input type="nickname" value="{{nickname}}" bindinput="nickname" placeholder="首次登录时填写称呼" maxlength="24" aria-label="称呼"/>
+      <view class="muted">称呼只用于首次登记，已有会员会沿用原资料。填写后还需点击下方按钮，允许微信提供手机号才能登录。</view>
       <view class="muted">手机号用于关联已有会员和确认报名，不会向其他玩家展示。</view>
-      <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="verify" loading="{{busy}}" disabled="{{busy || !nickname}}">验证手机号并登录</button>
+      <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="verify" loading="{{busy}}" disabled="{{busy || !nickname}}">授权微信手机号并登录</button>
     </block>
     <button class="link" bindtap="openPrivacy">查看隐私保护指引</button>
   </view>

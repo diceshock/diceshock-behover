@@ -78,10 +78,27 @@ describe("miniapp identity", () => {
     );
     await expect(
       miniappVerify(env, "code", "phone-code", "Player"),
-    ).rejects.toThrow("核对");
+    ).rejects.toThrow("此微信号之前关联的手机号与本次验证的不同");
     expect(
       fixture.sqlite.prepare("SELECT userId FROM account").get()?.userId,
     ).toBe("p1");
+  });
+  it("explains when multiple member profiles share a verified phone", async () => {
+    fixture.sqlite.exec("UPDATE user_info SET phone='13800000000' WHERE id='p2'");
+    await expect(
+      miniappVerify(env, "code", "phone-code", "Player"),
+    ).rejects.toThrow("此手机号对应的会员资料无法自动关联");
+    expect(
+      fixture.sqlite.prepare("SELECT count(*) AS n FROM session").get()?.n,
+    ).toBe(0);
+  });
+  it("does not claim a previous phone binding for a phone-less WeChat account", async () => {
+    fixture.sqlite.exec(`UPDATE user_info SET phone=NULL WHERE id='p2';
+      INSERT INTO account(userId,type,provider,providerAccountId)
+      VALUES ('p2','oauth','wechat-miniapp:wx2dea4e74c1ecc1c5','openid-1')`);
+    await expect(
+      miniappVerify(env, "code", "phone-code", "Player"),
+    ).rejects.toThrow("此手机号对应的会员资料无法自动关联");
   });
   it("requires configuration and handles WeChat failure without issuing a session", async () => {
     await expect(
