@@ -3,6 +3,7 @@
     "pages/sessions/index",
     "pages/account/index",
     "pages/session/index",
+    "pages/active/index",
     "pages/login/index",
     "pages/mailbox/index",
     "pages/rewards/index",

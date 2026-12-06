@@ -10,6 +10,10 @@
     <navigator url="/pages/account/index" class="home-account" hover-class="none">我的</navigator>
   </view>
 
+  <view class="kind-tabs">
+    <button wx:for="{{kindTabs}}" wx:key="key" class="kind-tab {{kind === item.key ? 'is-active' : ''}}" data-key="{{item.key}}" bindtap="selectKind">{{item.label}}</button>
+  </view>
+
   <view class="quick-row">
     <navigator url="/pages/mailbox/index" class="quick-tile" hover-class="none">
       <text class="quick-title">公会信箱</text>
@@ -27,7 +31,7 @@
 
   <view class="date-tabs">
     <button wx:for="{{dateTabs}}" wx:key="key" class="chip {{dateTab === item.key ? 'primary' : ''}}" data-key="{{item.key}}" bindtap="selectDateTab">{{item.label}}</button>
-    <button class="chip chip-filter {{filtersOpen ? 'primary' : ''}}" bindtap="toggleFilters">{{filtersOpen ? '收起' : '筛选'}}</button>
+    <button wx:if="{{kind === '' || kind === 'trpg'}}" class="chip chip-filter {{filtersOpen ? 'primary' : ''}}" bindtap="toggleFilters">{{filtersOpen ? '收起' : '筛选'}}</button>
   </view>
 
   <view wx:if="{{filtersOpen}}" class="card filter-panel">
@@ -51,46 +55,54 @@
   </view>
 
   <view class="section row home-section">
-    <text>近期场次</text>
-    <text class="muted">{{sessions.length}} 场</text>
+    <text>{{kind === 'mahjong' ? '日麻约局' : '近期约局'}}</text>
+    <text class="muted">{{feedTotal}} 场</text>
   </view>
 
   <view wx:if="{{error}}" class="error">{{error}}<button bindtap="refresh">重试</button></view>
-  <view wx:if="{{busy && !sessions.length}}" class="card skeleton-card">
-    <view class="skeleton-line"></view>
-    <view class="skeleton-line short"></view>
-  </view>
-  <view wx:if="{{!busy && !error && !sessions.length}}" class="card empty-card">
-    {{queryFrom || queryRule || queryTag || queryAvailable ? '没有符合条件的场次，换个日期或门店试试。' : '近期场次还在筹备中，欢迎稍后再来看看。'}}
+
+  <view wx:if="{{kind === 'mahjong'}}" class="card empty-card">
+    <view class="board-badge">日麻</view>
+    日麻约局正在接入：桌位、东风/半庄、缺人信息会在这里出现。现在可以先看「全部」里的跑团和桌游局。
   </view>
 
-  <view wx:if="{{board.length}}" class="recruitment-list">
-    <view wx:for="{{board}}" wx:for-item="day" wx:key="id" class="recruitment-day">
-      <view class="recruitment-date">
-        <text>{{day.label}}</text>
-        <text class="recruitment-count">{{day.cards.length}} 场</text>
-      </view>
-      <button wx:for="{{day.cards}}" wx:key="id" class="session-card" bindtap="open" data-id="{{item.id}}">
-        <view class="session-cover {{item.cover ? '' : 'is-fallback'}}">
-          <image wx:if="{{item.cover}}" class="session-cover-img" src="{{item.cover}}" mode="aspectFill" lazy-load/>
-          <text wx:else class="session-cover-mark">{{item.systemShort}}</text>
-        </view>
-        <view class="session-body">
-          <view class="session-head">
-            <text class="session-status is-{{item.statusKind}}">{{item.statusLabel}}</text>
-            <text class="session-price">{{item.feeLabel}}</text>
-          </view>
-          <view class="session-name">{{item.title}}</view>
-          <view class="session-line">{{item.timeLabel}} · {{item.branchLabel}}</view>
-          <view class="session-line is-muted">{{item.gameSystem}} · {{item.typeLabel}}</view>
-          <view class="session-foot">
-            <view class="seat-meter"><view class="seat-meter-fill" style="width: {{item.seatPercent}}%"></view></view>
-            <text class="session-seats">{{item.seatLabel}}</text>
-          </view>
-        </view>
-      </button>
+  <block wx:else>
+    <view wx:if="{{busy && !feedTotal}}" class="card skeleton-card">
+      <view class="skeleton-line"></view>
+      <view class="skeleton-line short"></view>
     </view>
-  </view>
+    <view wx:if="{{!busy && !error && !feedTotal}}" class="card empty-card">
+      {{queryFrom || queryRule || queryTag || queryAvailable ? '没有符合条件的局，换个日期或门店试试。' : '近期还在筹备中，欢迎稍后再来看看。'}}
+    </view>
 
-  <view wx:if="{{busy && sessions.length}}" class="muted loading-more">正在加载更多…</view>
+    <view wx:if="{{feed.length}}" class="recruitment-list">
+      <view wx:for="{{feed}}" wx:for-item="day" wx:key="id" class="recruitment-day">
+        <view class="recruitment-date">
+          <text>{{day.label}}</text>
+          <text class="recruitment-count">{{day.cards.length}} 场</text>
+        </view>
+        <button wx:for="{{day.cards}}" wx:key="id" class="session-card" bindtap="openCard" data-id="{{item.id}}" data-kind="{{item.kind}}">
+          <view class="session-cover {{item.cover ? '' : 'is-fallback'}}">
+            <image wx:if="{{item.cover}}" class="session-cover-img" src="{{item.cover}}" mode="aspectFill" lazy-load/>
+            <text wx:else class="session-cover-mark">{{item.systemShort}}</text>
+          </view>
+          <view class="session-body">
+            <view class="session-head">
+              <text class="session-status is-{{item.statusKind}}">{{item.statusLabel}}</text>
+              <text wx:if="{{item.feeLabel}}" class="session-price">{{item.feeLabel}}</text>
+            </view>
+            <view class="session-name">{{item.title}}</view>
+            <view class="session-line">{{item.timeLabel}} · {{item.branchLabel}}</view>
+            <view class="session-line is-muted">{{item.gameSystem}} · {{item.typeLabel}}</view>
+            <view class="session-foot">
+              <view class="seat-meter"><view class="seat-meter-fill" style="width: {{item.seatPercent}}%"></view></view>
+              <text class="session-seats">{{item.seatLabel}}</text>
+            </view>
+          </view>
+        </button>
+      </view>
+    </view>
+
+    <view wx:if="{{busy && feedTotal}}" class="muted loading-more">正在加载更多…</view>
+  </block>
 </view>

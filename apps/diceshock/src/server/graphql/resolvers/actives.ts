@@ -2,8 +2,10 @@ import dbFactory, {
   activeRegistrationsTable,
   activesTable,
   drizzle,
+  userInfoTable,
 } from "@lib/db";
 import { z } from "zod/v4";
+import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -68,6 +70,18 @@ const activeParticipantsSchema = z.object({
   activeId: z.string().min(1),
 });
 
+const activeListSchema = z.object({
+  storeId: z.string().nullish(),
+  showExpired: z.boolean().optional(),
+  dateRange: z.enum(["TODAY", "WEEK", "MONTH", "YEAR"]).nullish(),
+  pagination: z
+    .object({
+      cursor: z.string().nullish(),
+      limit: z.number().int().min(1).max(50).optional(),
+    })
+    .nullish(),
+});
+
 // ─── Field Mappers ────────────────────────────────────────────────────────
 
 function toGqlRegistration(
@@ -79,6 +93,11 @@ function toGqlRegistration(
     userId: reg.user_id ?? reg.userId,
     isWatching: Boolean(reg.is_watching ?? reg.isWatching ?? false),
     nickname: (reg.nickname as string | undefined) ?? null,
+    avatarUrl: reg.avatarUrl
+      ? cfImageUrl(String(reg.avatarUrl))
+      : reg.avatar_url
+        ? cfImageUrl(String(reg.avatar_url))
+        : null,
     uid: (reg.uid as string | undefined) ?? null,
     createdAt: reg.create_at
       ? new Date(reg.create_at as number).toISOString()
@@ -158,6 +177,70 @@ async function fetchActiveOrThrow(
   const active = await fetchActive(tdb, id);
   if (!active) throw notFound("Active not found");
   return active;
+}
+
+/**
+ * Public lists show each player's nickname and avatar; profiles are loaded in
+ * one query and merged into the registrations before they hit the schema.
+ */
+async function withRegistrantProfiles(
+  tdb: ReturnType<typeof dbFactory>,
+  rows: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const userIds = new Set<string>();
+  for (const row of rows) {
+    const registrations = (row.registrations ?? []) as Record<
+      string,
+      unknown
+    >[];
+    for (const reg of registrations) {
+      const userId = (reg.user_id ?? reg.userId) as string | undefined;
+      if (userId) userIds.add(userId);
+    }
+  }
+  if (userIds.size === 0) return rows;
+  const profiles = await tdb
+    .select({
+      id: userInfoTable.id,
+      nickname: userInfoTable.nickname,
+      avatarUrl: userInfoTable.avatar_url,
+    })
+    .from(userInfoTable)
+    .where(drizzle.inArray(userInfoTable.id, [...userIds]));
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  return rows.map((row) => {
+    const registrations = (row.registrations ?? []) as Record<
+      string,
+      unknown
+    >[];
+    return {
+      ...row,
+      registrations: registrations.map((reg) => {
+        const userId = (reg.user_id ?? reg.userId) as string | undefined;
+        const profile = userId ? byId.get(userId) : undefined;
+        return {
+          ...reg,
+          nickname: profile?.nickname ?? null,
+          avatarUrl: profile?.avatarUrl ?? null,
+        };
+      }),
+    };
+  });
+}
+
+function activeDateBounds(
+  range: string | null | undefined,
+  today: string,
+): { from: string; to: string | null } {
+  const shift = (days: number): string =>
+    new Date(Date.parse(`${today}T00:00:00+08:00`) + days * 86400000)
+      .toISOString()
+      .slice(0, 10);
+  if (range === "TODAY") return { from: today, to: today };
+  if (range === "WEEK") return { from: today, to: shift(7) };
+  if (range === "MONTH") return { from: today, to: shift(31) };
+  if (range === "YEAR") return { from: today, to: shift(366) };
+  return { from: today, to: null };
 }
 
 async function publishEvent(
@@ -505,6 +588,68 @@ export const activesResolvers = {
     },
   },
   Query: {
+    // 玩家端约局列表：未过期的局，按日期/时间排序。
+    async actives(
+      _source: unknown,
+      args: { input?: unknown },
+      ctx: GQLContext,
+    ) {
+      const input = zodToGraphQLError(activeListSchema, args.input ?? {});
+      const tdb = dbFactory(ctx.env.DB);
+      const today = new Date(Date.now() + 8 * 3600000)
+        .toISOString()
+        .slice(0, 10);
+      const bounds = activeDateBounds(input.dateRange, today);
+      const limit = Math.min(input.pagination?.limit ?? 20, 50);
+      const rows = await tdb.query.activesTable.findMany({
+        where: (a, { gte, lte, eq, and }) => {
+          const conditions: ReturnType<typeof eq>[] = [];
+          if (!input.showExpired) conditions.push(gte(a.date, bounds.from));
+          if (bounds.to) conditions.push(lte(a.date, bounds.to));
+          if (input.storeId) conditions.push(eq(a.store_id, input.storeId));
+          return conditions.length > 0 ? and(...conditions) : undefined;
+        },
+        orderBy: (a, { asc }) => [asc(a.date), asc(a.time)],
+        limit,
+        with: {
+          creator: { columns: { id: true, name: true, image: true } },
+          registrations: {
+            columns: {
+              id: true,
+              active_id: true,
+              user_id: true,
+              is_watching: true,
+              create_at: true,
+            },
+          },
+        },
+      });
+      const items = await withRegistrantProfiles(
+        tdb,
+        rows as Record<string, unknown>[],
+      );
+      return {
+        items: items.map((row) => toGqlActive(row)),
+        pageInfo: {
+          offset: 0,
+          limit,
+          total: items.length,
+          nextCursor: null,
+          hasMore: rows.length === limit,
+        },
+      };
+    },
+    // 玩家端约局详情；公开可读，报名仍需要登录。
+    async active(_source: unknown, args: { id: string }, ctx: GQLContext) {
+      const input = zodToGraphQLError(
+        z.object({ id: z.string().min(1) }),
+        args,
+      );
+      const tdb = dbFactory(ctx.env.DB);
+      const row = await fetchActiveOrThrow(tdb, input.id);
+      const [enriched] = await withRegistrantProfiles(tdb, [row]);
+      return toGqlActive(enriched);
+    },
     async activeParticipants(
       _source: unknown,
       args: { activeId: string },

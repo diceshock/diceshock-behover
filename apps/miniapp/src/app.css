@@ -981,3 +981,43 @@ button::after {
   height: 120rpx;
   font-size: 42rpx;
 }
+
+/* ---------- Multi-type home: kind tabs ---------- */
+.kind-tabs {
+  display: flex;
+  gap: 10rpx;
+  margin: 4rpx 0 16rpx;
+  padding: 6rpx;
+  border-radius: 99rpx;
+  background: #e3ece5;
+}
+.kind-tab {
+  flex: 1;
+  width: auto;
+  min-height: 64rpx;
+  margin: 0;
+  padding: 0 8rpx;
+  border-radius: 99rpx;
+  background: transparent;
+  color: #3c4c42;
+  font-size: 26rpx;
+  font-weight: 600;
+}
+.kind-tab.is-active {
+  background: #101412;
+  color: #7efba9;
+}
+.board-badge {
+  display: inline-block;
+  margin-bottom: 10rpx;
+  padding: 2rpx 14rpx;
+  border-radius: 99rpx;
+  background: #101412;
+  color: #7efba9;
+  font-size: 22rpx;
+  font-weight: 700;
+}
+.player-watch {
+  color: #6d7f73;
+  font-size: 20rpx;
+}

@@ -1,51 +1,36 @@
 import { storeMedia } from "../../config";
 import {
+  ActivesDocument,
+  type ActivesQuery,
   type SessionFieldsFragment,
   SessionsDocument,
-  type SessionsQuery,
 } from "../../graphql/__generated__/operations";
 import { graphql } from "../../services/client";
-import { type BoardGroup, recruitmentBoard } from "../../utils/board";
+import { recruitmentBoard } from "../../utils/board";
+import { type ActiveItem, buildFeed, type FeedGroup } from "../../utils/feed";
 import { definePage } from "../../utils/page";
 
-type Branch = SessionsQuery["trpgStores"][number] & {
+type Branch = {
+  id: string;
+  name: string;
+  address: string | null;
+  upcoming: number;
   art: string;
   cover: string;
 };
 
 type DateTabKey = "" | "today" | "tomorrow" | "weekend";
-
-const DAY_MS = 86400000;
-const TZ_OFFSET_MS = 8 * 3600000;
-
-/** Calendar date (YYYY-MM-DD) in the store timezone, offset by whole days. */
-function localDate(offsetDays = 0): string {
-  return new Date(Date.now() + TZ_OFFSET_MS + offsetDays * DAY_MS)
-    .toISOString()
-    .slice(0, 10);
-}
-
-/** Weekday in the store timezone: 0 = Sunday … 6 = Saturday. */
-function localWeekday(): number {
-  return new Date(Date.now() + TZ_OFFSET_MS).getUTCDay();
-}
-
-/** Exclusive upper bound (`dateTo`) for the selected quick tab. */
-function dateTabRange(tab: DateTabKey): { from: string; to: string } {
-  if (tab === "today") return { from: localDate(0), to: localDate(1) };
-  if (tab === "tomorrow") return { from: localDate(1), to: localDate(2) };
-  if (tab === "weekend") {
-    const weekday = localWeekday();
-    // Sat/Sun -> this weekend; Mon–Fri -> the coming Saturday and Sunday.
-    const from = weekday === 0 || weekday === 6 ? 0 : 6 - weekday;
-    const to = weekday === 0 ? 1 : from + 2;
-    return { from: localDate(from), to: localDate(to) };
-  }
-  return { from: "", to: "" };
-}
+type KindKey = "" | "trpg" | "board" | "mahjong";
 
 definePage({
   data: {
+    kind: "" as KindKey,
+    kindTabs: [
+      { key: "", label: "全部" },
+      { key: "trpg", label: "跑团" },
+      { key: "board", label: "桌游" },
+      { key: "mahjong", label: "日麻" },
+    ] as Array<{ key: KindKey; label: string }>,
     branches: [] as Branch[],
     branch: "",
     storeIndex: 0,
@@ -69,7 +54,9 @@ definePage({
     queryAvailable: false,
     filtersOpen: false,
     sessions: [] as SessionFieldsFragment[],
-    board: [] as BoardGroup[],
+    actives: [] as ActiveItem[],
+    feed: [] as FeedGroup[],
+    feedTotal: 0,
     hasMore: false,
   },
   onShow() {
@@ -81,24 +68,63 @@ definePage({
   onReachBottom() {
     if (this.data.hasMore) this.load(true);
   },
+  sessionCards() {
+    const cards = recruitmentBoard(this.data.sessions).flatMap(
+      (group) => group.cards,
+    );
+    // 封面图取门店配置；没有图片时卡片用规则系统色块兜底。
+    return cards.map((card) => ({
+      ...card,
+      cover: (card.storeId && storeMedia[card.storeId]?.cover) || "",
+    }));
+  },
+  storeNames(): Map<string, string> {
+    return new Map(
+      this.data.branches.map((branch) => [branch.id, branch.name]),
+    );
+  },
+  rebuildFeed() {
+    const feed = buildFeed({
+      sessionCards: this.sessionCards(),
+      actives: this.data.actives,
+      storeNames: this.storeNames(),
+      branch: this.data.branch,
+      dateTab: this.data.dateTab,
+      kind: this.data.kind,
+    });
+    this.setData({
+      feed,
+      feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
+    });
+  },
   load(append: boolean) {
     return this.run(async () => {
       const d = this.data;
-      const result = await graphql(SessionsDocument, {
-        filters: {
-          storeId: d.branch || undefined,
-          dateFrom: d.queryFrom || undefined,
-          dateTo: d.queryTo || undefined,
-          rule: d.queryRule || undefined,
-          tag: d.queryTag || undefined,
-          available: d.queryAvailable,
-          offset: append ? d.sessions.length : 0,
-        },
-      });
+      const [sessionResult, activeResult] = await Promise.all([
+        graphql(SessionsDocument, {
+          filters: {
+            storeId: d.branch || undefined,
+            dateFrom: d.queryFrom || undefined,
+            dateTo: d.queryTo || undefined,
+            rule: d.queryRule || undefined,
+            tag: d.queryTag || undefined,
+            available: d.queryAvailable,
+            offset: append ? d.sessions.length : 0,
+          },
+        }),
+        append
+          ? Promise.resolve(null)
+          : graphql(ActivesDocument, {
+              input: { pagination: { limit: 30 } },
+            }),
+      ]);
       const sessions = [
         ...(append ? d.sessions : []),
-        ...result.trpgSessions.items,
+        ...sessionResult.trpgSessions.items,
       ];
+      const actives = activeResult
+        ? activeResult.actives.items
+        : (d.actives as ActivesQuery["actives"]["items"]);
       // 规则下拉：从已加载场次里去重，按名称排序（"全部规则" 固定第一项）
       const ruleLabels = ["全部规则"];
       for (const s of sessions) {
@@ -110,8 +136,11 @@ definePage({
         if (b === "全部规则") return 1;
         return a.localeCompare(b, "zh-Hans-CN");
       });
-      const branches = result.trpgStores.map((s) => ({
-        ...s,
+      const branches: Branch[] = sessionResult.trpgStores.map((s) => ({
+        id: s.id,
+        name: s.name,
+        address: s.address,
+        upcoming: s.upcoming,
         art:
           storeMedia[s.id]?.art ||
           (s.name.includes("街道口")
@@ -121,33 +150,34 @@ definePage({
               : ""),
         cover: storeMedia[s.id]?.cover || "",
       }));
-      // 封面图取门店配置；没有图片时卡片用规则系统色块兜底。
-      const board = recruitmentBoard(sessions).map((day) => ({
-        ...day,
-        cards: day.cards.map((card) => ({
-          ...card,
-          cover: (card.storeId && storeMedia[card.storeId]?.cover) || "",
-        })),
-      }));
-      if (!this.disposed)
-        this.setData({
-          sessions,
-          ruleLabels,
-          board,
-          hasMore: result.trpgSessions.hasMore,
-          branches,
-          storeLabels: ["全部门店", ...branches.map((s) => s.name)],
-          storeIndex: Math.max(
-            0,
-            branches.findIndex((s) => s.id === this.data.branch) + 1,
-          ),
-          storeLabel:
-            branches.find((s) => s.id === this.data.branch)?.name ?? "全部门店",
-        });
+      if (this.disposed) return;
+      this.setData({
+        sessions,
+        actives,
+        ruleLabels,
+        hasMore: sessionResult.trpgSessions.hasMore,
+        branches,
+        storeLabels: ["全部门店", ...branches.map((s) => s.name)],
+        storeIndex: Math.max(
+          0,
+          branches.findIndex((s) => s.id === this.data.branch) + 1,
+        ),
+        storeLabel:
+          branches.find((s) => s.id === this.data.branch)?.name ?? "全部门店",
+      });
+      this.rebuildFeed();
     });
   },
   refresh() {
     return this.load(false);
+  },
+  selectKind(
+    e: WechatMiniprogram.TouchEvent<object, object, { key?: KindKey }>,
+  ) {
+    const kind = e.currentTarget.dataset.key ?? "";
+    if (kind === this.data.kind) return;
+    this.setData({ kind });
+    this.rebuildFeed();
   },
   toggleFilters() {
     this.setData({ filtersOpen: !this.data.filtersOpen });
@@ -164,7 +194,6 @@ definePage({
           ? (this.data.branches[index - 1]?.name ?? "全部门店")
           : "全部门店",
       sessions: [],
-      board: [],
     });
     this.load(false);
   },
@@ -174,14 +203,7 @@ definePage({
     if (this.data.busy) return;
     const tab = e.currentTarget.dataset.key ?? "";
     if (tab === this.data.dateTab) return;
-    const range = dateTabRange(tab);
-    this.setData({
-      dateTab: tab,
-      queryFrom: range.from,
-      queryTo: range.to,
-      sessions: [],
-      board: [],
-    });
+    this.setData({ dateTab: tab, sessions: [] });
     this.load(false);
   },
   selectRule(e: WechatMiniprogram.PickerChange) {
@@ -218,16 +240,28 @@ definePage({
       queryTag: "",
       queryAvailable: false,
       sessions: [],
-      board: [],
     });
     this.load(false);
   },
-  open(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
+  openCard(
+    e: WechatMiniprogram.TouchEvent<
+      object,
+      object,
+      { id: string; kind?: string }
+    >,
+  ) {
+    const { id, kind } = e.currentTarget.dataset;
     wx.navigateTo({
-      url: `/pages/session/index?id=${encodeURIComponent(e.currentTarget.dataset.id)}`,
+      url:
+        kind === "board"
+          ? `/pages/active/index?id=${encodeURIComponent(id)}`
+          : `/pages/session/index?id=${encodeURIComponent(id)}`,
     });
   },
   onShareAppMessage() {
-    return { title: "骰子奇兵 · 跑团场次", path: "/pages/sessions/index" };
+    return {
+      title: "骰子奇兵 · 跑团与桌游约局",
+      path: "/pages/sessions/index",
+    };
   },
 });

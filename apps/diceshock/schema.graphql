@@ -200,6 +200,7 @@ type ActiveRegistration {
   userId: ID!
   isWatching: Boolean!
   nickname: String
+  avatarUrl: String
   uid: String
   createdAt: String
 }

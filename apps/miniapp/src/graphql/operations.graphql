@@ -108,6 +108,55 @@ query Records($archive: Boolean, $offset: Int) {
   }
 }
 
+fragment ActiveFields on Active {
+  id
+  title
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}
+
+query Actives($input: ActiveListInput) {
+  actives(input: $input) {
+    items {
+      ...ActiveFields
+    }
+    pageInfo {
+      hasMore
+      total
+    }
+  }
+}
+
+query Active($id: ID!) {
+  active(id: $id) {
+    ...ActiveFields
+  }
+}
+
+mutation JoinActive($input: JoinActiveInput!) {
+  joinActive(input: $input) {
+    id
+  }
+}
+
+mutation LeaveActive($activeId: ID!) {
+  leaveActive(activeId: $activeId) {
+    id
+  }
+}
+
 mutation Join($id: ID!) {
   joinTrpgSession(id: $id) {
     success

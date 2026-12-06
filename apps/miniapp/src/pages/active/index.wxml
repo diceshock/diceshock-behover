@@ -1,0 +1,46 @@
+<view class="page detail-page">
+  <view wx:if="{{error}}" class="error" role="alert">{{error}}<button bindtap="reload" disabled="{{busy}}">重试</button></view>
+  <view wx:if="{{busy && !active}}" class="empty">正在加载…</view>
+  <block wx:if="{{active}}">
+    <view class="hero detail-hero">
+      <view class="row">
+        <text class="kicker">桌游 · 约局</text>
+        <button class="share-pill" open-type="share" size="mini">分享</button>
+      </view>
+      <view class="title">{{active.title}}</view>
+      <view class="tags">
+        <text class="tag">{{dateText}}</text>
+        <text class="tag">{{timeText}}</text>
+        <text wx:if="{{storeName}}" class="tag">{{storeName}}</text>
+      </view>
+      <view wx:if="{{active.content}}" class="body">{{active.content}}</view>
+    </view>
+
+    <view class="panel">
+      <view class="row player-head">
+        <text class="heading">谁在这个局</text>
+        <text class="muted">{{participants.length}} / {{active.maxPlayers}} 人</text>
+      </view>
+      <view wx:if="{{participants.length}}" class="player-wall">
+        <view wx:for="{{participants}}" wx:key="id" class="player-chip">
+          <image wx:if="{{item.avatarUrl}}" class="player-avatar" src="{{item.avatarUrl}}" mode="aspectFill" aria-label="{{item.nickname}}的头像"/>
+          <view wx:else class="player-avatar player-avatar-fallback">{{item.initial}}</view>
+          <text class="player-name">{{item.nickname}}</text>
+          <text wx:if="{{item.isWatching}}" class="player-watch">围观</text>
+        </view>
+      </view>
+      <view wx:else class="muted">还没有人加入，先来的可以先挑游戏。</view>
+    </view>
+
+    <view class="detail-bar">
+      <view class="detail-bar-info">
+        <text class="detail-bar-fee">{{participants.length}} / {{active.maxPlayers}} 人</text>
+        <text class="detail-bar-sub">{{dateText}} {{timeText}}</text>
+      </view>
+      <button wx:if="{{joined}}" class="detail-bar-cta" bindtap="leave" disabled="{{busy}}">取消报名</button>
+      <button wx:elif="{{isCreator}}" class="detail-bar-cta" disabled>你发起的局</button>
+      <button wx:elif="{{participants.length >= active.maxPlayers}}" class="detail-bar-cta" disabled>已满</button>
+      <button wx:else class="primary detail-bar-cta" bindtap="join" disabled="{{busy}}">加入这个局</button>
+    </view>
+  </block>
+</view>
