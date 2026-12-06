@@ -59,6 +59,9 @@ definePage({
     this.setData({ loggedIn: !!token(), cards: [] });
     if (token()) this.load();
   },
+  onPullDownRefresh() {
+    this.load().finally(() => wx.stopPullDownRefresh());
+  },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });
   },

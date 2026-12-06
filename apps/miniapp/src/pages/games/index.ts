@@ -74,6 +74,22 @@ definePage({
   onShow() {
     this.load(false);
   },
+  onPullDownRefresh() {
+    this.load(false).finally(() => wx.stopPullDownRefresh());
+  },
+  onCoverError(
+    e: WechatMiniprogram.TouchEvent<object, object, { id: string }>,
+  ) {
+    const id = e.currentTarget.dataset.id;
+    this.setData({
+      games: this.data.games.map((game) =>
+        game.id === id ? { ...game, coverUrl: "" } : game,
+      ),
+    });
+  },
+  onShareAppMessage() {
+    return { title: "骰子奇兵桌游库", path: "/pages/games/index" };
+  },
   load(append: boolean) {
     return this.run(async () => {
       const previous = append ? this.data.games : [];

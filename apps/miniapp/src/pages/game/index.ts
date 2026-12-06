@@ -59,6 +59,19 @@ definePage({
   reload() {
     return this.run(() => this.load());
   },
+  onPullDownRefresh() {
+    this.reload().finally(() => wx.stopPullDownRefresh());
+  },
+  onCoverError() {
+    this.setData({ coverUrl: "" });
+  },
+  onShareAppMessage() {
+    return {
+      title: this.data.name || "桌游详情",
+      path: `/pages/game/index?id=${encodeURIComponent(this.gameId)}`,
+      imageUrl: this.data.coverUrl || undefined,
+    };
+  },
   async load() {
     const { ownedBoardGame } = await graphql(BoardGameDocument, {
       id: this.gameId,

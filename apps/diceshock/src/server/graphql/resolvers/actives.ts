@@ -316,7 +316,7 @@ async function fetchActiveOrThrow(
   id: string,
 ): Promise<Record<string, unknown>> {
   const active = await fetchActive(tdb, id);
-  if (!active) throw notFound("Active not found");
+  if (!active) throw notFound("约局不存在或已下架");
   return active;
 }
 
@@ -530,19 +530,16 @@ export const activesResolvers = {
         with: { registrations: true },
       });
 
-      if (!active || active.hidden_at) throw notFound("Active not found");
+      if (!active || active.hidden_at) throw notFound("约局不存在或已下架");
       if (active.creator_id === ctx.userId) {
-        throw validationError(
-          "activeId",
-          "Creator cannot join their own active",
-        );
+        throw validationError("activeId", "发起人不需要报名自己的局");
       }
 
       const existing = active.registrations.find(
         (r) => r.user_id === ctx.userId,
       );
       if (existing) {
-        throw validationError("activeId", "Already joined this active");
+        throw validationError("activeId", "你已经报过名了");
       }
 
       if (!input.isWatching) {
@@ -550,7 +547,7 @@ export const activesResolvers = {
           (r) => !r.is_watching,
         ).length;
         if (joinedCount >= active.max_players) {
-          throw validationError("activeId", "Active is full");
+          throw validationError("activeId", "这个局已经满员");
         }
       }
 
@@ -618,12 +615,9 @@ export const activesResolvers = {
         },
       });
 
-      if (!active) throw notFound("Active not found");
+      if (!active) throw notFound("约局不存在或已下架");
       if (active.is_system_recommended) {
-        throw validationError(
-          "activeId",
-          "Cannot leave a system-recommended active",
-        );
+        throw validationError("activeId", "官方推荐局不能退出");
       }
 
       if (active.creator_id === ctx.userId) {
@@ -803,7 +797,7 @@ export const activesResolvers = {
         })
         .where(drizzle.eq(activesTable.id, input.id))
         .returning();
-      if (!updated) throw notFound("Active not found");
+      if (!updated) throw notFound("约局不存在或已下架");
       const fresh = await fetchActiveOrThrow(tdb, input.id);
       const reason = input.reason?.trim();
       const targets = new Set<string>([fresh.creator_id as string]);
@@ -842,7 +836,7 @@ export const activesResolvers = {
         .set({ hidden_at: null, hidden_reason: null, update_at: new Date() })
         .where(drizzle.eq(activesTable.id, input.id))
         .returning();
-      if (!updated) throw notFound("Active not found");
+      if (!updated) throw notFound("约局不存在或已下架");
       const fresh = await fetchActiveOrThrow(tdb, input.id);
       await notifyUser(tdb, fresh.creator_id as string, {
         type: "ACTIVE_RESTORED",
@@ -926,7 +920,7 @@ export const activesResolvers = {
         },
       });
 
-      if (!registration) throw notFound("Registration not found");
+      if (!registration) throw notFound("报名记录不存在");
 
       await tdb
         .delete(activeRegistrationsTable)
@@ -1045,7 +1039,7 @@ export const activesResolvers = {
       );
       const tdb = dbFactory(ctx.env.DB);
       const row = await fetchActiveOrThrow(tdb, input.id);
-      if (row.hidden_at) throw notFound("Active not found");
+      if (row.hidden_at) throw notFound("约局不存在或已下架");
       const [enriched] = await withRegistrantProfiles(tdb, [row]);
       return toGqlActive(enriched);
     },

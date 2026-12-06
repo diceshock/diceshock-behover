@@ -1,3 +1,4 @@
 {
-  "navigationBarTitleText": "桌游详情"
+  "navigationBarTitleText": "桌游详情",
+  "enablePullDownRefresh": true
 }

@@ -16,7 +16,7 @@
 
   <view class="game-grid">
     <button wx:for="{{games}}" wx:key="id" class="game-tile" data-id="{{item.id}}" data-name="{{item.name}}" data-cover="{{item.coverUrl}}" bindtap="open">
-      <image wx:if="{{item.coverUrl}}" class="game-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load/>
+      <image wx:if="{{item.coverUrl}}" class="game-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load data-id="{{item.id}}" binderror="onCoverError"/>
       <view wx:else class="game-cover is-empty">{{item.initial}}</view>
       <view class="game-name">{{item.name}}</view>
       <view class="game-meta">{{item.playerText}}<text wx:if="{{item.bestText}}"> · {{item.bestText}}</text></view>

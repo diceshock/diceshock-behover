@@ -1,3 +1,4 @@
 {
-  "navigationBarTitleText": "我发起的局"
+  "navigationBarTitleText": "我发起的局",
+  "enablePullDownRefresh": true
 }

@@ -29,6 +29,9 @@ definePage({
     this.setData({ loggedIn, items: [] });
     if (loggedIn) this.reload();
   },
+  onPullDownRefresh() {
+    this.reload().finally(() => wx.stopPullDownRefresh());
+  },
   reload() {
     return this.run(async () => {
       const [{ myNotifications }, { notificationUnreadCount }] =

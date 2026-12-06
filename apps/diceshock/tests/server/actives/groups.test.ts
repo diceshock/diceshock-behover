@@ -263,14 +263,14 @@ describe("player-organized actives", () => {
     expect(publicList.items.map((item) => item.id)).not.toContain(active.id);
     await expect(
       detail(null, { id: active.id }, context()),
-    ).rejects.toThrow("Active not found");
+    ).rejects.toThrow("约局不存在或已下架");
     await expect(
       join(
         null,
         { input: { activeId: active.id } },
         context({ userId: "bob" }),
       ),
-    ).rejects.toThrow("Active not found");
+    ).rejects.toThrow("约局不存在或已下架");
     await restore(null, { id: active.id }, staffCtx);
     const restored = (await detail(
       null,
@@ -368,6 +368,6 @@ describe("player-organized actives", () => {
         { input: { activeId: active.id } },
         context({ userId: "carol" }),
       ),
-    ).rejects.toThrow(/full/i);
+    ).rejects.toThrow("已经满员");
   });
 });

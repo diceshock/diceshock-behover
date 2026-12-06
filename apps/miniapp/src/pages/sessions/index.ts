@@ -100,7 +100,7 @@ definePage({
   load(append: boolean) {
     return this.run(async () => {
       const d = this.data;
-      const [sessionResult, activeResult] = await Promise.all([
+      const [sessionResult, activeResult] = await Promise.allSettled([
         graphql(SessionsDocument, {
           filters: {
             storeId: d.branch || undefined,
@@ -118,12 +118,19 @@ definePage({
               input: { pagination: { limit: 30 } },
             }),
       ]);
+      const sessionValue =
+        sessionResult.status === "fulfilled" ? sessionResult.value : null;
+      const activeValue =
+        activeResult.status === "fulfilled" ? activeResult.value : null;
+      // 跑团或桌游任一侧失败都不该打挂整个首页；两边都失败才算错误。
+      if (!sessionValue && !activeValue)
+        throw new Error("加载失败，请稍后重试");
       const sessions = [
         ...(append ? d.sessions : []),
-        ...sessionResult.trpgSessions.items,
+        ...(sessionValue?.trpgSessions.items ?? []),
       ];
-      const actives = activeResult
-        ? activeResult.actives.items
+      const actives = activeValue
+        ? activeValue.actives.items
         : (d.actives as ActivesQuery["actives"]["items"]);
       // 规则下拉：从已加载场次里去重，按名称排序（"全部规则" 固定第一项）
       const ruleLabels = ["全部规则"];
@@ -136,7 +143,7 @@ definePage({
         if (b === "全部规则") return 1;
         return a.localeCompare(b, "zh-Hans-CN");
       });
-      const branches: Branch[] = sessionResult.trpgStores.map((s) => ({
+      const branches: Branch[] = (sessionValue?.trpgStores ?? []).map((s) => ({
         id: s.id,
         name: s.name,
         address: s.address,
@@ -155,7 +162,7 @@ definePage({
         sessions,
         actives,
         ruleLabels,
-        hasMore: sessionResult.trpgSessions.hasMore,
+        hasMore: sessionValue?.trpgSessions.hasMore ?? false,
         branches,
         storeLabels: ["全部门店", ...branches.map((s) => s.name)],
         storeIndex: Math.max(

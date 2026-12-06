@@ -3,7 +3,7 @@
   <view wx:if="{{busy && !game}}" class="empty">正在加载…</view>
   <block wx:if="{{game}}">
     <view class="game-hero">
-      <image wx:if="{{coverUrl}}" class="game-hero-cover" src="{{coverUrl}}" mode="aspectFill" aria-label="{{name}}封面"/>
+      <image wx:if="{{coverUrl}}" class="game-hero-cover" src="{{coverUrl}}" mode="aspectFill" binderror="onCoverError" aria-label="{{name}}封面"/>
       <view wx:else class="game-hero-cover is-empty">{{name}}</view>
     </view>
 
