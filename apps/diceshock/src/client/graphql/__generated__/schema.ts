@@ -190,7 +190,16 @@ export type BoardGameFilterInput = {
   numOfPlayers?: InputMaybe<Scalars['Int']['input']>;
   pagination?: InputMaybe<PaginationInput>;
   searchWords?: InputMaybe<Scalars['String']['input']>;
+  storeId?: InputMaybe<Scalars['ID']['input']>;
   tags?: InputMaybe<Array<Scalars['String']['input']>>;
+};
+
+export type BoardGameStock = {
+  __typename?: 'BoardGameStock';
+  quantity: Scalars['Int']['output'];
+  status: Scalars['String']['output'];
+  storeId: Scalars['ID']['output'];
+  storeName: Scalars['String']['output'];
 };
 
 export type BoardGameSummary = {
@@ -207,6 +216,8 @@ export type BoardGameSummary = {
   playerNum?: Maybe<Scalars['String']['output']>;
   removeDate?: Maybe<Scalars['String']['output']>;
   schName?: Maybe<Scalars['String']['output']>;
+  stock?: Maybe<Scalars['Int']['output']>;
+  stocks: Array<BoardGameStock>;
 };
 
 export type BoardGameSyncResult = {
@@ -767,6 +778,7 @@ export type Mutation = {
   removeEvent: Event;
   removeMediaObject: MediaObject;
   removeMembershipPlan: MembershipPlan;
+  removeStoreInventory: OperationResult;
   removeTable: Table;
   removeTableOccupancy: TableOccupancy;
   removeWechatTemplate: WechatTemplateAssignment;
@@ -818,6 +830,7 @@ export type Mutation = {
   updateUser: UserProfile;
   updateUserRole: UserProfile;
   upsertBusinessCard: BusinessCard;
+  upsertStoreInventory: StoreInventoryEntry;
   verifyPhone: UserInfoUpdateResult;
   verifyTotp: TotpVerificationResult;
   wakeOwnedBoardGames: BoardGameSyncResult;
@@ -1130,6 +1143,11 @@ export type MutationRemoveMembershipPlanArgs = {
 };
 
 
+export type MutationRemoveStoreInventoryArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationRemoveTableArgs = {
   id: Scalars['ID']['input'];
 };
@@ -1414,6 +1432,11 @@ export type MutationUpdateUserRoleArgs = {
 
 export type MutationUpsertBusinessCardArgs = {
   input: UpsertBusinessCardInput;
+};
+
+
+export type MutationUpsertStoreInventoryArgs = {
+  input: StoreInventoryInput;
 };
 
 
@@ -1760,6 +1783,7 @@ export type Query = {
   searchRules: RuleSearchResponse;
   settlementPreview: SettlementPreview;
   shortlinks: ShortlinkListResult;
+  storeInventory: Array<StoreInventoryEntry>;
   tableByCode: Table;
   tempIdentityActiveOccupancies: Array<ActiveOccupancySummary>;
   totpSecret: TotpSecretResult;
@@ -2030,6 +2054,11 @@ export type QuerySettlementPreviewArgs = {
 
 export type QueryShortlinksArgs = {
   cursor?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryStoreInventoryArgs = {
+  storeId: Scalars['ID']['input'];
 };
 
 
@@ -2345,6 +2374,25 @@ export enum StoreCode {
   Gg = 'gg',
   Jdk = 'jdk'
 }
+
+export type StoreInventoryEntry = {
+  __typename?: 'StoreInventoryEntry';
+  boardGame?: Maybe<BoardGameSummary>;
+  id: Scalars['ID']['output'];
+  notes?: Maybe<Scalars['String']['output']>;
+  quantity: Scalars['Int']['output'];
+  status: Scalars['String']['output'];
+  storeId: Scalars['ID']['output'];
+};
+
+export type StoreInventoryInput = {
+  boardGameId: Scalars['ID']['input'];
+  id?: InputMaybe<Scalars['ID']['input']>;
+  notes?: InputMaybe<Scalars['String']['input']>;
+  quantity: Scalars['Int']['input'];
+  status?: InputMaybe<Scalars['String']['input']>;
+  storeId: Scalars['ID']['input'];
+};
 
 export type StoredValueDeduction = {
   __typename?: 'StoredValueDeduction';
@@ -2896,6 +2944,7 @@ export enum UserRole {
 export type UserSearchInput = {
   pagination?: InputMaybe<PaginationInput>;
   searchWords?: InputMaybe<Scalars['String']['input']>;
+  storeId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 export type VerifyPhoneInput = {

@@ -267,7 +267,9 @@ definePage({
     });
   },
   openGames() {
-    wx.navigateTo({ url: "/pages/games/index" });
+    wx.navigateTo({
+      url: `/pages/games/index?storeId=${encodeURIComponent(this.data.branch)}`,
+    });
   },
   createActive() {
     wx.navigateTo({ url: "/pages/active-edit/index" });

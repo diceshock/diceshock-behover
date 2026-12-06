@@ -6,6 +6,10 @@
 
   <view wx:if="{{pickMode}}" class="muted games-hint">选一款桌游，回到发起页继续。</view>
 
+  <view class="store-chips">
+    <button wx:for="{{storeChips}}" wx:key="id" class="chip {{storeId === item.id ? 'primary' : ''}}" data-id="{{item.id}}" bindtap="pickStore">{{item.name}}</button>
+  </view>
+
   <view class="player-chips">
     <button wx:for="{{playerChips}}" wx:key="key" class="chip {{player === item.key ? 'primary' : ''}}" data-key="{{item.key}}" bindtap="pickPlayer">{{item.label}}</button>
   </view>
@@ -20,6 +24,7 @@
       <view wx:else class="game-cover is-empty">{{item.initial}}</view>
       <view class="game-name">{{item.name}}</view>
       <view class="game-meta">{{item.playerText}}<text wx:if="{{item.bestText}}"> · {{item.bestText}}</text></view>
+      <view wx:if="{{item.stockText}}" class="game-stock">{{item.stockText}}</view>
       <view wx:if="{{item.rating}}" class="game-rating">★ {{item.rating}}</view>
     </button>
   </view>

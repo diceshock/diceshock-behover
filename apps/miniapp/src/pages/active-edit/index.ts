@@ -36,6 +36,7 @@ definePage({
     formats: MAHJONG_FORMATS,
     formatIndex: 0,
     minDate: localDate(0),
+    storeIdParam: "",
   },
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
@@ -43,6 +44,7 @@ definePage({
     this.setData({
       editingId: id,
       kind,
+      storeIdParam: options.storeId ?? "",
       boardGameId: options.boardGameId ?? "",
       boardGameName: options.boardGameName
         ? decodeURIComponent(options.boardGameName)
@@ -79,20 +81,27 @@ definePage({
     }
   },
   chooseGame() {
-    wx.navigateTo({ url: "/pages/games/index?pick=1" });
+    const storeId = this.data.stores[this.data.storeIndex]?.id ?? "";
+    wx.navigateTo({
+      url: `/pages/games/index?pick=1&storeId=${encodeURIComponent(storeId)}`,
+    });
   },
   clearGame() {
     this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
   async loadStores() {
     const { trpgStores } = await graphql(StoresDocument);
-    if (!this.disposed)
-      this.setData({
-        stores: [
-          { id: "", name: "不指定门店" },
-          ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
-        ],
-      });
+    const stores = [
+      { id: "", name: "不指定门店" },
+      ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
+    ];
+    const storeIndex = this.data.storeIdParam
+      ? Math.max(
+          0,
+          stores.findIndex((store) => store.id === this.data.storeIdParam),
+        )
+      : 0;
+    if (!this.disposed) this.setData({ stores, storeIndex });
   },
   async loadActive() {
     const { active } = await graphql(ActiveDocument, {

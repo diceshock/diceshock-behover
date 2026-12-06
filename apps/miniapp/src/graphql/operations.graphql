@@ -116,6 +116,7 @@ fragment BoardGameFields on BoardGameSummary {
   bestPlayerNum
   coverUrl
   gstoneRating
+  stock
 }
 
 query BoardGames($input: BoardGameFilterInput) {
@@ -130,6 +131,12 @@ query BoardGame($id: ID!) {
     category
     mode
     content
+    stocks {
+      storeId
+      storeName
+      quantity
+      status
+    }
   }
 }
 

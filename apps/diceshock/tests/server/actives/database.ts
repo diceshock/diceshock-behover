@@ -33,6 +33,7 @@ export function createActiveDatabase() {
       create_at INTEGER,
       update_at INTEGER
     );
+    CREATE TABLE store_inventory (id TEXT PRIMARY KEY, store_id TEXT REFERENCES stores(id), board_game_id TEXT REFERENCES board_games_table(id), quantity INTEGER DEFAULT 0, status TEXT DEFAULT 'available', notes TEXT, created_at INTEGER);
     CREATE TABLE user_notifications (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
@@ -108,7 +109,8 @@ export function createActiveDatabase() {
     INSERT INTO user_info(id,uid,nickname,phone,points) SELECT id,id,name,'13800000000',0 FROM "user";
     INSERT INTO account(userId,type,provider,providerAccountId) VALUES ('alice','oauth','wechat-miniapp:test','openid-alice');
     INSERT INTO stores(id,code,name,is_active) VALUES ('s1','s1','Store One',1);
-    INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num) VALUES ('g1','Test Game','Test Game EN','[2,3,4]','[3]');
+    INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num) VALUES ('g1','Test Game','Test Game EN','[2,3,4]','[3]'),('g2','Other Game','Other Game EN','[2,4]','[4]');
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('inv1','s1','g1',2,'available');
   `);
 
   return { db: dbFactory(d1), d1, sqlite };

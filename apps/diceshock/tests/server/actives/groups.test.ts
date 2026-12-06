@@ -351,6 +351,34 @@ describe("player-organized actives", () => {
     expect(rows[0].title).toBe("约局已取消");
   });
 
+  it("16 | requires stock when a store and board game are both chosen", async () => {
+    const stocked = (await create(
+      null,
+      {
+        input: boardInput({
+          title: "stocked group",
+          storeId: "s1",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    )) as Record<string, unknown>;
+    expect(stocked.id).toBeTruthy();
+    await expect(
+      create(
+        null,
+        {
+          input: boardInput({
+            title: "no stock group",
+            storeId: "s1",
+            boardGameId: "g2",
+          }),
+        },
+        context(),
+      ),
+    ).rejects.toThrow("没有这款桌游的库存");
+  });
+
   it("9 | rejects joining a full group", async () => {
     const active = await createBoard({
       maxPlayers: 2,

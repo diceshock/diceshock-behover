@@ -27,6 +27,15 @@
       <view wx:if="{{!categoriesText && !difficultyText && !timeText && !yearText}}" class="muted">这家店还没有填这款桌游的详细信息。</view>
     </view>
 
+    <view class="panel">
+      <view class="heading">在店门店</view>
+      <view wx:for="{{stocks}}" wx:key="storeId" class="game-row">
+        <text class="store-name">{{item.storeName}}</text>
+        <text>{{item.quantity}} 套</text>
+      </view>
+      <view wx:if="{{!stocks.length}}" class="muted">暂无门店在库，可以先登记意向。</view>
+    </view>
+
     <view class="detail-bar">
       <view class="detail-bar-info">
         <text class="detail-bar-fee">{{playerText}}</text>

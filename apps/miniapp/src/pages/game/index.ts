@@ -47,6 +47,11 @@ definePage({
     timeText: "",
     yearText: "",
     rating: "",
+    stocks: [] as {
+      storeId: string;
+      storeName: string;
+      quantity: number;
+    }[],
   },
   gameId: "",
   onLoad(options: Record<string, string | undefined>) {
@@ -116,12 +121,18 @@ definePage({
         rating: ownedBoardGame.gstoneRating
           ? ownedBoardGame.gstoneRating.toFixed(1)
           : "",
+        stocks: (ownedBoardGame.stocks ?? []).map((stock) => ({
+          storeId: stock.storeId,
+          storeName: stock.storeName,
+          quantity: stock.quantity,
+        })),
       });
   },
   start() {
     const name = this.data.name;
+    const storeId = this.data.stocks[0]?.storeId ?? "";
     wx.navigateTo({
-      url: `/pages/active-edit/index?kind=board&boardGameId=${encodeURIComponent(this.gameId)}&boardGameName=${encodeURIComponent(name)}`,
+      url: `/pages/active-edit/index?kind=board&boardGameId=${encodeURIComponent(this.gameId)}&boardGameName=${encodeURIComponent(name)}&storeId=${encodeURIComponent(storeId)}`,
     });
   },
   back() {

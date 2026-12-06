@@ -72,6 +72,7 @@ export type BoardGameFilterInput = {
   numOfPlayers?: number | null | undefined;
   pagination?: PaginationInput | null | undefined;
   searchWords?: string | null | undefined;
+  storeId?: string | number | null | undefined;
   tags?: Array<string> | null | undefined;
 };
 
@@ -354,6 +355,15 @@ export type SettleOrderInput = {
 export type SortOrder =
   | 'ASC'
   | 'DESC';
+
+export type StoreInventoryInput = {
+  boardGameId: string | number;
+  id?: string | number | null | undefined;
+  notes?: string | null | undefined;
+  quantity: number;
+  status?: string | null | undefined;
+  storeId: string | number;
+};
 
 export type TableFilterInput = {
   pagination?: PaginationInput | null | undefined;
@@ -1267,6 +1277,39 @@ export type GetEventQueryVariables = Exact<{
 
 
 export type GetEventQuery = { event: { id: string, title: string, description: string | null, coverImageUrl: string | null, content: string | null, isPublished: boolean, createdAt: string | null, updatedAt: string | null } };
+
+export type DashStoresQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type DashStoresQuery = { trpgStores: Array<{ id: string, name: string }> };
+
+export type DashStoreInventoryQueryVariables = Exact<{
+  storeId: string | number;
+}>;
+
+
+export type DashStoreInventoryQuery = { storeInventory: Array<{ id: string, quantity: number, status: string, notes: string | null, boardGame: { id: string, schName: string | null, coverUrl: string | null } | null }> };
+
+export type DashBoardGamesSearchQueryVariables = Exact<{
+  input?: Types.BoardGameFilterInput | null | undefined;
+}>;
+
+
+export type DashBoardGamesSearchQuery = { ownedBoardGames: Array<{ id: string, schName: string | null }> };
+
+export type UpsertStoreInventoryMutationVariables = Exact<{
+  input: Types.StoreInventoryInput;
+}>;
+
+
+export type UpsertStoreInventoryMutation = { upsertStoreInventory: { id: string } };
+
+export type RemoveStoreInventoryMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RemoveStoreInventoryMutation = { removeStoreInventory: { success: boolean } };
 
 export type GetMyPpStatsQueryVariables = Exact<{
   storeId?: string | number | null | undefined;
@@ -6622,6 +6665,210 @@ export type GetEventQueryHookResult = ReturnType<typeof useGetEventQuery>;
 export type GetEventLazyQueryHookResult = ReturnType<typeof useGetEventLazyQuery>;
 export type GetEventSuspenseQueryHookResult = ReturnType<typeof useGetEventSuspenseQuery>;
 export type GetEventQueryResult = Apollo.QueryResult<Types.GetEventQuery, Types.GetEventQueryVariables>;
+export const DashStoresDocument = gql`
+    query DashStores {
+  trpgStores {
+    id
+    name
+  }
+}
+    `;
+
+/**
+ * __useDashStoresQuery__
+ *
+ * To run a query within a React component, call `useDashStoresQuery` and pass it any options that fit your needs.
+ * When your component renders, `useDashStoresQuery` returns an object from Apollo Client that contains loading, error, and data properties
+ * you can use to render your UI.
+ *
+ * @param baseOptions options that will be passed into the query, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options;
+ *
+ * @example
+ * const { data, loading, error } = useDashStoresQuery({
+ *   variables: {
+ *   },
+ * });
+ */
+export function useDashStoresQuery(baseOptions?: Apollo.QueryHookOptions<Types.DashStoresQuery, Types.DashStoresQueryVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useQuery<Types.DashStoresQuery, Types.DashStoresQueryVariables>(DashStoresDocument, options);
+      }
+export function useDashStoresLazyQuery(baseOptions?: Apollo.LazyQueryHookOptions<Types.DashStoresQuery, Types.DashStoresQueryVariables>) {
+          const options = {...defaultOptions, ...baseOptions}
+          return Apollo.useLazyQuery<Types.DashStoresQuery, Types.DashStoresQueryVariables>(DashStoresDocument, options);
+        }
+// @ts-ignore
+export function useDashStoresSuspenseQuery(baseOptions?: Apollo.SuspenseQueryHookOptions<Types.DashStoresQuery, Types.DashStoresQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashStoresQuery, Types.DashStoresQueryVariables>;
+export function useDashStoresSuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashStoresQuery, Types.DashStoresQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashStoresQuery | undefined, Types.DashStoresQueryVariables>;
+export function useDashStoresSuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashStoresQuery, Types.DashStoresQueryVariables>) {
+          const options = baseOptions === Apollo.skipToken ? baseOptions : {...defaultOptions, ...baseOptions}
+          return Apollo.useSuspenseQuery<Types.DashStoresQuery, Types.DashStoresQueryVariables>(DashStoresDocument, options);
+        }
+export type DashStoresQueryHookResult = ReturnType<typeof useDashStoresQuery>;
+export type DashStoresLazyQueryHookResult = ReturnType<typeof useDashStoresLazyQuery>;
+export type DashStoresSuspenseQueryHookResult = ReturnType<typeof useDashStoresSuspenseQuery>;
+export type DashStoresQueryResult = Apollo.QueryResult<Types.DashStoresQuery, Types.DashStoresQueryVariables>;
+export const DashStoreInventoryDocument = gql`
+    query DashStoreInventory($storeId: ID!) {
+  storeInventory(storeId: $storeId) {
+    id
+    quantity
+    status
+    notes
+    boardGame {
+      id
+      schName
+      coverUrl
+    }
+  }
+}
+    `;
+
+/**
+ * __useDashStoreInventoryQuery__
+ *
+ * To run a query within a React component, call `useDashStoreInventoryQuery` and pass it any options that fit your needs.
+ * When your component renders, `useDashStoreInventoryQuery` returns an object from Apollo Client that contains loading, error, and data properties
+ * you can use to render your UI.
+ *
+ * @param baseOptions options that will be passed into the query, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options;
+ *
+ * @example
+ * const { data, loading, error } = useDashStoreInventoryQuery({
+ *   variables: {
+ *      storeId: // value for 'storeId'
+ *   },
+ * });
+ */
+export function useDashStoreInventoryQuery(baseOptions: Apollo.QueryHookOptions<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables> & ({ variables: Types.DashStoreInventoryQueryVariables; skip?: boolean; } | { skip: boolean; }) ) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useQuery<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>(DashStoreInventoryDocument, options);
+      }
+export function useDashStoreInventoryLazyQuery(baseOptions?: Apollo.LazyQueryHookOptions<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>) {
+          const options = {...defaultOptions, ...baseOptions}
+          return Apollo.useLazyQuery<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>(DashStoreInventoryDocument, options);
+        }
+// @ts-ignore
+export function useDashStoreInventorySuspenseQuery(baseOptions?: Apollo.SuspenseQueryHookOptions<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>;
+export function useDashStoreInventorySuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashStoreInventoryQuery | undefined, Types.DashStoreInventoryQueryVariables>;
+export function useDashStoreInventorySuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>) {
+          const options = baseOptions === Apollo.skipToken ? baseOptions : {...defaultOptions, ...baseOptions}
+          return Apollo.useSuspenseQuery<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>(DashStoreInventoryDocument, options);
+        }
+export type DashStoreInventoryQueryHookResult = ReturnType<typeof useDashStoreInventoryQuery>;
+export type DashStoreInventoryLazyQueryHookResult = ReturnType<typeof useDashStoreInventoryLazyQuery>;
+export type DashStoreInventorySuspenseQueryHookResult = ReturnType<typeof useDashStoreInventorySuspenseQuery>;
+export type DashStoreInventoryQueryResult = Apollo.QueryResult<Types.DashStoreInventoryQuery, Types.DashStoreInventoryQueryVariables>;
+export const DashBoardGamesSearchDocument = gql`
+    query DashBoardGamesSearch($input: BoardGameFilterInput) {
+  ownedBoardGames(input: $input) {
+    id
+    schName
+  }
+}
+    `;
+
+/**
+ * __useDashBoardGamesSearchQuery__
+ *
+ * To run a query within a React component, call `useDashBoardGamesSearchQuery` and pass it any options that fit your needs.
+ * When your component renders, `useDashBoardGamesSearchQuery` returns an object from Apollo Client that contains loading, error, and data properties
+ * you can use to render your UI.
+ *
+ * @param baseOptions options that will be passed into the query, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options;
+ *
+ * @example
+ * const { data, loading, error } = useDashBoardGamesSearchQuery({
+ *   variables: {
+ *      input: // value for 'input'
+ *   },
+ * });
+ */
+export function useDashBoardGamesSearchQuery(baseOptions?: Apollo.QueryHookOptions<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useQuery<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>(DashBoardGamesSearchDocument, options);
+      }
+export function useDashBoardGamesSearchLazyQuery(baseOptions?: Apollo.LazyQueryHookOptions<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>) {
+          const options = {...defaultOptions, ...baseOptions}
+          return Apollo.useLazyQuery<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>(DashBoardGamesSearchDocument, options);
+        }
+// @ts-ignore
+export function useDashBoardGamesSearchSuspenseQuery(baseOptions?: Apollo.SuspenseQueryHookOptions<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>;
+export function useDashBoardGamesSearchSuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>): Apollo.UseSuspenseQueryResult<Types.DashBoardGamesSearchQuery | undefined, Types.DashBoardGamesSearchQueryVariables>;
+export function useDashBoardGamesSearchSuspenseQuery(baseOptions?: Apollo.SkipToken | Apollo.SuspenseQueryHookOptions<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>) {
+          const options = baseOptions === Apollo.skipToken ? baseOptions : {...defaultOptions, ...baseOptions}
+          return Apollo.useSuspenseQuery<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>(DashBoardGamesSearchDocument, options);
+        }
+export type DashBoardGamesSearchQueryHookResult = ReturnType<typeof useDashBoardGamesSearchQuery>;
+export type DashBoardGamesSearchLazyQueryHookResult = ReturnType<typeof useDashBoardGamesSearchLazyQuery>;
+export type DashBoardGamesSearchSuspenseQueryHookResult = ReturnType<typeof useDashBoardGamesSearchSuspenseQuery>;
+export type DashBoardGamesSearchQueryResult = Apollo.QueryResult<Types.DashBoardGamesSearchQuery, Types.DashBoardGamesSearchQueryVariables>;
+export const UpsertStoreInventoryDocument = gql`
+    mutation UpsertStoreInventory($input: StoreInventoryInput!) {
+  upsertStoreInventory(input: $input) {
+    id
+  }
+}
+    `;
+export type UpsertStoreInventoryMutationFn = Apollo.MutationFunction<Types.UpsertStoreInventoryMutation, Types.UpsertStoreInventoryMutationVariables>;
+
+/**
+ * __useUpsertStoreInventoryMutation__
+ *
+ * To run a mutation, you first call `useUpsertStoreInventoryMutation` within a React component and pass it any options that fit your needs.
+ * When your component renders, `useUpsertStoreInventoryMutation` returns a tuple that includes:
+ * - A mutate function that you can call at any time to execute the mutation
+ * - An object with fields that represent the current status of the mutation's execution
+ *
+ * @param baseOptions options that will be passed into the mutation, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options-2;
+ *
+ * @example
+ * const [upsertStoreInventoryMutation, { data, loading, error }] = useUpsertStoreInventoryMutation({
+ *   variables: {
+ *      input: // value for 'input'
+ *   },
+ * });
+ */
+export function useUpsertStoreInventoryMutation(baseOptions?: Apollo.MutationHookOptions<Types.UpsertStoreInventoryMutation, Types.UpsertStoreInventoryMutationVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useMutation<Types.UpsertStoreInventoryMutation, Types.UpsertStoreInventoryMutationVariables>(UpsertStoreInventoryDocument, options);
+      }
+export type UpsertStoreInventoryMutationHookResult = ReturnType<typeof useUpsertStoreInventoryMutation>;
+export type UpsertStoreInventoryMutationResult = Apollo.MutationResult<Types.UpsertStoreInventoryMutation>;
+export type UpsertStoreInventoryMutationOptions = Apollo.BaseMutationOptions<Types.UpsertStoreInventoryMutation, Types.UpsertStoreInventoryMutationVariables>;
+export const RemoveStoreInventoryDocument = gql`
+    mutation RemoveStoreInventory($id: ID!) {
+  removeStoreInventory(id: $id) {
+    success
+  }
+}
+    `;
+export type RemoveStoreInventoryMutationFn = Apollo.MutationFunction<Types.RemoveStoreInventoryMutation, Types.RemoveStoreInventoryMutationVariables>;
+
+/**
+ * __useRemoveStoreInventoryMutation__
+ *
+ * To run a mutation, you first call `useRemoveStoreInventoryMutation` within a React component and pass it any options that fit your needs.
+ * When your component renders, `useRemoveStoreInventoryMutation` returns a tuple that includes:
+ * - A mutate function that you can call at any time to execute the mutation
+ * - An object with fields that represent the current status of the mutation's execution
+ *
+ * @param baseOptions options that will be passed into the mutation, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options-2;
+ *
+ * @example
+ * const [removeStoreInventoryMutation, { data, loading, error }] = useRemoveStoreInventoryMutation({
+ *   variables: {
+ *      id: // value for 'id'
+ *   },
+ * });
+ */
+export function useRemoveStoreInventoryMutation(baseOptions?: Apollo.MutationHookOptions<Types.RemoveStoreInventoryMutation, Types.RemoveStoreInventoryMutationVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useMutation<Types.RemoveStoreInventoryMutation, Types.RemoveStoreInventoryMutationVariables>(RemoveStoreInventoryDocument, options);
+      }
+export type RemoveStoreInventoryMutationHookResult = ReturnType<typeof useRemoveStoreInventoryMutation>;
+export type RemoveStoreInventoryMutationResult = Apollo.MutationResult<Types.RemoveStoreInventoryMutation>;
+export type RemoveStoreInventoryMutationOptions = Apollo.BaseMutationOptions<Types.RemoveStoreInventoryMutation, Types.RemoveStoreInventoryMutationVariables>;
 export const GetMyPpStatsDocument = gql`
     query GetMyPPStats($storeId: ID) {
   myPPStats(storeId: $storeId) {

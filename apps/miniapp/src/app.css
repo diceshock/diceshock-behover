@@ -1278,3 +1278,28 @@ button::after {
   border-radius: 50%;
   background: #128a4b;
 }
+
+.store-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin-bottom: 12rpx;
+}
+.page .store-chips button.chip {
+  width: auto;
+  flex: 0 0 auto;
+  min-height: 60rpx;
+  padding: 0 22rpx;
+  font-size: 24rpx;
+}
+.game-stock {
+  margin: 0 14rpx 4rpx;
+  color: #128a4b;
+  font-size: 22rpx;
+  font-weight: 700;
+}
+.store-name {
+  flex: 1;
+  min-width: 0;
+  color: #20362c;
+}

@@ -1,6 +1,7 @@
 import {
   BoardGamesDocument,
   type BoardGamesQuery,
+  StoresDocument,
 } from "../../graphql/__generated__/operations";
 import { graphql } from "../../services/client";
 import { definePage } from "../../utils/page";
@@ -15,6 +16,7 @@ type GameCard = {
   coverUrl: string;
   rating: string;
   initial: string;
+  stockText: string;
 };
 
 const PICK_STORAGE = "pending-board-game";
@@ -49,6 +51,10 @@ function toCard(game: GameItem): GameCard {
     coverUrl: game.coverUrl ?? "",
     rating: game.gstoneRating ? game.gstoneRating.toFixed(1) : "",
     initial: (game.schName || game.engName || "桌游").slice(0, 2),
+    stockText:
+      typeof game.stock === "number" && game.stock > 0
+        ? `在店 ${game.stock} 套`
+        : "",
   };
 }
 
@@ -67,11 +73,41 @@ definePage({
     games: [] as GameCard[],
     hasMore: false,
     pickMode: false,
+    storeId: "",
+    storeChips: [{ id: "", name: "全部门店" }] as {
+      id: string;
+      name: string;
+    }[],
   },
   onLoad(options: Record<string, string | undefined>) {
-    this.setData({ pickMode: options.pick === "1" });
+    const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+    this.setData({
+      pickMode: options.pick === "1",
+      storeId: options.storeId ?? stored,
+    });
   },
   onShow() {
+    this.loadStores();
+    this.load(false);
+  },
+  async loadStores() {
+    const { trpgStores } = await graphql(StoresDocument);
+    if (!this.disposed)
+      this.setData({
+        storeChips: [
+          { id: "", name: "全部门店" },
+          ...trpgStores.map((store) => ({
+            id: store.id,
+            name: store.name,
+          })),
+        ],
+      });
+  },
+  pickStore(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
+    const storeId = e.currentTarget.dataset.id ?? "";
+    if (storeId === this.data.storeId) return;
+    wx.setStorageSync("board-game-store", storeId);
+    this.setData({ storeId, games: [] });
     this.load(false);
   },
   onPullDownRefresh() {
@@ -97,6 +133,7 @@ definePage({
         input: {
           searchWords: this.data.search.trim() || undefined,
           numOfPlayers: this.data.player ? Number(this.data.player) : undefined,
+          storeId: this.data.storeId || undefined,
           pagination: { offset: previous.length, limit: 20 },
         },
       });

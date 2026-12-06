@@ -13,6 +13,7 @@ import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
+import { gameStockAtStore } from "./inventory";
 import { notifyUser } from "./notifications";
 
 const PLAYER_ACTIVE_LIMIT = 3;
@@ -204,6 +205,8 @@ function toGqlBoardGame(
       : null,
     content: row.content ? JSON.stringify(row.content) : null,
     coverUrl: boardGameCoverUrl(row.content),
+    stock: null,
+    stocks: [],
     removeDate: row.removeDate
       ? new Date(row.removeDate as number).toISOString()
       : null,
@@ -464,6 +467,18 @@ export const activesResolvers = {
           columns: { id: true },
         });
         if (!game) throw validationError("boardGameId", "桌游不存在");
+        if (input.storeId) {
+          const stock = await gameStockAtStore(
+            tdb,
+            input.storeId as string,
+            input.boardGameId as string,
+          );
+          if (stock <= 0)
+            throw validationError(
+              "boardGameId",
+              "这家门店目前没有这款桌游的库存",
+            );
+        }
       }
       if (!isStaff) {
         const upcoming = await tdb.query.activesTable.findMany({

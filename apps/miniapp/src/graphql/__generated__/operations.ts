@@ -22,6 +22,7 @@ export type BoardGameFilterInput = {
   numOfPlayers?: number | null | undefined;
   pagination?: PaginationInput | null | undefined;
   searchWords?: string | null | undefined;
+  storeId?: string | number | null | undefined;
   tags?: Array<string> | null | undefined;
 };
 
@@ -144,21 +145,21 @@ export type RecordsQueryVariables = Exact<{
 
 export type RecordsQuery = { trpgMyRecords: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
 
-export type BoardGameFieldsFragment = { id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null };
+export type BoardGameFieldsFragment = { id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null };
 
 export type BoardGamesQueryVariables = Exact<{
   input?: BoardGameFilterInput | null | undefined;
 }>;
 
 
-export type BoardGamesQuery = { ownedBoardGames: Array<{ id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null }> };
+export type BoardGamesQuery = { ownedBoardGames: Array<{ id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null }> };
 
 export type BoardGameQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type BoardGameQuery = { ownedBoardGame: { category: string | null, mode: string | null, content: string | null, id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null } | null };
+export type BoardGameQuery = { ownedBoardGame: { category: string | null, mode: string | null, content: string | null, id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null, stocks: Array<{ storeId: string, storeName: string, quantity: number, status: string }> } | null };
 
 export type ActiveFieldsFragment = { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> };
 
@@ -477,6 +478,7 @@ export const BoardGameFieldsFragmentDoc = new TypedDocumentString(`
   bestPlayerNum
   coverUrl
   gstoneRating
+  stock
 }
     `, {"fragmentName":"BoardGameFields"}) as unknown as TypedDocumentString<BoardGameFieldsFragment, unknown>;
 export const ActiveFieldsFragmentDoc = new TypedDocumentString(`
@@ -702,6 +704,7 @@ export const BoardGamesDocument = new TypedDocumentString(`
   bestPlayerNum
   coverUrl
   gstoneRating
+  stock
 }`) as unknown as TypedDocumentString<BoardGamesQuery, BoardGamesQueryVariables>;
 export const BoardGameDocument = new TypedDocumentString(`
     query BoardGame($id: ID!) {
@@ -710,6 +713,12 @@ export const BoardGameDocument = new TypedDocumentString(`
     category
     mode
     content
+    stocks {
+      storeId
+      storeName
+      quantity
+      status
+    }
   }
 }
     fragment BoardGameFields on BoardGameSummary {
@@ -720,6 +729,7 @@ export const BoardGameDocument = new TypedDocumentString(`
   bestPlayerNum
   coverUrl
   gstoneRating
+  stock
 }`) as unknown as TypedDocumentString<BoardGameQuery, BoardGameQueryVariables>;
 export const ActivesDocument = new TypedDocumentString(`
     query Actives($input: ActiveListInput) {

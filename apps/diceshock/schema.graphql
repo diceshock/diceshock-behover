@@ -111,7 +111,34 @@ type BoardGameSummary {
   bestPlayerNum: String
   content: String
   coverUrl: String
+  stock: Int
+  stocks: [BoardGameStock!]!
   removeDate: String
+}
+
+type BoardGameStock {
+  storeId: ID!
+  storeName: String!
+  quantity: Int!
+  status: String!
+}
+
+type StoreInventoryEntry {
+  id: ID!
+  storeId: ID!
+  quantity: Int!
+  status: String!
+  notes: String
+  boardGame: BoardGameSummary
+}
+
+input StoreInventoryInput {
+  id: ID
+  storeId: ID!
+  boardGameId: ID!
+  quantity: Int!
+  status: String = "available"
+  notes: String
 }
 
 type BoardGameCounts {
@@ -126,6 +153,7 @@ input BoardGameFilterInput {
   isBestNumOfPlayers: Boolean = false
   tags: [String!] = []
   pagination: PaginationInput = { offset: 0, limit: 20 }
+  storeId: ID
 }
 
 
@@ -828,6 +856,7 @@ type UserListResult {
 input UserSearchInput {
   searchWords: String
   pagination: PaginationInput = { offset: 0, limit: 20 }
+  storeId: ID
 }
 
 input UpdateManagedUserInput {
@@ -1889,6 +1918,7 @@ type TrpgVoucher { id: ID! title: String! points: Int! createdAt: String! usedAt
 type TrpgMail { id: ID! kind: String! message: String! reply: String createdAt: String! nickname: String! }
 input TrpgRewardInput { id: ID! title: String! description: String! cover: String! points: Int! stock: Int! active: Boolean! revision: Int! }
 extend type Query {
+  storeInventory(storeId: ID!): [StoreInventoryEntry!]!
   trpgRewards(managed: Boolean = false): [TrpgReward!]!
   trpgVouchers(offset: Int = 0): [TrpgVoucher!]!
   trpgMail(managed: Boolean = false, offset: Int = 0, kind: String): [TrpgMail!]!
@@ -1900,6 +1930,8 @@ extend type Mutation {
   sendTrpgMail(kind: String!, message: String!, requestId: String!): OperationResult!
   replyTrpgMail(id: ID!, reply: String!): OperationResult!
   updateTrpgNickname(nickname: String!): OperationResult!
+  upsertStoreInventory(input: StoreInventoryInput!): StoreInventoryEntry!
+  removeStoreInventory(id: ID!): OperationResult!
 }
 
 type TrpgPublicParticipant {

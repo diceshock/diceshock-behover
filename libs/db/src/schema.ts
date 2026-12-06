@@ -69,6 +69,9 @@ export const storeInventoryRelations = relations(
   }),
 );
 
+export const boardGamesRelations = relations(boardGamesTable, ({ many }) => ({
+  inventory: many(storeInventoryTable),
+}));
 export const userRoles = [
   "customer",
   "member",
