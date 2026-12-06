@@ -74,11 +74,9 @@ definePage({
     hasMore: false,
     pickMode: false,
     storeId: "",
-    storeChips: [{ id: "", name: "全部门店" }] as {
-      id: string;
-      name: string;
-    }[],
+    storeChips: [] as { id: string; name: string }[],
   },
+  searchTimer: null as ReturnType<typeof setTimeout> | null,
   onLoad(options: Record<string, string | undefined>) {
     const stored = wx.getStorageSync<string>("board-game-store") ?? "";
     this.setData({
@@ -87,31 +85,39 @@ definePage({
     });
   },
   onShow() {
-    this.loadStores();
-    this.load(false);
+    void this.ensureStores();
   },
-  async loadStores() {
-    const { trpgStores } = await graphql(StoresDocument);
-    if (!this.disposed)
+  async ensureStores() {
+    try {
+      const { trpgStores } = await graphql(StoresDocument);
+      const chips = trpgStores.map((store) => ({
+        id: store.id,
+        name: store.name,
+      }));
+      const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+      const storeId = chips.some((store) => store.id === this.data.storeId)
+        ? this.data.storeId
+        : chips.some((store) => store.id === stored)
+          ? stored
+          : (chips[0]?.id ?? "");
+      if (!this.disposed) this.setData({ storeChips: chips, storeId });
+      wx.setStorageSync("board-game-store", storeId);
+      await this.load(false);
+    } catch (error) {
       this.setData({
-        storeChips: [
-          { id: "", name: "全部门店" },
-          ...trpgStores.map((store) => ({
-            id: store.id,
-            name: store.name,
-          })),
-        ],
+        error: error instanceof Error ? error.message : "门店加载失败",
       });
+    }
   },
   pickStore(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
     const storeId = e.currentTarget.dataset.id ?? "";
-    if (storeId === this.data.storeId) return;
+    if (!storeId || storeId === this.data.storeId) return;
     wx.setStorageSync("board-game-store", storeId);
     this.setData({ storeId, games: [] });
     this.load(false);
   },
   onPullDownRefresh() {
-    this.load(false).finally(() => wx.stopPullDownRefresh());
+    this.ensureStores().finally(() => wx.stopPullDownRefresh());
   },
   onCoverError(
     e: WechatMiniprogram.TouchEvent<object, object, { id: string }>,
@@ -127,6 +133,7 @@ definePage({
     return { title: "骰子奇兵桌游库", path: "/pages/games/index" };
   },
   load(append: boolean) {
+    if (!this.data.storeId) return Promise.resolve();
     return this.run(async () => {
       const previous = append ? this.data.games : [];
       const { ownedBoardGames } = await graphql(BoardGamesDocument, {
@@ -146,11 +153,21 @@ definePage({
   },
   inputSearch(e: WechatMiniprogram.Input) {
     this.setData({ search: e.detail.value });
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null;
+      this.search();
+    }, 350);
   },
   search() {
-    if (this.data.busy) return;
+    if (!this.data.storeId) return;
     this.setData({ games: [] });
     this.load(false);
+  },
+  clearSearch() {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.setData({ search: "" });
+    this.search();
   },
   pickPlayer(e: WechatMiniprogram.TouchEvent<object, object, { key: string }>) {
     const player = (e.currentTarget.dataset.key ?? "") as

@@ -1070,18 +1070,29 @@ button::after {
   display: flex;
   align-items: center;
   gap: 12rpx;
-  margin-bottom: 12rpx;
+  margin-bottom: 14rpx;
+  padding: 0 10rpx 0 22rpx;
+  border: 1rpx solid var(--border);
+  border-radius: 999rpx;
+  background: var(--paper);
 }
 .games-search input {
   flex: 1;
   min-width: 0;
+  padding: 18rpx 0;
+  background: transparent;
 }
-.page .games-search button {
-  flex: 0 0 140rpx;
-  width: 140rpx;
+.page .games-search button.search-clear {
+  flex: 0 0 56rpx;
+  width: 56rpx;
+  min-height: 56rpx;
   margin: 0;
-  min-height: 76rpx;
-  font-size: 26rpx;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #6d7f73;
+  font-size: 34rpx;
+  line-height: 1;
 }
 .games-hint {
   margin: 4rpx 0 8rpx;
