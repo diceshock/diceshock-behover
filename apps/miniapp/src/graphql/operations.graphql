@@ -394,3 +394,35 @@ mutation Review(
     success
   }
 }
+
+fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}
+
+query MyNotifications($offset: Int!, $limit: Int) {
+  myNotifications(offset: $offset, limit: $limit) {
+    ...NotificationFields
+  }
+}
+
+query NotificationUnreadCount {
+  notificationUnreadCount
+}
+
+mutation MarkNotificationsRead($ids: [ID!]) {
+  markNotificationsRead(ids: $ids) {
+    success
+  }
+}
+
+mutation MarkAllNotificationsRead {
+  markAllNotificationsRead {
+    success
+  }
+}

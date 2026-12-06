@@ -33,6 +33,16 @@ export function createActiveDatabase() {
       create_at INTEGER,
       update_at INTEGER
     );
+    CREATE TABLE user_notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT,
+      link TEXT,
+      read_at INTEGER,
+      create_at INTEGER NOT NULL
+    );
     CREATE TABLE active_registrations (
       id TEXT PRIMARY KEY,
       active_id TEXT NOT NULL REFERENCES actives(id) ON DELETE CASCADE,

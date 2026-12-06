@@ -349,6 +349,33 @@ export type ReviewMutationVariables = Exact<{
 
 export type ReviewMutation = { reviewTrpgRegistration: { success: boolean } };
 
+export type NotificationFieldsFragment = { id: string, type: string, title: string, body: string | null, link: string | null, readAt: string | null, createdAt: string };
+
+export type MyNotificationsQueryVariables = Exact<{
+  offset: number;
+  limit?: number | null | undefined;
+}>;
+
+
+export type MyNotificationsQuery = { myNotifications: Array<{ id: string, type: string, title: string, body: string | null, link: string | null, readAt: string | null, createdAt: string }> };
+
+export type NotificationUnreadCountQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type NotificationUnreadCountQuery = { notificationUnreadCount: number };
+
+export type MarkNotificationsReadMutationVariables = Exact<{
+  ids?: Array<string | number> | string | number | null | undefined;
+}>;
+
+
+export type MarkNotificationsReadMutation = { markNotificationsRead: { success: boolean } };
+
+export type MarkAllNotificationsReadMutationVariables = Exact<{ [key: string]: never; }>;
+
+
+export type MarkAllNotificationsReadMutation = { markAllNotificationsRead: { success: boolean } };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -487,6 +514,17 @@ export const ActiveFieldsFragmentDoc = new TypedDocumentString(`
   }
 }
     `, {"fragmentName":"ActiveFields"}) as unknown as TypedDocumentString<ActiveFieldsFragment, unknown>;
+export const NotificationFieldsFragmentDoc = new TypedDocumentString(`
+    fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}
+    `, {"fragmentName":"NotificationFields"}) as unknown as TypedDocumentString<NotificationFieldsFragment, unknown>;
 export const SessionsDocument = new TypedDocumentString(`
     query Sessions($filters: TrpgFilters) {
   trpgStores {
@@ -1082,3 +1120,37 @@ export const ReviewDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ReviewMutation, ReviewMutationVariables>;
+export const MyNotificationsDocument = new TypedDocumentString(`
+    query MyNotifications($offset: Int!, $limit: Int) {
+  myNotifications(offset: $offset, limit: $limit) {
+    ...NotificationFields
+  }
+}
+    fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}`) as unknown as TypedDocumentString<MyNotificationsQuery, MyNotificationsQueryVariables>;
+export const NotificationUnreadCountDocument = new TypedDocumentString(`
+    query NotificationUnreadCount {
+  notificationUnreadCount
+}
+    `) as unknown as TypedDocumentString<NotificationUnreadCountQuery, NotificationUnreadCountQueryVariables>;
+export const MarkNotificationsReadDocument = new TypedDocumentString(`
+    mutation MarkNotificationsRead($ids: [ID!]) {
+  markNotificationsRead(ids: $ids) {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<MarkNotificationsReadMutation, MarkNotificationsReadMutationVariables>;
+export const MarkAllNotificationsReadDocument = new TypedDocumentString(`
+    mutation MarkAllNotificationsRead {
+  markAllNotificationsRead {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<MarkAllNotificationsReadMutation, MarkAllNotificationsReadMutationVariables>;

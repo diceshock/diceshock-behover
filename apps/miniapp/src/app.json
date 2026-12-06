@@ -8,6 +8,7 @@
     "pages/game/index",
     "pages/active-edit/index",
     "pages/my-actives/index",
+    "pages/notifications/index",
     "pages/login/index",
     "pages/mailbox/index",
     "pages/rewards/index",

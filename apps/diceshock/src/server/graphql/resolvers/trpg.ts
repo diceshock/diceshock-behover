@@ -1,4 +1,4 @@
-import { trpgRegistrations, userInfoTable, users } from "@lib/db";
+import { trpgRegistrations, trpgSessions, userInfoTable, users } from "@lib/db";
 import { and, asc, eq, or, sql } from "drizzle-orm";
 import { z } from "zod/v4";
 import {
@@ -19,6 +19,7 @@ import type { GQLContext } from "../context";
 import { requireAuth } from "../guards";
 import type { ResolverMap } from "../schema";
 import { zodToGraphQLError as parse } from "../validate";
+import { notifyUser } from "./notifications";
 
 async function actor(ctx: GQLContext) {
   requireAuth(ctx);
@@ -323,6 +324,21 @@ export const trpgResolvers: ResolverMap = {
         }),
         args,
       );
+      const registration = await ctx.db
+        .select({
+          userId: trpgRegistrations.userId,
+          sessionId: trpgRegistrations.sessionId,
+        })
+        .from(trpgRegistrations)
+        .where(eq(trpgRegistrations.id, input.registrationId))
+        .get();
+      const sessionRow = registration
+        ? await ctx.db
+            .select({ title: trpgSessions.title })
+            .from(trpgSessions)
+            .where(eq(trpgSessions.id, registration.sessionId))
+            .get()
+        : null;
       await registrations.reviewBooking(
         ctx.db,
         await actor(ctx),
@@ -332,6 +348,14 @@ export const trpgResolvers: ResolverMap = {
         input.depositConfirmed,
         input.reason,
       );
+      if (registration && input.decision !== "withdraw") {
+        await notifyUser(ctx.db, registration.userId, {
+          type: "TRPG_REVIEW",
+          title: input.decision === "approve" ? "报名已通过" : "报名未通过",
+          body: `「${sessionRow?.title ?? "场次"}」${input.reason ? `：${input.reason}` : ""}`,
+          link: `/pages/session/index?id=${input.id}`,
+        }).catch(() => {});
+      }
       return ok();
     },
     setTrpgHost: async (_source, args, ctx) => {

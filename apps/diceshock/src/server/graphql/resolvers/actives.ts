@@ -13,6 +13,7 @@ import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
+import { notifyUser } from "./notifications";
 
 const PLAYER_ACTIVE_LIMIT = 3;
 const ACTIVE_MAX_DAYS_AHEAD = 90;
@@ -575,6 +576,13 @@ export const activesResolvers = {
         },
       });
 
+      await notifyUser(tdb, active.creator_id, {
+        type: "ACTIVE_JOIN",
+        title: "有人报名了你的局",
+        body: `${userInfo?.nickname ?? "一位玩家"}${input.isWatching ? "（围观）" : ""}加入了「${active.title}」`,
+        link: `/pages/active/index?id=${input.activeId}`,
+      }).catch(() => {});
+
       return toGqlRegistration({
         ...reg,
         nickname: userInfo?.nickname ?? "Anonymous",
@@ -596,6 +604,7 @@ export const activesResolvers = {
         columns: {
           id: true,
           creator_id: true,
+          title: true,
           is_system_recommended: true,
         },
         with: {
@@ -630,6 +639,9 @@ export const activesResolvers = {
             );
         }
         // Creator deletes: remove all registrations + active
+        const others = active.registrations.filter(
+          (reg) => reg.user_id !== ctx.userId,
+        );
         await tdb
           .delete(activeRegistrationsTable)
           .where(
@@ -643,6 +655,17 @@ export const activesResolvers = {
           type: "ACTIVE_DELETED",
           payload: { userId: ctx.userId },
         });
+
+        await Promise.all(
+          others.map((reg) =>
+            notifyUser(tdb, reg.user_id, {
+              type: "ACTIVE_CANCELLED",
+              title: "约局已取消",
+              body: `${active.title} 已取消`,
+              link: "",
+            }).catch(() => {}),
+          ),
+        );
 
         return null;
       }
@@ -661,6 +684,13 @@ export const activesResolvers = {
         type: "PARTICIPANT_LEFT",
         payload: { userId: ctx.userId },
       });
+
+      await notifyUser(tdb, active.creator_id, {
+        type: "ACTIVE_LEAVE",
+        title: "有人取消了报名",
+        body: `有人退出了「${active.title}」`,
+        link: `/pages/active/index?id=${input.activeId}`,
+      }).catch(() => {});
 
       const updated = await fetchActiveOrThrow(tdb, input.activeId);
       return toGqlActive(updated);
@@ -775,6 +805,24 @@ export const activesResolvers = {
         .returning();
       if (!updated) throw notFound("Active not found");
       const fresh = await fetchActiveOrThrow(tdb, input.id);
+      const reason = input.reason?.trim();
+      const targets = new Set<string>([fresh.creator_id as string]);
+      for (const reg of (fresh.registrations ?? []) as Record<
+        string,
+        unknown
+      >[]) {
+        if (typeof reg.user_id === "string") targets.add(reg.user_id);
+      }
+      await Promise.all(
+        [...targets].map((userId) =>
+          notifyUser(tdb, userId, {
+            type: "ACTIVE_HIDDEN",
+            title: "约局被门店下架",
+            body: `「${fresh.title}」已被门店下架${reason ? `：${reason}` : ""}`,
+            link: "",
+          }).catch(() => {}),
+        ),
+      );
       return toGqlActive(fresh);
     },
     async restoreActive(
@@ -796,6 +844,12 @@ export const activesResolvers = {
         .returning();
       if (!updated) throw notFound("Active not found");
       const fresh = await fetchActiveOrThrow(tdb, input.id);
+      await notifyUser(tdb, fresh.creator_id as string, {
+        type: "ACTIVE_RESTORED",
+        title: "约局已恢复上架",
+        body: `「${fresh.title}」已重新上架`,
+        link: `/pages/active/index?id=${input.id}`,
+      }).catch(() => {});
       return toGqlActive(fresh);
     },
     async removeActive(
@@ -822,12 +876,32 @@ export const activesResolvers = {
           );
       }
 
+      const registrations = (active.registrations ?? []) as Record<
+        string,
+        unknown
+      >[];
       await tdb
         .delete(activeRegistrationsTable)
         .where(drizzle.eq(activeRegistrationsTable.active_id, input.id));
       await tdb
         .delete(activesTable)
         .where(drizzle.eq(activesTable.id, input.id));
+
+      await Promise.all(
+        registrations
+          .filter(
+            (reg) =>
+              typeof reg.user_id === "string" && reg.user_id !== ctx.userId,
+          )
+          .map((reg) =>
+            notifyUser(tdb, reg.user_id as string, {
+              type: "ACTIVE_CANCELLED",
+              title: "约局已取消",
+              body: `「${active.title}」已被取消`,
+              link: "",
+            }).catch(() => {}),
+          ),
+      );
 
       return toGqlActive(active);
     },

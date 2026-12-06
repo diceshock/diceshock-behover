@@ -1,0 +1,30 @@
+<view class="page">
+  <view class="section">我的消息</view>
+
+  <view wx:if="{{!loggedIn}}" class="panel">
+    <view class="muted">登录后可以查看报名、取消、下架和审核结果通知。</view>
+    <button class="primary" bindtap="login">微信登录</button>
+  </view>
+
+  <block wx:else>
+    <view class="row notice-head">
+      <text class="muted">{{unread ? unread + ' 条未读' : '没有未读消息'}}</text>
+      <button wx:if="{{unread}}" class="chip" bindtap="readAll" disabled="{{busy}}">全部已读</button>
+    </view>
+
+    <view wx:if="{{error}}" class="error">{{error}}<button bindtap="reload">重试</button></view>
+
+    <view wx:if="{{!busy && !items.length}}" class="empty">还没有消息。</view>
+
+    <button wx:for="{{items}}" wx:key="id" class="card notice-card {{item.readAt ? '' : 'is-unread'}}" data-id="{{item.id}}" data-link="{{item.link}}" data-read="{{!!item.readAt}}" bindtap="open">
+      <view class="row">
+        <view class="notice-dot" wx:if="{{!item.readAt}}"></view>
+        <text class="card-title">{{item.title}}</text>
+        <text class="muted">{{item.createdAtText}}</text>
+      </view>
+      <view wx:if="{{item.body}}" class="body">{{item.body}}</view>
+    </button>
+
+    <button wx:if="{{hasMore}}" bindtap="more" disabled="{{busy}}">更多消息</button>
+  </block>
+</view>

@@ -747,6 +747,8 @@ export type Mutation = {
   leaveActive?: Maybe<Active>;
   leaveTable: TableOccupancy;
   leaveTableWithTempIdentity: SettlementResult;
+  markAllNotificationsRead: OperationResult;
+  markNotificationsRead: OperationResult;
   occupyTable: OccupyTableResult;
   occupyTableWithTempIdentity: OccupyTableResult;
   parsePreference: PreferenceParseResult;
@@ -1029,6 +1031,11 @@ export type MutationLeaveTableArgs = {
 
 export type MutationLeaveTableWithTempIdentityArgs = {
   input: TempIdentityLeaveInput;
+};
+
+
+export type MutationMarkNotificationsReadArgs = {
+  ids?: InputMaybe<Array<Scalars['ID']['input']>>;
 };
 
 
@@ -1731,11 +1738,13 @@ export type Query = {
   myMahjongMatches: Array<MahjongMatch>;
   myMahjongRegistration: MahjongRegistrationStatus;
   myMembershipPlans: Array<MembershipPlan>;
+  myNotifications: Array<UserNotification>;
   myPPStats: PpStats;
   myPointsBalance: Scalars['Int']['output'];
   myPreferences: Array<UserPreference>;
   myPreferencesCount: Scalars['Int']['output'];
   myRankings: Array<RankingSummary>;
+  notificationUnreadCount: Scalars['Int']['output'];
   occupanciesByUser: Array<TableOccupancy>;
   order: TableOccupancy;
   orders: OrderListResult;
@@ -1933,6 +1942,12 @@ export type QueryMyBadgesArgs = {
 
 export type QueryMyMahjongMatchesArgs = {
   storeId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryMyNotificationsArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  offset?: InputMaybe<Scalars['Int']['input']>;
 };
 
 
@@ -2823,6 +2838,17 @@ export type UserListResult = {
   __typename?: 'UserListResult';
   items: Array<UserProfile>;
   pageInfo: PageInfo;
+};
+
+export type UserNotification = {
+  __typename?: 'UserNotification';
+  body?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  link?: Maybe<Scalars['String']['output']>;
+  readAt?: Maybe<Scalars['String']['output']>;
+  title: Scalars['String']['output'];
+  type: Scalars['String']['output'];
 };
 
 export type UserPreference = {

@@ -204,6 +204,29 @@ export const activesTable = sqlite.sqliteTable(
   (table) => [sqlite.index("idx_actives_store_id").on(table.store_id)],
 );
 
+export const userNotificationsTable = sqlite.sqliteTable(
+  "user_notifications",
+  {
+    id: sqlite.text().$defaultFn(createId).primaryKey(),
+    user_id: sqlite
+      .text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: sqlite.text().notNull(),
+    title: sqlite.text().notNull(),
+    body: sqlite.text(),
+    link: sqlite.text(),
+    read_at: sqlite.integer({ mode: "timestamp_ms" }),
+    create_at: sqlite
+      .integer({ mode: "timestamp_ms" })
+      .$defaultFn(() => new Date(Date.now())),
+  },
+  (table) => [
+    sqlite
+      .index("idx_user_notifications_user")
+      .on(table.user_id, table.create_at),
+  ],
+);
 export const activeRegistrationsTable = sqlite.sqliteTable(
   "active_registrations",
   {

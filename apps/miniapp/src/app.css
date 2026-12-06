@@ -1239,3 +1239,42 @@ button::after {
   align-items: center;
   gap: 16rpx;
 }
+
+/* ---------- In-app notifications ---------- */
+.notice-head {
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+.page .notice-head button.chip {
+  width: auto;
+  min-height: 56rpx;
+  margin: 0;
+  padding: 0 20rpx;
+  font-size: 23rpx;
+}
+.page button.notice-card {
+  display: block;
+  width: 100%;
+  margin: 0 0 12rpx;
+  padding: 20rpx 22rpx;
+  text-align: left;
+  font-weight: 400;
+}
+.page button.notice-card.is-unread {
+  border-left: 6rpx solid #128a4b;
+  background: #f4fbf6;
+}
+.notice-card .row {
+  gap: 12rpx;
+}
+.notice-card .card-title {
+  flex: 1;
+  min-width: 0;
+}
+.notice-dot {
+  flex: 0 0 12rpx;
+  width: 12rpx;
+  height: 12rpx;
+  border-radius: 50%;
+  background: #128a4b;
+}

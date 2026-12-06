@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
+import { notificationResolvers } from "@/server/graphql/resolvers/notifications";
 import { createActiveDatabase } from "./database";
 
 let fixture: ReturnType<typeof createActiveDatabase>;
@@ -40,6 +41,12 @@ const detail = activesResolvers.Query.active as unknown as Resolver;
 const mine = activesResolvers.Query.myActives as unknown as Resolver;
 const hide = activesResolvers.Mutation.hideActive as unknown as Resolver;
 const restore = activesResolvers.Mutation.restoreActive as unknown as Resolver;
+const myNotifications = notificationResolvers.Query
+  .myNotifications as unknown as Resolver;
+const unreadCount = notificationResolvers.Query
+  .notificationUnreadCount as unknown as Resolver;
+const markRead = notificationResolvers.Mutation
+  .markNotificationsRead as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -296,6 +303,52 @@ describe("player-organized actives", () => {
       context(),
     )) as Record<string, unknown>;
     expect(officialDetail.isOfficial).toBe(true);
+  });
+
+  it("14 | notifies the creator about joins and lets them read it", async () => {
+    const active = await createBoard();
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    const rows = (await myNotifications(
+      null,
+      { offset: 0, limit: 20 },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe("有人报名了你的局");
+    expect(
+      await unreadCount(null, {}, context()),
+    ).toBe(1);
+    await markRead(
+      null,
+      { ids: [rows[0].id] },
+      context(),
+    );
+    expect(await unreadCount(null, {}, context())).toBe(0);
+  });
+
+  it("15 | notifies participants when staff cancels the group", async () => {
+    const active = await createBoard();
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await remove(
+      null,
+      { id: active.id },
+      context({ userId: "staff", role: "staff" }),
+    );
+    const rows = (await myNotifications(
+      null,
+      { offset: 0, limit: 20 },
+      context({ userId: "bob" }),
+    )) as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe("约局已取消");
   });
 
   it("9 | rejects joining a full group", async () => {

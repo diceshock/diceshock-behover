@@ -25,6 +25,26 @@ type OperationResult {
   message: String
 }
 
+type UserNotification {
+  id: ID!
+  type: String!
+  title: String!
+  body: String
+  link: String
+  readAt: String
+  createdAt: String!
+}
+
+extend type Query {
+  myNotifications(offset: Int = 0, limit: Int = 20): [UserNotification!]!
+  notificationUnreadCount: Int!
+}
+
+extend type Mutation {
+  markNotificationsRead(ids: [ID!]): OperationResult!
+  markAllNotificationsRead: OperationResult!
+}
+
 type BatchOperationResult {
   id: ID!
   success: Boolean!
