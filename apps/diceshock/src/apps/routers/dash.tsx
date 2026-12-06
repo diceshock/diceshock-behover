@@ -37,12 +37,14 @@ export const Route = createFileRoute("/dash")({
 function RouteComponent() {
   return (
     <ClientOnly>
-      <DashNavDrawer>
-        <DashHeader />
-        <main className="flex-1 flex flex-col overflow-hidden">
-          <Outlet />
-        </main>
-      </DashNavDrawer>
+      <div className="dash-console">
+        <DashNavDrawer>
+          <DashHeader />
+          <main className="flex-1 flex flex-col overflow-hidden">
+            <Outlet />
+          </main>
+        </DashNavDrawer>
+      </div>
       <Launcher />
       <ChatPanel />
       <MobileChatSheet />

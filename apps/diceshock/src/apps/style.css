@@ -135,6 +135,99 @@ body {
     font-family: "DiceShock Sans", sans-serif;
 }
 
+/* Dashboard type scale: readable data density with the existing neon palette. */
+.dash-console {
+    font-family: "DiceShock Sans", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.005em;
+}
+
+.dash-console .text-xs {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+.dash-console .text-sm {
+    font-size: 0.9375rem;
+    line-height: 1.5;
+}
+
+.dash-console .text-lg {
+    font-size: 1.1875rem;
+    line-height: 1.35;
+}
+
+.dash-console .text-xl {
+    font-size: 1.375rem;
+    line-height: 1.3;
+}
+
+.dash-console .text-2xl {
+    font-size: 1.75rem;
+    line-height: 1.25;
+}
+
+.dash-console :is(h1, h2, h3) {
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+}
+
+.dash-console :is(.btn:not(.btn-xs), .input:not(.input-xs), .select:not(.select-xs), .textarea:not(.textarea-xs), .table :is(th, td)) {
+    font-size: 0.9375rem;
+}
+
+.dash-console :is(.input-xs, .select-xs, .textarea-xs) {
+    font-size: 0.8125rem;
+}
+
+.dash-console :is(.btn-xs, .badge, .fieldset-legend) {
+    font-size: 0.8125rem;
+    letter-spacing: 0.02em;
+}
+
+.dash-console .menu :where(li > a, li > button) {
+    font-size: 0.9375rem;
+}
+
+.dash-console .table :is(th, td) {
+    line-height: 1.5;
+}
+
+/* Data tables: slightly tracked column labels keep wide tables scannable. */
+.dash-console table th {
+    letter-spacing: 0.02em;
+    font-weight: 600;
+}
+
+/* Dashboard dialogs portal to <body>, so keep their type scale in sync. */
+body:has(.dash-console) dialog.modal {
+    font-family: "DiceShock Sans", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.005em;
+}
+
+body:has(.dash-console) dialog.modal :where(.text-xs) {
+    font-size: 0.8125rem;
+    line-height: 1.45;
+}
+
+body:has(.dash-console) dialog.modal :where(.badge, .btn-xs, .fieldset-legend) {
+    font-size: 0.8125rem;
+    letter-spacing: 0.02em;
+}
+
+body:has(.dash-console) dialog.modal :where(.btn:not(.btn-xs), .input, .select, .textarea) {
+    font-size: 0.9375rem;
+}
+
+body:has(.dash-console) dialog.modal :where(.menu li > a, .menu li > button) {
+    font-size: 0.9375rem;
+}
+
 /* 防止 badge 文字折行 */
 .badge {
     white-space: nowrap;
