@@ -1,6 +1,8 @@
 import type { SessionFieldsFragment } from "../graphql/__generated__/operations";
 import { localTime, type SessionView, sessionView } from "./session";
 
+export type BoardStatusKind = "open" | "hot" | "done" | "closed" | "tbd";
+
 export type BoardCard = SessionView<SessionFieldsFragment> & {
   branchLabel: string;
   typeLabel: string;
@@ -8,12 +10,34 @@ export type BoardCard = SessionView<SessionFieldsFragment> & {
   timeLabel: string;
   seatLabel: string;
   countLabel: string;
+  systemShort: string;
+  statusLabel: string;
+  statusKind: BoardStatusKind;
+  seatPercent: number;
+  cover: string;
 };
 
 export interface BoardGroup {
   id: string;
   label: string;
   cards: BoardCard[];
+}
+
+function recruitmentStatus(row: SessionFieldsFragment): {
+  label: string;
+  kind: BoardStatusKind;
+} {
+  if (row.status === "cancelled") return { label: "已取消", kind: "closed" };
+  if (row.status === "completed") return { label: "已结团", kind: "closed" };
+  if (!row.startsAt) return { label: "时间待定", kind: "tbd" };
+  if (!row.registrationOpen) return { label: "报名截止", kind: "closed" };
+  if (row.confirmedCount >= row.minimum)
+    return { label: "已成团", kind: "done" };
+  const shortfall = row.minimum - row.confirmedCount;
+  if (shortfall <= 2) {
+    return { label: `还差 ${shortfall} 人成团`, kind: "hot" };
+  }
+  return { label: "招募中", kind: "open" };
 }
 
 export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
@@ -42,6 +66,7 @@ export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
           ).toISOString(),
         )
       : "";
+    const status = recruitmentStatus(row);
     group.cards.push({
       ...s,
       branchLabel: row.storeName,
@@ -52,6 +77,14 @@ export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
         : (row.timeHint ?? ""),
       seatLabel: row.startsAt ? `余 ${row.remaining} 位` : "开放意向登记",
       countLabel: row.startsAt ? s.progressText : "时间确定后优先确认",
+      systemShort: (row.gameSystem || "TRPG").slice(0, 4),
+      statusLabel: status.label,
+      statusKind: status.kind,
+      seatPercent:
+        row.capacity > 0
+          ? Math.min(100, Math.round((row.confirmedCount / row.capacity) * 100))
+          : 0,
+      cover: "",
     });
   }
   return [...groups.values()].sort((a, b) =>

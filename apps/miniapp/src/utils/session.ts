@@ -26,6 +26,10 @@ export type SessionView<T extends SessionRow = SessionRow> = T & {
   canJoin: boolean;
   canWithdraw: boolean;
   priorityText: string;
+  /** Filled seats as a percentage of capacity, for the seat meter. */
+  seatPercent: number;
+  /** "3 / 6 人已确认" copy shared by the detail page and its bottom bar. */
+  seatLine: string;
 };
 
 export function localTime(iso: string | null | undefined): string {
@@ -75,5 +79,10 @@ export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
       row.priorityUntil && Date.parse(row.priorityUntil) > Date.now()
         ? `意向玩家优先确认至 ${localTime(row.priorityUntil)}`
         : "",
+    seatPercent:
+      row.capacity > 0
+        ? Math.min(100, Math.round((row.confirmedCount / row.capacity) * 100))
+        : 0,
+    seatLine: `${row.confirmedCount} / ${row.capacity} 人已确认`,
   };
 }

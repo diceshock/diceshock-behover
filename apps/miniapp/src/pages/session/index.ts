@@ -76,8 +76,14 @@ definePage({
     if (address) wx.setClipboardData({ data: address });
   },
   onShareAppMessage() {
+    const session = this.data.session;
+    const seats = session
+      ? session.confirmedCount >= session.minimum
+        ? "已成团"
+        : `还差 ${session.minimum - session.confirmedCount} 人成团`
+      : "";
     return {
-      title: this.data.session?.title || "骰子奇兵跑团",
+      title: session ? `${session.title} · ${seats}` : "骰子奇兵跑团",
       path: `/pages/session/index?id=${encodeURIComponent(this.sessionId)}`,
     };
   },
