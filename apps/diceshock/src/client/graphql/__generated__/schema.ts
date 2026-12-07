@@ -17,7 +17,7 @@ export type Active = {
   boardGames: Array<BoardGameSummary>;
   content?: Maybe<Scalars['String']['output']>;
   createdAt?: Maybe<Scalars['String']['output']>;
-  creator?: Maybe<PublicUser>;
+  creator?: Maybe<UserProfile>;
   creatorId: Scalars['ID']['output'];
   date: Scalars['String']['output'];
   format?: Maybe<Scalars['String']['output']>;
@@ -29,6 +29,7 @@ export type Active = {
   isSystemRecommended: Scalars['Boolean']['output'];
   kind: Scalars['String']['output'];
   maxPlayers: Scalars['Int']['output'];
+  publicCreator?: Maybe<PublicUser>;
   registrations: Array<ActiveRegistration>;
   storeId?: Maybe<Scalars['ID']['output']>;
   time?: Maybe<Scalars['String']['output']>;
@@ -59,7 +60,9 @@ export type ActiveFilterInput = {
 };
 
 export type ActiveListInput = {
+  dateFrom?: InputMaybe<Scalars['String']['input']>;
   dateRange?: InputMaybe<ActiveDateRange>;
+  dateTo?: InputMaybe<Scalars['String']['input']>;
   kind?: InputMaybe<Scalars['String']['input']>;
   pagination?: InputMaybe<CursorPaginationInput>;
   showExpired?: InputMaybe<Scalars['Boolean']['input']>;
@@ -310,6 +313,7 @@ export type CreateTableInput = {
 export type CursorPaginationInput = {
   cursor?: InputMaybe<Scalars['String']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
+  offset?: InputMaybe<Scalars['Int']['input']>;
 };
 
 export type DashGlobalSearchResult = {
@@ -1956,6 +1960,12 @@ export type QueryMembershipPlansByUserArgs = {
 
 export type QueryMyActiveOccupanciesArgs = {
   storeId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
+export type QueryMyActivesArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  offset?: InputMaybe<Scalars['Int']['input']>;
 };
 
 

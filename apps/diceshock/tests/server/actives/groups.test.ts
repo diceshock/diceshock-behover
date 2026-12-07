@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
 import { notificationResolvers } from "@/server/graphql/resolvers/notifications";
+import { usersResolvers } from "@/server/graphql/resolvers/users";
 import { createActiveDatabase } from "./database";
 
 let fixture: ReturnType<typeof createActiveDatabase>;
@@ -47,6 +48,8 @@ const unreadCount = notificationResolvers.Query
   .notificationUnreadCount as unknown as Resolver;
 const markRead = notificationResolvers.Mutation
   .markNotificationsRead as unknown as Resolver;
+const ownedBoardGames = usersResolvers.Query
+  .ownedBoardGames as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -288,8 +291,14 @@ describe("player-organized actives", () => {
       context(),
     )) as Record<string, unknown>;
     const playerCreator = playerDetail.creator as Record<string, unknown>;
-    expect(playerCreator.nickname).toBe("Alice");
-    expect(playerCreator).not.toHaveProperty("role");
+    expect(playerCreator).toMatchObject({
+      name: "Alice",
+      nickname: "Alice",
+      role: "CUSTOMER",
+      uid: null,
+    });
+    const publicCreator = playerDetail.publicCreator as Record<string, unknown>;
+    expect(publicCreator).toMatchObject({ nickname: "Alice" });
     expect(playerDetail.isOfficial).toBe(false);
 
     const official = (await create(
@@ -377,6 +386,158 @@ describe("player-organized actives", () => {
         context(),
       ),
     ).rejects.toThrow("没有这款桌游的库存");
+  });
+
+  it("17 | validates calendar dates, time windows and the 90-day limit", async () => {
+    await expect(createBoard({ date: "2026-02-30" })).rejects.toThrow(
+      "日期无效",
+    );
+    await expect(
+      createBoard({ date: future(0), time: "00:00" }),
+    ).rejects.toThrow("已经过了");
+    await expect(createBoard({ date: future(91) })).rejects.toThrow(
+      "最多提前",
+    );
+    const edge = await createBoard({ date: future(90) });
+    expect(edge.id).toBeTruthy();
+  });
+
+  it("18 | rejects a duplicate join without double counting", async () => {
+    const active = await createBoard();
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await expect(
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "bob" }),
+      ),
+    ).rejects.toThrow("已经报过名了");
+  });
+
+  it("19 | edit cannot bypass the store stock rule", async () => {
+    const active = await createBoard({
+      storeId: "s1",
+      boardGameId: "g1",
+    });
+    await expect(
+      update(
+        null,
+        { input: { id: active.id, boardGameId: "g2" } },
+        context(),
+      ),
+    ).rejects.toThrow("没有这款桌游的库存");
+  });
+
+  it("20 | notification reads are scoped to the owner", async () => {
+    const active = await createBoard();
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    const aliceRows = (await myNotifications(
+      null,
+      { offset: 0, limit: 20 },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(aliceRows).toHaveLength(1);
+    await markRead(
+      null,
+      { ids: [aliceRows[0].id] },
+      context({ userId: "bob" }),
+    );
+    expect(await unreadCount(null, {}, context())).toBe(1);
+    const bobRows = (await myNotifications(
+      null,
+      { offset: 0, limit: 20 },
+      context({ userId: "bob" }),
+    )) as unknown[];
+    expect(bobRows).toHaveLength(0);
+  });
+
+  it("21 | lists an active with 120 registrations without inArray limits", async () => {
+    const active = await createBoard({ maxPlayers: 50 });
+    const statements: string[] = [];
+    for (let i = 0; i < 120; i++) {
+      statements.push(
+        `INSERT INTO "user"(id,name,role) VALUES ('bulk-${i}','Bulk ${i}','customer');`,
+        `INSERT INTO user_info(id,uid,nickname,phone,points) VALUES ('bulk-${i}','bulk-${i}','Bulk ${i}','13800000000',0);`,
+        `INSERT INTO active_registrations(id,active_id,user_id,is_watching,create_at) VALUES ('reg-${i}','${active.id}','bulk-${i}',0,${Date.now()});`,
+      );
+    }
+    fixture.sqlite.exec(statements.join("\n"));
+    const listResult = (await list(
+      null,
+      { input: {} },
+      context(),
+    )) as { items: Array<Record<string, unknown>> };
+    const item = listResult.items.find((row) => row.id === active.id);
+    expect(item).toBeTruthy();
+    expect(
+      (item?.registrations as Array<Record<string, unknown>>).length,
+    ).toBe(121);
+  });
+
+  it("22 | stock filter works for 200 games without parameter overflow", async () => {
+    const statements: string[] = [];
+    for (let i = 0; i < 200; i++) {
+      statements.push(
+        `INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num,removeDate) VALUES ('bulk-game-${i}','Bulk Game ${i}','Bulk Game ${i}','[2,4]','[4]',0);`,
+        `INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('bulk-inv-${i}','s1','bulk-game-${i}',1,'available');`,
+      );
+    }
+    fixture.sqlite.exec(statements.join("\n"));
+    const first = (await ownedBoardGames(
+      null,
+      { input: { storeId: "s1", pagination: { offset: 0, limit: 100 } } },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    const second = (await ownedBoardGames(
+      null,
+      { input: { storeId: "s1", pagination: { offset: 100, limit: 100 } } },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(first).toHaveLength(100);
+    expect(second).toHaveLength(100);
+    expect(first[0]?.stock).toBeGreaterThan(0);
+  });
+
+  it("23 | pages myActives with upcoming groups first", async () => {
+    await createBoard({ title: "A", date: future(10) });
+    await createBoard({ title: "B", date: future(2) });
+    await createBoard({ title: "C", date: future(5) });
+    const page = (await mine(
+      null,
+      { offset: 0, limit: 2 },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(page).toHaveLength(2);
+    expect(page[0].title).toBe("B");
+    const next = (await mine(
+      null,
+      { offset: 2, limit: 2 },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(next).toHaveLength(1);
+    expect(next[0].title).toBe("A");
+  });
+
+  it("24 | database unique indexes reject duplicate registrations and stock", async () => {
+    const active = await createBoard();
+    expect(() =>
+      fixture.sqlite.exec(
+        `INSERT INTO active_registrations(id,active_id,user_id,is_watching,create_at) VALUES ('dup-reg','${active.id}','alice',0,${Date.now()});`,
+      ),
+    ).toThrow();
+    expect(() =>
+      fixture.sqlite.exec(
+        "INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('dup-inv','s1','g1',1,'available');",
+      ),
+    ).toThrow();
   });
 
   it("9 | rejects joining a full group", async () => {

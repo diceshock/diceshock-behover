@@ -3,7 +3,7 @@ query GetActives($input: ActiveListInput) {
     items {
       id
       creatorId
-      creator {
+      publicCreator {
         id
         nickname
         avatarUrl
@@ -55,7 +55,7 @@ query GetActive($id: ID!) {
   active(id: $id) {
     id
     creatorId
-    creator {
+    publicCreator {
       id
       nickname
       avatarUrl

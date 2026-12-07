@@ -31,7 +31,9 @@ export type ActiveFilterInput = {
 };
 
 export type ActiveListInput = {
+  dateFrom?: string | null | undefined;
   dateRange?: ActiveDateRange | null | undefined;
+  dateTo?: string | null | undefined;
   kind?: string | null | undefined;
   pagination?: CursorPaginationInput | null | undefined;
   showExpired?: boolean | null | undefined;
@@ -110,6 +112,7 @@ export type CreateTableInput = {
 export type CursorPaginationInput = {
   cursor?: string | null | undefined;
   limit?: number | null | undefined;
+  offset?: number | null | undefined;
 };
 
 export type DeductPointsInput = {
@@ -510,14 +513,14 @@ export type GetActivesQueryVariables = Exact<{
 }>;
 
 
-export type GetActivesQuery = { actives: { items: Array<{ id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> }>, pageInfo: { offset: number, limit: number, total: number | null, nextCursor: string | null, hasMore: boolean } } };
+export type GetActivesQuery = { actives: { items: Array<{ id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> }>, pageInfo: { offset: number, limit: number, total: number | null, nextCursor: string | null, hasMore: boolean } } };
 
 export type GetActiveQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type GetActiveQuery = { active: { id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> } };
+export type GetActiveQuery = { active: { id: string, creatorId: string, title: string, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, isSystemRecommended: boolean, createdAt: string | null, updatedAt: string | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null, gstoneRating: number | null } | null, boardGames: Array<{ id: string, schName: string | null, engName: string | null, gstoneRating: number | null }>, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null, createdAt: string | null }> } };
 
 export type JoinActiveMutationVariables = Exact<{
   activeId: string | number;
@@ -609,14 +612,14 @@ export type ManagedActivesQueryVariables = Exact<{
 }>;
 
 
-export type ManagedActivesQuery = { managedActives: Array<{ id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> }> };
+export type ManagedActivesQuery = { managedActives: Array<{ id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> }> };
 
 export type ManagedActiveQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type ManagedActiveQuery = { managedActive: { id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> } };
+export type ManagedActiveQuery = { managedActive: { id: string, creatorId: string, title: string, kind: string, format: string | null, isOfficial: boolean, hiddenAt: string | null, hiddenReason: string | null, boardGameId: string | null, storeId: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, createdAt: string | null, updatedAt: string | null, creator: { id: string, nickname: string | null } | null, boardGame: { id: string, schName: string | null, engName: string | null } | null, registrations: Array<{ id: string, activeId: string, userId: string, isWatching: boolean, nickname: string | null, uid: string | null }> } };
 
 export type RemoveActiveMutationVariables = Exact<{
   id: string | number;
@@ -1518,7 +1521,7 @@ export const GetActivesDocument = gql`
     items {
       id
       creatorId
-      creator {
+      publicCreator {
         id
         nickname
         avatarUrl
@@ -1607,7 +1610,7 @@ export const GetActiveDocument = gql`
   active(id: $id) {
     id
     creatorId
-    creator {
+    publicCreator {
       id
       nickname
       avatarUrl

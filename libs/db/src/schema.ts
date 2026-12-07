@@ -52,6 +52,9 @@ export const storeInventoryTable = sqlite.sqliteTable(
   (table) => [
     sqlite.index("idx_store_inventory_store_id").on(table.store_id),
     sqlite.index("idx_store_inventory_board_game_id").on(table.board_game_id),
+    sqlite
+      .uniqueIndex("uq_store_inventory_store_game")
+      .on(table.store_id, table.board_game_id),
   ],
 );
 
@@ -204,7 +207,10 @@ export const activesTable = sqlite.sqliteTable(
       .integer("update_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),
   },
-  (table) => [sqlite.index("idx_actives_store_id").on(table.store_id)],
+  (table) => [
+    sqlite.index("idx_actives_store_id").on(table.store_id),
+    sqlite.index("idx_actives_date_time").on(table.date, table.time, table.id),
+  ],
 );
 
 export const userNotificationsTable = sqlite.sqliteTable(
@@ -247,6 +253,12 @@ export const activeRegistrationsTable = sqlite.sqliteTable(
       .integer("create_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),
   },
+  (table) => [
+    sqlite
+      .uniqueIndex("uq_active_registrations_active_user")
+      .on(table.active_id, table.user_id),
+    sqlite.index("idx_active_registrations_user").on(table.user_id),
+  ],
 );
 
 export const activesRelations = relations(activesTable, ({ one, many }) => ({

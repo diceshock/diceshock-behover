@@ -51,6 +51,10 @@ export function createActiveDatabase() {
       is_watching INTEGER DEFAULT 0,
       create_at INTEGER
     );
+    CREATE UNIQUE INDEX uq_active_registrations_active_user
+      ON active_registrations(active_id, user_id);
+    CREATE UNIQUE INDEX uq_store_inventory_store_game
+      ON store_inventory(store_id, board_game_id);
   `);
 
   class Statement {

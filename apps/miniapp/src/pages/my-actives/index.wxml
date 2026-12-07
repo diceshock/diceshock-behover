@@ -1,7 +1,7 @@
 <view class="page">
   <view class="section">我发起的局</view>
 
-  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="load">重试</button></view>
+  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="retry">重试</button></view>
 
   <view wx:if="{{!loggedIn}}" class="panel">
     <view class="muted">登录后可以查看自己发起的桌游局和日麻局。</view>
@@ -20,6 +20,7 @@
       <view class="muted">{{item.dateText}} {{item.timeText}}<text wx:if="{{item.storeName}}"> · {{item.storeName}}</text></view>
       <view class="muted">{{item.countText}}</view>
     </button>
+    <button wx:if="{{hasMore}}" bindtap="more" disabled="{{busy}}">加载更多</button>
     <view wx:if="{{busy}}" class="empty">正在加载…</view>
   </block>
 </view>

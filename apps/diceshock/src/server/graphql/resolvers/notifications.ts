@@ -29,6 +29,24 @@ export async function notifyUser(
   });
 }
 
+/** Best-effort notification; failures are logged instead of swallowed. */
+export async function notifyUserSafe(
+  tdb: ReturnType<typeof dbFactory>,
+  userId: string,
+  input: NotificationInput,
+  meta: { activeId?: string } = {},
+): Promise<void> {
+  try {
+    await notifyUser(tdb, userId, input);
+  } catch (error) {
+    console.error("[notifications] insert failed", {
+      type: input.type,
+      userId,
+      activeId: meta.activeId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 function toGqlNotification(row: NotificationRow) {
   return {
     id: row.id,

@@ -732,7 +732,7 @@ export const usersResolvers = {
       if (input.storeId && stockedIds.length === 0) return [];
 
       const games = await tdb.query.boardGamesTable.findMany({
-        where: (game, { like, or, and, eq, inArray }) =>
+        where: (game, { like, or, and, eq }) =>
           and(
             eq(game.removeDate, new Date(0)),
             trimmedSearchWords
@@ -765,7 +765,15 @@ export const usersResolvers = {
             bestPlayerNum === undefined
               ? undefined
               : like(game.best_player_num, `%${bestPlayerNum}%`),
-            input.storeId ? inArray(game.id, stockedIds) : undefined,
+            input.storeId
+              ? drizzle.sql`EXISTS (
+                  SELECT 1 FROM store_inventory si
+                  WHERE si.board_game_id = ${game.id}
+                    AND si.store_id = ${input.storeId}
+                    AND si.status = 'available'
+                    AND si.quantity > 0
+                )`
+              : undefined,
           ),
         limit,
         offset,

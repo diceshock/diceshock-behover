@@ -107,20 +107,13 @@ export const inventoryResolvers: ResolverMap = {
       if (!store) throw validationError("storeId", "门店不存在");
       if (!game) throw validationError("boardGameId", "桌游不存在");
 
-      const existing = input.id
-        ? await tdb.query.storeInventoryTable.findFirst({
-            where: (i, { eq }) => eq(i.id, input.id as string),
-          })
-        : await tdb.query.storeInventoryTable.findFirst({
-            where: (i, { and, eq }) =>
-              and(
-                eq(i.store_id, input.storeId),
-                eq(i.board_game_id, input.boardGameId),
-              ),
-          });
-
       let row: InventoryRow | undefined;
-      if (existing) {
+      if (input.id) {
+        const existing = await tdb.query.storeInventoryTable.findFirst({
+          where: (i, { eq }) => eq(i.id, input.id as string),
+          columns: { id: true },
+        });
+        if (!existing) throw notFound("库存记录不存在");
         [row] = await tdb
           .update(storeInventoryTable)
           .set({
@@ -130,7 +123,7 @@ export const inventoryResolvers: ResolverMap = {
             status: input.status,
             notes: input.notes ?? null,
           })
-          .where(drizzle.eq(storeInventoryTable.id, existing.id))
+          .where(drizzle.eq(storeInventoryTable.id, input.id))
           .returning();
       } else {
         [row] = await tdb
@@ -141,6 +134,17 @@ export const inventoryResolvers: ResolverMap = {
             quantity: input.quantity,
             status: input.status,
             notes: input.notes ?? null,
+          })
+          .onConflictDoUpdate({
+            target: [
+              storeInventoryTable.store_id,
+              storeInventoryTable.board_game_id,
+            ],
+            set: {
+              quantity: input.quantity,
+              status: input.status,
+              notes: input.notes ?? null,
+            },
           })
           .returning();
       }

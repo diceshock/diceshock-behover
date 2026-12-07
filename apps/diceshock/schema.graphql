@@ -10,6 +10,7 @@ input PaginationInput {
 input CursorPaginationInput {
   cursor: String
   limit: Int = 20
+  offset: Int
 }
 
 type PageInfo {
@@ -263,7 +264,8 @@ type PublicUser {
 type Active {
   id: ID!
   creatorId: ID!
-  creator: PublicUser
+  creator: UserProfile
+  publicCreator: PublicUser
   isOfficial: Boolean!
   title: String!
   kind: String!
@@ -294,6 +296,8 @@ input ActiveListInput {
   pagination: CursorPaginationInput = { limit: 20 }
   showExpired: Boolean = false
   dateRange: ActiveDateRange
+  dateFrom: String
+  dateTo: String
   storeId: ID
   kind: String
 }
@@ -331,7 +335,7 @@ input JoinActiveInput {
 extend type Query {
   actives(input: ActiveListInput = {}): ActiveListResult!
   active(id: ID!): Active!
-  myActives: [Active!]!
+  myActives(offset: Int = 0, limit: Int = 20): [Active!]!
   activeParticipants(activeId: ID!): [ActiveRegistration!]! # @auth(role: CUSTOMER)
   managedActives(storeId: ID, filter: ActiveFilterInput): [Active!]! # @auth(role: STAFF)
   managedActive(id: ID!): Active! # @auth(role: STAFF)

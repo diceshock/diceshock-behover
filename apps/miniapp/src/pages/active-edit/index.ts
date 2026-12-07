@@ -38,6 +38,7 @@ definePage({
     minDate: localDate(0),
     storeIdParam: "",
   },
+  detailLoaded: false,
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
     const kind = options.kind === "mahjong" ? "mahjong" : "board";
@@ -52,13 +53,19 @@ definePage({
     });
   },
   onShow() {
+    void this.init();
+  },
+  async init() {
     if (!token()) {
       wx.navigateTo({ url: "/pages/login/index" });
       return;
     }
     this.takePickedGame();
-    this.loadStores();
-    if (this.data.editingId) this.loadActive();
+    await this.loadStores();
+    if (this.data.editingId && !this.detailLoaded) {
+      await this.loadActive();
+      this.detailLoaded = true;
+    }
   },
   takePickedGame() {
     const raw = wx.getStorageSync<string>("pending-board-game");
@@ -176,9 +183,9 @@ definePage({
     } else if (
       !Number.isInteger(maxPlayers) ||
       maxPlayers < 2 ||
-      maxPlayers > 12
+      maxPlayers > 50
     ) {
-      this.setData({ error: "桌游局需要 2 到 12 人" });
+      this.setData({ error: "桌游局需要 2 到 50 人" });
       return;
     }
     const format = d.kind === "mahjong" ? d.formats[d.formatIndex] : undefined;
@@ -190,11 +197,11 @@ definePage({
             id: d.editingId,
             title,
             format: format ?? null,
-            boardGameId: d.boardGameId || undefined,
+            boardGameId: d.boardGameId || null,
             date: d.date,
-            time: d.time || undefined,
+            time: d.time || null,
             maxPlayers,
-            content: content || undefined,
+            content: content || null,
           },
         });
         wx.navigateBack();

@@ -53,22 +53,36 @@ function toCard(
 definePage({
   data: {
     cards: [] as GroupCard[],
+    hasMore: false,
     loggedIn: false,
   },
   onShow() {
     this.setData({ loggedIn: !!token(), cards: [] });
-    if (token()) this.load();
+    if (token()) this.load(false);
   },
   onPullDownRefresh() {
-    this.load().finally(() => wx.stopPullDownRefresh());
+    this.load(false).finally(() => wx.stopPullDownRefresh());
+  },
+  onReachBottom() {
+    if (this.data.hasMore) this.load(true);
+  },
+  more() {
+    if (this.data.hasMore) this.load(true);
+  },
+  retry() {
+    this.load(false);
   },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });
   },
-  load() {
+  load(append: boolean) {
     return this.run(async () => {
+      const previous = append ? this.data.cards : [];
       const [{ myActives }, { trpgStores }] = await Promise.all([
-        graphql(MyActivesDocument),
+        graphql(MyActivesDocument, {
+          offset: previous.length,
+          limit: 20,
+        }),
         graphql(StoresDocument),
       ]);
       const storeNames = new Map(
@@ -79,7 +93,11 @@ definePage({
         .slice(0, 10);
       if (!this.disposed)
         this.setData({
-          cards: myActives.map((active) => toCard(active, storeNames, today)),
+          cards: [
+            ...previous,
+            ...myActives.map((active) => toCard(active, storeNames, today)),
+          ],
+          hasMore: myActives.length === 20,
         });
     });
   },

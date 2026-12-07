@@ -4,17 +4,17 @@
   <view class="section">{{editingId ? '编辑约局' : '发起约局'}}</view>
 
   <view class="kind-tabs">
-    <button class="kind-tab {{kind === 'board' ? 'is-active' : ''}}" data-kind="board" bindtap="pickKind">桌游</button>
-    <button class="kind-tab {{kind === 'mahjong' ? 'is-active' : ''}}" data-kind="mahjong" bindtap="pickKind">日麻</button>
+    <button class="kind-tab {{kind === 'board' ? 'is-active' : ''}}" data-kind="board" bindtap="pickKind" disabled="{{!!editingId}}">桌游</button>
+    <button class="kind-tab {{kind === 'mahjong' ? 'is-active' : ''}}" data-kind="mahjong" bindtap="pickKind" disabled="{{!!editingId}}">日麻</button>
   </view>
-  <view class="muted form-hint">跑团由官方发布；玩家可以发起桌游局和日麻局。</view>
+  <view class="muted form-hint">{{editingId ? '玩法创建后不能修改；门店也保持不变。' : '跑团由官方发布；玩家可以发起桌游局和日麻局。'}}</view>
 
   <view class="card">
     <view class="label">约局标题</view>
-    <input value="{{title}}" data-key="title" bindinput="field" maxlength="40" placeholder="例如：周五晚《阿瓦隆》新手局"/>
+    <input value="{{title}}" data-key="title" bindinput="field" maxlength="100" placeholder="例如：周五晚《阿瓦隆》新手局"/>
 
     <view class="label">门店</view>
-    <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" data-key="storeIndex" bindchange="pick">
+    <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" data-key="storeIndex" bindchange="pick" disabled="{{!!editingId}}">
       <view class="picker">{{stores[storeIndex].name}} ▾</view>
     </picker>
 
@@ -60,7 +60,7 @@
     </view>
 
     <view class="label">说明（选填）</view>
-    <textarea value="{{content}}" data-key="content" bindinput="field" maxlength="300" auto-height placeholder="想玩什么、适合新手吗、是否需要自带零食……"/>
+    <textarea value="{{content}}" data-key="content" bindinput="field" maxlength="2000" auto-height placeholder="想玩什么、适合新手吗、是否需要自带零食……"/>
     <view class="muted form-hint">说明会公开显示；请到店与门店确认桌位，报名后可在群里沟通。</view>
   </view>
 

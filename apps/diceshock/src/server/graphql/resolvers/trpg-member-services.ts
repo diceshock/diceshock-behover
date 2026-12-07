@@ -35,7 +35,8 @@ export const trpgMemberResolvers: ResolverMap = {
         await actor(ctx),
         !!args.managed,
         parse(offset, args.offset),
-        parse(z.enum(["suggestion", "wish", "report"]).optional(), args.kind),
+        parse(z.enum(["suggestion", "wish", "report"]).nullish(), args.kind) ??
+          undefined,
       ),
   },
   Mutation: {

@@ -7,7 +7,12 @@ import {
 } from "../../graphql/__generated__/operations";
 import { graphql } from "../../services/client";
 import { recruitmentBoard } from "../../utils/board";
-import { type ActiveItem, buildFeed, type FeedGroup } from "../../utils/feed";
+import {
+  type ActiveItem,
+  buildFeed,
+  dateTabRange,
+  type FeedGroup,
+} from "../../utils/feed";
 import { definePage } from "../../utils/page";
 
 type Branch = {
@@ -58,7 +63,9 @@ definePage({
     feed: [] as FeedGroup[],
     feedTotal: 0,
     hasMore: false,
+    activesHasMore: false,
   },
+  activesOffset: 0,
   onShow() {
     this.load(false);
   },
@@ -66,7 +73,7 @@ definePage({
     this.load(false).finally(() => wx.stopPullDownRefresh());
   },
   onReachBottom() {
-    if (this.data.hasMore) this.load(true);
+    if (this.data.hasMore || this.data.activesHasMore) this.load(true);
   },
   sessionCards() {
     const cards = recruitmentBoard(this.data.sessions).flatMap(
@@ -100,23 +107,42 @@ definePage({
   load(append: boolean) {
     return this.run(async () => {
       const d = this.data;
+      const range = dateTabRange(d.dateTab);
+      const dateTo = range.to
+        ? new Date(Date.parse(`${range.to}T00:00:00Z`) - 86400000)
+            .toISOString()
+            .slice(0, 10)
+        : undefined;
+      const dateFrom = range.from || undefined;
       const [sessionResult, activeResult] = await Promise.allSettled([
         graphql(SessionsDocument, {
           filters: {
             storeId: d.branch || undefined,
-            dateFrom: d.queryFrom || undefined,
-            dateTo: d.queryTo || undefined,
+            dateFrom,
+            dateTo,
             rule: d.queryRule || undefined,
             tag: d.queryTag || undefined,
             available: d.queryAvailable,
             offset: append ? d.sessions.length : 0,
           },
         }),
-        append
-          ? Promise.resolve(null)
-          : graphql(ActivesDocument, {
-              input: { pagination: { limit: 30 } },
-            }),
+        d.kind !== "trpg" && (!append || this.data.activesHasMore)
+          ? graphql(ActivesDocument, {
+              input: {
+                storeId: d.branch || undefined,
+                kind:
+                  d.kind === "board" || d.kind === "mahjong"
+                    ? d.kind
+                    : undefined,
+                dateFrom,
+                dateTo,
+                pagination: {
+                  offset: append ? this.activesOffset : 0,
+                  limit: 30,
+                },
+              },
+            })
+          : Promise.resolve(null),
       ]);
       const sessionValue =
         sessionResult.status === "fulfilled" ? sessionResult.value : null;
@@ -130,8 +156,13 @@ definePage({
         ...(sessionValue?.trpgSessions.items ?? []),
       ];
       const actives = activeValue
-        ? activeValue.actives.items
+        ? append
+          ? [...d.actives, ...activeValue.actives.items]
+          : activeValue.actives.items
         : (d.actives as ActivesQuery["actives"]["items"]);
+      if (activeValue)
+        this.activesOffset =
+          (append ? this.activesOffset : 0) + activeValue.actives.items.length;
       // 规则下拉：从已加载场次里去重，按名称排序（"全部规则" 固定第一项）
       const ruleLabels = ["全部规则"];
       for (const s of sessions) {
@@ -163,6 +194,7 @@ definePage({
         actives,
         ruleLabels,
         hasMore: sessionValue?.trpgSessions.hasMore ?? false,
+        activesHasMore: activeValue?.actives.pageInfo.hasMore ?? false,
         branches,
         storeLabels: ["全部门店", ...branches.map((s) => s.name)],
         storeIndex: Math.max(
@@ -184,8 +216,9 @@ definePage({
     const kind = e.currentTarget.dataset.key ?? "";
     if (kind === this.data.kind) return;
     // 筛选面板只属于跑团；切到桌游/日麻时收起，避免回来还停在筛选态。
-    this.setData({ kind, filtersOpen: false });
-    this.rebuildFeed();
+    this.setData({ kind, filtersOpen: false, actives: [] });
+    this.activesOffset = 0;
+    this.load(false);
   },
   toggleFilters() {
     this.setData({ filtersOpen: !this.data.filtersOpen });
@@ -202,7 +235,9 @@ definePage({
           ? (this.data.branches[index - 1]?.name ?? "全部门店")
           : "全部门店",
       sessions: [],
+      actives: [],
     });
+    this.activesOffset = 0;
     this.load(false);
   },
   selectDateTab(
@@ -211,7 +246,8 @@ definePage({
     if (this.data.busy) return;
     const tab = e.currentTarget.dataset.key ?? "";
     if (tab === this.data.dateTab) return;
-    this.setData({ dateTab: tab, sessions: [] });
+    this.setData({ dateTab: tab, sessions: [], actives: [] });
+    this.activesOffset = 0;
     this.load(false);
   },
   selectRule(e: WechatMiniprogram.PickerChange) {

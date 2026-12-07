@@ -160,7 +160,7 @@ fragment ActiveFields on Active {
     bestPlayerNum
   }
   isOfficial
-  creator {
+  publicCreator {
     id
     nickname
     avatarUrl
@@ -204,8 +204,8 @@ mutation LeaveActive($activeId: ID!) {
   }
 }
 
-query MyActives {
-  myActives {
+query MyActives($offset: Int = 0, $limit: Int = 20) {
+  myActives(offset: $offset, limit: $limit) {
     ...ActiveFields
   }
 }

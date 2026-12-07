@@ -316,7 +316,7 @@ function ActiveDetailPage() {
               </span>
               <span className="text-base-content/40">
                 {t("actives.creatorLabel")}
-                {active.creator?.nickname ?? "Anonymous"}
+                {active.publicCreator?.nickname ?? "Anonymous"}
               </span>
             </div>
 

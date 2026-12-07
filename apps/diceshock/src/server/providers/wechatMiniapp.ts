@@ -72,14 +72,16 @@ async function stableToken(env: Env): Promise<string> {
 }
 
 /**
- * WeChat UGC text security check. Returns false for risky content (87014);
- * other API errors throw so the caller can decide to fail open.
+ * WeChat UGC text security check. Returns pass/review/risky; other API errors
+ * throw so the caller can fail closed.
  */
+export type MsgSecCheckResult = "pass" | "review" | "risky";
+
 export async function msgSecCheck(
   env: Env,
   openid: string,
   content: string,
-): Promise<boolean> {
+): Promise<MsgSecCheckResult> {
   const token = await stableToken(env);
   const url = new URL("https://api.weixin.qq.com/wxa/msg_sec_check");
   url.searchParams.set("access_token", token);
@@ -103,12 +105,14 @@ export async function msgSecCheck(
     .catch(() => null);
   if (!data)
     throw new HTTPException(503, { message: "内容安全检测暂时不可用" });
-  if (data.errcode === 87014) return false;
+  if (data.errcode === 87014) return "risky";
   if (data.errcode)
     throw new HTTPException(400, {
       message: `内容安全检测失败（${data.errcode}）`,
     });
-  return data.result?.suggest !== "risky";
+  if (data.result?.suggest === "pass") return "pass";
+  if (data.result?.suggest === "review") return "review";
+  return "risky";
 }
 
 export async function verifiedPhone(env: Env, code: string) {
