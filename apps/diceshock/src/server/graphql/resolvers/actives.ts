@@ -202,9 +202,11 @@ async function validateActiveState(
   if (state.storeId) {
     const store = await tdb.query.storesTable.findFirst({
       where: (s, { eq }) => eq(s.id, state.storeId as string),
-      columns: { id: true },
+      columns: { id: true, is_active: true },
     });
     if (!store) throw validationError("storeId", "门店不存在");
+    if (store.is_active === 0)
+      throw validationError("storeId", "门店暂停营业，暂不能发起约局");
   }
 
   if (state.boardGameId) {
