@@ -965,4 +965,60 @@ describe("player-organized actives", () => {
       .get() as { n: number };
     expect(remaining.n).toBe(0);
   });
+
+  // ── Concurrent joins against the conditional insert ────────────────────
+  it("38 | concurrent duplicate joins write one registration", async () => {
+    const active = await createBoard({ maxPlayers: 4 });
+    const results = await Promise.allSettled([
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "bob" }),
+      ),
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "bob" }),
+      ),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    expect(String(rejected?.reason)).toContain("已经报过名");
+    const count = fixture.sqlite
+      .prepare(
+        "SELECT COUNT(*) AS n FROM active_registrations WHERE active_id = ? AND user_id = 'bob'",
+      )
+      .get(active.id) as { n: number };
+    expect(count.n).toBe(1);
+  });
+
+  it("39 | concurrent joins never oversell the last seat", async () => {
+    const active = await createBoard({ maxPlayers: 2 });
+    const results = await Promise.allSettled([
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "bob" }),
+      ),
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "carol" }),
+      ),
+      join(
+        null,
+        { input: { activeId: active.id } },
+        context({ userId: "dave" }),
+      ),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const count = fixture.sqlite
+      .prepare(
+        "SELECT COUNT(*) AS n FROM active_registrations WHERE active_id = ? AND is_watching = 0",
+      )
+      .get(active.id) as { n: number };
+    expect(count.n).toBe(2);
+  });
 });
