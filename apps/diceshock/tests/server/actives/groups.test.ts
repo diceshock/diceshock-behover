@@ -804,6 +804,16 @@ describe("player-organized actives", () => {
       first.items.map((item) => item.id),
     );
 
+    // The miniapp's offset protocol returns the same page as the cursor.
+    const viaOffset = (await list(
+      null,
+      { input: { pagination: { offset: 10, limit: 10 } } },
+      context(),
+    )) as typeof first;
+    expect(viaOffset.items.map((item) => item.id)).toEqual(
+      second.items.map((item) => item.id),
+    );
+
     await expect(
       list(null, { input: { pagination: { cursor: "abc" } } }, context()),
     ).rejects.toThrow("分页游标无效");
