@@ -25,7 +25,7 @@
     <view class="panel">
       <view class="row player-head">
         <text class="heading">谁在这个局</text>
-        <text class="muted">{{participants.length}} / {{active.maxPlayers}} 人</text>
+        <text class="muted">{{seatCount}} / {{active.maxPlayers}} 人</text>
       </view>
       <view wx:if="{{participants.length}}" class="player-wall">
         <view wx:for="{{participants}}" wx:key="id" class="player-chip">
@@ -50,7 +50,7 @@
 
     <view class="detail-bar">
       <view class="detail-bar-info">
-        <text class="detail-bar-fee">{{participants.length}} / {{active.maxPlayers}} 人</text>
+        <text class="detail-bar-fee">{{seatCount}} / {{active.maxPlayers}} 人</text>
         <text class="detail-bar-sub">{{dateText}} {{timeText}}</text>
       </view>
       <button wx:if="{{isCreator}}" class="detail-bar-cta" disabled>你发起的局</button>

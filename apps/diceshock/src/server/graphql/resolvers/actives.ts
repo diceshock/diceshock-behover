@@ -9,7 +9,7 @@ import { hasRole } from "@/server/apis/wechat/graphql/permissions";
 import { assertPublicText, UGC_LIMITS } from "@/server/services/ugc";
 import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
-import { notFound, validationError } from "../errors";
+import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
 import { gameStockAtStore } from "./inventory";
@@ -18,10 +18,81 @@ import { notifyUserSafe } from "./notifications";
 const PLAYER_ACTIVE_LIMIT = 3;
 const ACTIVE_MAX_DAYS_AHEAD = 90;
 const MAHJONG_FORMATS = ["东风", "半庄"] as const;
+const STORE_TZ_OFFSET_MS = 8 * 3600000;
 
 /** Calendar date in the store timezone (UTC+8). */
 function storeToday(): string {
-  return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  return new Date(Date.now() + STORE_TZ_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Wall-clock time (HH:mm) in the store timezone (UTC+8). */
+function storeNowTime(): string {
+  return new Date(Date.now() + STORE_TZ_OFFSET_MS).toISOString().slice(11, 16);
+}
+
+/**
+ * Whether a session has already started in store-local time. Sessions without
+ * a time stay open for the whole calendar day and close at the next day; the
+ * same rule is enforced by joinActive's conditional insert (P1-02).
+ */
+function isScheduleStarted(
+  date: string,
+  time: string | null,
+  today: string,
+  now: string,
+): boolean {
+  if (date < today) return true;
+  if (date > today) return false;
+  return time !== null && time <= now;
+}
+
+type SqlValue = string | number | null;
+
+/**
+ * Build the statement pair that cancels actives and notifies every
+ * registration present at delete time (P1-03). Both statements share `where`,
+ * so notifications are only generated for the rows that are actually deleted,
+ * and registrations created between the caller's pre-read and this batch are
+ * still notified.
+ */
+function cancelActiveBatch(
+  db: D1Database,
+  options: {
+    where: string;
+    params: SqlValue[];
+    title: string;
+    /** SQL expression returning the notification body, e.g. `'「' || actives.title || '」'`. */
+    bodyExpr: string;
+    link: string;
+    /** The operator is excluded from notifications; everyone else gets one. */
+    excludeUserId: string | null;
+    now: number;
+  },
+): D1PreparedStatement[] {
+  const exclude = options.excludeUserId ? " AND r.user_id <> ?" : "";
+  const notifyBinds: SqlValue[] = [
+    "ACTIVE_CANCELLED",
+    options.title,
+    options.link,
+    options.now,
+    ...options.params,
+  ];
+  if (options.excludeUserId) notifyBinds.push(options.excludeUserId);
+  return [
+    db
+      .prepare(
+        `INSERT INTO user_notifications
+           (id, user_id, type, title, body, link, read_at, create_at)
+         SELECT lower(hex(randomblob(16))), r.user_id, ?, ?, ${options.bodyExpr}, ?, NULL, ?
+         FROM actives
+         JOIN active_registrations r ON r.active_id = actives.id
+         WHERE ${options.where}${exclude}`,
+      )
+      .bind(...notifyBinds),
+    db
+      .prepare(`DELETE FROM actives WHERE ${options.where}`)
+      .bind(...options.params),
+  ];
 }
 
 function addDays(date: string, days: number): string {
@@ -427,18 +498,19 @@ async function fetchActiveOrThrow(
   return active;
 }
 
+/**
+ * Inclusive calendar-date bounds (store timezone) for the quick date ranges.
+ * `to` is a plain calendar date (not a UTC instant), matching the `date`
+ * column so no timezone shift can drop a day (P2-09).
+ */
 function activeDateBounds(
   range: string | null | undefined,
   today: string,
 ): { from: string; to: string | null } {
-  const shift = (days: number): string =>
-    new Date(Date.parse(`${today}T00:00:00+08:00`) + days * 86400000)
-      .toISOString()
-      .slice(0, 10);
   if (range === "TODAY") return { from: today, to: today };
-  if (range === "WEEK") return { from: today, to: shift(7) };
-  if (range === "MONTH") return { from: today, to: shift(31) };
-  if (range === "YEAR") return { from: today, to: shift(366) };
+  if (range === "WEEK") return { from: today, to: addDays(today, 7) };
+  if (range === "MONTH") return { from: today, to: addDays(today, 31) };
+  if (range === "YEAR") return { from: today, to: addDays(today, 366) };
   return { from: today, to: null };
 }
 
@@ -587,38 +659,67 @@ export const activesResolvers = {
       const registrationId = crypto.randomUUID();
       const now = Date.now();
       const watching = input.isWatching ? 1 : 0;
-      const result = await ctx.env.DB.prepare(
-        `INSERT INTO active_registrations
-           (id, active_id, user_id, is_watching, create_at)
-         SELECT ?, ?, ?, ?, ?
-         WHERE EXISTS (
-           SELECT 1 FROM actives a
-           WHERE a.id = ?
-             AND a.hidden_at IS NULL
-             AND a.creator_id <> ?
-             AND NOT EXISTS (
-               SELECT 1 FROM active_registrations r
-               WHERE r.active_id = a.id AND r.user_id = ?
-             )
-             AND (? = 1 OR
-               (SELECT COUNT(*) FROM active_registrations r2
-                WHERE r2.active_id = a.id AND r2.is_watching = 0) < a.max_players)
-         )`,
-      )
-        .bind(
-          registrationId,
-          input.activeId,
-          ctx.userId,
-          watching,
-          now,
-          input.activeId,
-          ctx.userId,
-          ctx.userId,
-          watching,
+      const today = storeToday();
+      const nowTime = storeNowTime();
+      let result: D1Result<unknown>;
+      try {
+        // One conditional insert covers existence, takedown, duplicate,
+        // capacity and start time, then returns the row it wrote (P2-08).
+        result = await ctx.env.DB.prepare(
+          `INSERT INTO active_registrations
+             (id, active_id, user_id, is_watching, create_at)
+           SELECT ?, ?, ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM actives a
+             WHERE a.id = ?
+               AND a.hidden_at IS NULL
+               AND a.creator_id <> ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM active_registrations r
+                 WHERE r.active_id = a.id AND r.user_id = ?
+               )
+               AND (? = 1 OR
+                 (SELECT COUNT(*) FROM active_registrations r2
+                  WHERE r2.active_id = a.id AND r2.is_watching = 0) < a.max_players)
+               AND (
+                 a.date > ?
+                 OR (a.date = ? AND (a.time IS NULL OR a.time > ?))
+               )
+           )
+           RETURNING id, active_id, user_id, is_watching, create_at`,
         )
-        .run();
+          .bind(
+            registrationId,
+            input.activeId,
+            ctx.userId,
+            watching,
+            now,
+            input.activeId,
+            ctx.userId,
+            ctx.userId,
+            watching,
+            today,
+            today,
+            nowTime,
+          )
+          // `.all()` (not `.run()`) is how D1 returns rows produced by a
+          // RETURNING clause; run() may report metadata only.
+          .all();
+      } catch (error) {
+        // The unique index is the last line of defence for concurrent
+        // duplicate joins; translate it into the same business error.
+        if (
+          error instanceof Error &&
+          /UNIQUE constraint failed: active_registrations/i.test(error.message)
+        )
+          throw validationError("activeId", "你已经报过名了");
+        throw error;
+      }
 
-      if (!Number(result.meta.changes ?? 0)) {
+      const inserted = result.results?.[0] as
+        | Record<string, unknown>
+        | undefined;
+      if (!inserted) {
         const active = await tdb.query.activesTable.findFirst({
           where: (a, { eq }) => eq(a.id, input.activeId),
           columns: {
@@ -626,6 +727,8 @@ export const activesResolvers = {
             creator_id: true,
             hidden_at: true,
             max_players: true,
+            date: true,
+            time: true,
           },
           with: {
             registrations: {
@@ -636,6 +739,8 @@ export const activesResolvers = {
         if (!active || active.hidden_at) throw notFound("约局不存在或已下架");
         if (active.creator_id === ctx.userId)
           throw validationError("activeId", "发起人不需要报名自己的局");
+        if (isScheduleStarted(active.date, active.time, today, nowTime))
+          throw validationError("activeId", "这个局已经开始，无法报名");
         if (active.registrations.some((r) => r.user_id === ctx.userId))
           throw validationError("activeId", "你已经报过名了");
         if (
@@ -646,11 +751,6 @@ export const activesResolvers = {
           throw validationError("activeId", "这个局已经满员");
         throw validationError("activeId", "报名失败，请重试");
       }
-
-      const reg = await tdb.query.activeRegistrationsTable.findFirst({
-        where: (r, { and, eq }) =>
-          and(eq(r.active_id, input.activeId), eq(r.user_id, ctx.userId)),
-      });
 
       const userInfo = await tdb.query.userInfoTable.findFirst({
         where: (info, { eq }) => eq(info.id, ctx.userId),
@@ -683,7 +783,7 @@ export const activesResolvers = {
         );
 
       return toGqlRegistration({
-        ...(reg ?? { id: registrationId, active_id: input.activeId }),
+        ...inserted,
         nickname: userInfo?.nickname ?? "Anonymous",
         uid: userInfo?.uid ?? null,
       });
@@ -724,29 +824,28 @@ export const activesResolvers = {
 
       const isStaff = hasRole(ctx.role, "staff");
       if (active.creator_id === ctx.userId) {
-        const others = active.registrations.filter(
-          (reg) => reg.user_id !== ctx.userId,
+        // Notifications and the conditional delete share one predicate in a
+        // single D1 batch; FK cascade removes registrations (P1-03).
+        const results = await ctx.env.DB.batch(
+          cancelActiveBatch(ctx.env.DB, {
+            where: `actives.id = ?
+              AND actives.creator_id = ?
+              AND actives.is_system_recommended = 0
+              AND (? = 1 OR NOT EXISTS (
+                SELECT 1 FROM active_registrations o
+                WHERE o.active_id = actives.id
+                  AND o.user_id <> actives.creator_id
+                  AND o.is_watching = 0
+              ))`,
+            params: [input.activeId, ctx.userId, isStaff ? 1 : 0],
+            title: "约局已取消",
+            bodyExpr: `'「' || actives.title || '」已取消'`,
+            link: "",
+            excludeUserId: ctx.userId,
+            now: Date.now(),
+          }),
         );
-        // One conditional delete replaces both statements; FK cascade removes
-        // registrations, and the NOT EXISTS guard prevents dropping seats at
-        // the same time as a player joining.
-        const result = await ctx.env.DB.prepare(
-          `DELETE FROM actives
-           WHERE id = ? AND creator_id = ?
-             AND (? = 1 OR NOT EXISTS (
-               SELECT 1 FROM active_registrations r
-               WHERE r.active_id = ? AND r.user_id <> ? AND r.is_watching = 0
-             ))`,
-        )
-          .bind(
-            input.activeId,
-            ctx.userId,
-            isStaff ? 1 : 0,
-            input.activeId,
-            ctx.userId,
-          )
-          .run();
-        if (!Number(result.meta.changes ?? 0)) {
+        if (!Number(results[1]?.meta.changes ?? 0)) {
           const blocked = active.registrations.filter(
             (reg) => !reg.is_watching && reg.user_id !== ctx.userId,
           ).length;
@@ -762,22 +861,6 @@ export const activesResolvers = {
           type: "ACTIVE_DELETED",
           payload: { userId: ctx.userId },
         });
-
-        await Promise.all(
-          others.map((reg) =>
-            notifyUserSafe(
-              tdb,
-              reg.user_id,
-              {
-                type: "ACTIVE_CANCELLED",
-                title: "约局已取消",
-                body: `${active.title} 已取消`,
-                link: "",
-              },
-              { activeId: input.activeId },
-            ),
-          ),
-        );
 
         return null;
       }
@@ -897,10 +980,10 @@ export const activesResolvers = {
         await assertPublicText(ctx, [merged.title, merged.content]);
 
       const assignments: string[] = ["update_at = ?"];
-      const params: (string | number | null)[] = [Date.now()];
+      const setParams: SqlValue[] = [Date.now()];
       const setField = (column: string, value: string | number | null) => {
         assignments.push(`${column} = ?`);
-        params.push(value);
+        setParams.push(value);
       };
       if (fields.title !== undefined) setField("title", merged.title);
       if (fields.format !== undefined) setField("format", merged.format);
@@ -914,54 +997,65 @@ export const activesResolvers = {
       if (fields.isGame !== undefined)
         setField("is_game", merged.isGame ? 1 : 0);
 
-      let where = "id = ?";
-      params.push(id);
+      // Shared predicate for the update and the "important change" fan-out.
+      // Non-staff editors must still own an activity that is not hidden
+      // (P2-01) and the capacity guard must hold at write time.
+      let where = "actives.id = ?";
+      const whereParams: SqlValue[] = [id];
+      if (!isStaff) {
+        where += " AND actives.creator_id = ? AND actives.hidden_at IS NULL";
+        whereParams.push(ctx.userId);
+      }
       if (fields.maxPlayers !== undefined) {
         where +=
-          " AND ? >= (SELECT COUNT(*) FROM active_registrations WHERE active_id = ? AND is_watching = 0)";
-        params.push(fields.maxPlayers, id);
+          " AND ? >= (SELECT COUNT(*) FROM active_registrations WHERE active_registrations.active_id = ? AND active_registrations.is_watching = 0)";
+        whereParams.push(fields.maxPlayers, id);
       }
 
-      const result = await ctx.env.DB.prepare(
-        `UPDATE actives SET ${assignments.join(", ")} WHERE ${where}`,
-      )
-        .bind(...params)
-        .run();
-      if (!Number(result.meta.changes ?? 0)) {
+      const importantChanged =
+        merged.date !== old.date ||
+        merged.time !== old.time ||
+        merged.boardGameId !== old.boardGameId;
+
+      const statements: D1PreparedStatement[] = [];
+      if (importantChanged) {
+        // Fan out notifications from the same transaction and predicate, so
+        // users who joined concurrently still get one and a rejected update
+        // cannot leave stray notifications (P1-03).
+        statements.push(
+          ctx.env.DB.prepare(
+            `INSERT INTO user_notifications
+               (id, user_id, type, title, body, link, read_at, create_at)
+             SELECT lower(hex(randomblob(16))), r.user_id,
+                    'ACTIVE_UPDATED', '约局信息有更新',
+                    '「' || actives.title || '」的日期、时间或桌游有变化，请查看最新信息',
+                    ?, NULL, ?
+             FROM actives
+             JOIN active_registrations r ON r.active_id = actives.id
+             WHERE ${where} AND r.user_id <> ? AND r.is_watching = 0`,
+          ).bind(
+            `/pages/active/index?id=${id}`,
+            Date.now(),
+            ...whereParams,
+            ctx.userId,
+          ),
+        );
+      }
+      statements.push(
+        ctx.env.DB.prepare(
+          `UPDATE actives SET ${assignments.join(", ")} WHERE ${where}`,
+        ).bind(...setParams, ...whereParams),
+      );
+
+      const results = await ctx.env.DB.batch(statements);
+      const result = results[statements.length - 1];
+      if (!Number(result?.meta.changes ?? 0)) {
         if (fields.maxPlayers !== undefined)
           throw validationError("maxPlayers", "名额已变化，请刷新后重试");
         throw notFound("约局不存在或已下架");
       }
 
       const updated = await fetchActiveOrThrow(tdb, id);
-      const importantChanged =
-        merged.date !== old.date ||
-        merged.time !== old.time ||
-        merged.boardGameId !== old.boardGameId;
-      if (importantChanged) {
-        await Promise.all(
-          registrations
-            .filter(
-              (reg) =>
-                typeof reg.user_id === "string" &&
-                reg.user_id !== ctx.userId &&
-                !reg.is_watching,
-            )
-            .map((reg) =>
-              notifyUserSafe(
-                tdb,
-                reg.user_id as string,
-                {
-                  type: "ACTIVE_UPDATED",
-                  title: "约局信息有更新",
-                  body: `「${merged.title}」的日期、时间或桌游有变化，请查看最新信息`,
-                  link: `/pages/active/index?id=${id}`,
-                },
-                { activeId: id },
-              ),
-            ),
-        );
-      }
       return toGqlActive(updated);
     },
 
@@ -1066,25 +1160,28 @@ export const activesResolvers = {
       >[];
 
       // Staff may cancel; creators only when nobody else has a seat. The
-      // conditional delete closes the read-then-delete race; FK cascade
-      // removes registrations.
-      const result = await ctx.env.DB.prepare(
-        `DELETE FROM actives
-         WHERE id = ? AND creator_id = ?
-           AND (? = 1 OR NOT EXISTS (
-             SELECT 1 FROM active_registrations r
-             WHERE r.active_id = ? AND r.user_id <> ? AND r.is_watching = 0
-           ))`,
-      )
-        .bind(
-          input.id,
-          active.creator_id,
-          isStaff ? 1 : 0,
-          input.id,
-          active.creator_id,
-        )
-        .run();
-      if (!Number(result.meta.changes ?? 0)) {
+      // notification fan-out and the conditional delete share one predicate
+      // inside a single D1 batch, so the notified set is exactly the current
+      // registration list and a rejected delete sends nothing (P1-03).
+      const results = await ctx.env.DB.batch(
+        cancelActiveBatch(ctx.env.DB, {
+          where: `actives.id = ?
+            AND actives.creator_id = ?
+            AND (? = 1 OR NOT EXISTS (
+              SELECT 1 FROM active_registrations o
+              WHERE o.active_id = actives.id
+                AND o.user_id <> actives.creator_id
+                AND o.is_watching = 0
+            ))`,
+          params: [input.id, active.creator_id as string, isStaff ? 1 : 0],
+          title: "约局已取消",
+          bodyExpr: `'「' || actives.title || '」已被取消'`,
+          link: "",
+          excludeUserId: ctx.userId,
+          now: Date.now(),
+        }),
+      );
+      if (!Number(results[1]?.meta.changes ?? 0)) {
         const others = registrations.filter(
           (reg) => !reg.is_watching && reg.user_id !== active.creator_id,
         ).length;
@@ -1092,27 +1189,6 @@ export const activesResolvers = {
           throw validationError("id", `已有 ${others} 人报名，请联系门店取消`);
         throw notFound("约局不存在或已下架");
       }
-
-      await Promise.all(
-        registrations
-          .filter(
-            (reg) =>
-              typeof reg.user_id === "string" && reg.user_id !== ctx.userId,
-          )
-          .map((reg) =>
-            notifyUserSafe(
-              tdb,
-              reg.user_id as string,
-              {
-                type: "ACTIVE_CANCELLED",
-                title: "约局已取消",
-                body: `「${active.title}」已被取消`,
-                link: "",
-              },
-              { activeId: input.id },
-            ),
-          ),
-      );
 
       return toGqlActive(active);
     },
@@ -1144,9 +1220,11 @@ export const activesResolvers = {
         columns: { id: true, title: true, creator_id: true },
       });
 
-      await tdb
+      const removed = await tdb
         .delete(activeRegistrationsTable)
-        .where(drizzle.eq(activeRegistrationsTable.id, input.registrationId));
+        .where(drizzle.eq(activeRegistrationsTable.id, input.registrationId))
+        .returning({ id: activeRegistrationsTable.id });
+      if (removed.length === 0) throw notFound("报名记录不存在");
 
       if (active && registration.user_id !== active.creator_id)
         await notifyUserSafe(
@@ -1175,7 +1253,10 @@ export const activesResolvers = {
       const tdb = dbFactory(ctx.env.DB);
 
       const rows = await tdb.query.activesTable.findMany({
-        where: (a, { inArray }) => inArray(a.id, input.ids),
+        // One JSON parameter instead of up to 100 ids: the joined relations
+        // add their own binds, which would otherwise exceed D1's cap.
+        where: (a) =>
+          drizzle.sql`${a.id} IN (SELECT value FROM json_each(${JSON.stringify(input.ids)}))`,
         with: {
           boardGame: true,
           creator: {
@@ -1205,33 +1286,22 @@ export const activesResolvers = {
       });
 
       const ids = rows.map((row) => row.id);
-      await tdb
-        .delete(activesTable)
-        .where(drizzle.inArray(activesTable.id, ids));
-
-      await Promise.all(
-        rows.flatMap((row) =>
-          ((row.registrations ?? []) as Record<string, unknown>[])
-            .filter(
-              (reg) =>
-                typeof reg.user_id === "string" &&
-                reg.user_id !== row.creator_id,
-            )
-            .map((reg) =>
-              notifyUserSafe(
-                tdb,
-                reg.user_id as string,
-                {
-                  type: "ACTIVE_CANCELLED",
-                  title: "约局已取消",
-                  body: `「${row.title}」已被门店取消`,
-                  link: "",
-                },
-                { activeId: row.id },
-              ),
-            ),
-        ),
-      );
+      // A JSON array keeps the whole batch inside one transaction and one
+      // bound parameter, so no id list can approach the D1 100-parameter cap.
+      if (ids.length > 0)
+        await ctx.env.DB.batch(
+          cancelActiveBatch(ctx.env.DB, {
+            where: "actives.id IN (SELECT value FROM json_each(?))",
+            params: [JSON.stringify(ids)],
+            title: "约局已取消",
+            bodyExpr: `'「' || actives.title || '」已被门店取消'`,
+            link: "",
+            // Staff is the operator; the creator is a registrant and must
+            // still be notified (P2-10).
+            excludeUserId: ctx.userId,
+            now: Date.now(),
+          }),
+        );
 
       return rows.map((r) => toGqlActive(r as Record<string, unknown>));
     },
@@ -1247,8 +1317,21 @@ export const activesResolvers = {
       const tdb = dbFactory(ctx.env.DB);
       const today = storeToday();
       const bounds = activeDateBounds(input.dateRange, today);
-      const limit = Math.min(input.pagination?.limit ?? 20, 50);
-      const offset = input.pagination?.offset ?? 0;
+      const limit = Math.min(Math.max(input.pagination?.limit ?? 20, 1), 50);
+      // The page cursor is the offset of the next page (see nextCursor below).
+      // Old web clients only send `cursor`; the miniapp sends `offset`. An
+      // explicit offset wins, otherwise a numeric cursor is parsed (P1-05).
+      const cursor = input.pagination?.cursor?.trim() ?? "";
+      let cursorOffset = 0;
+      if (cursor) {
+        if (!/^\d{1,7}$/.test(cursor))
+          throw validationError("cursor", "分页游标无效");
+        cursorOffset = Number(cursor);
+        if (!Number.isSafeInteger(cursorOffset) || cursorOffset > 1_000_000)
+          throw validationError("cursor", "分页游标无效");
+      }
+      const offset = input.pagination?.offset ?? cursorOffset;
+      if (offset > 1_000_000) throw validationError("offset", "分页偏移过大");
       if (input.dateFrom && !isValidDate(input.dateFrom))
         throw validationError("dateFrom", "开始日期无效");
       if (input.dateTo && !isValidDate(input.dateTo))
@@ -1388,6 +1471,23 @@ export const activesResolvers = {
       const input = zodToGraphQLError(activeParticipantsSchema, args);
 
       const tdb = dbFactory(ctx.env.DB);
+      const isStaff = hasRole(ctx.role, "staff");
+      const active = await tdb.query.activesTable.findFirst({
+        where: (a, { eq }) => eq(a.id, input.activeId),
+        columns: { id: true, creator_id: true, hidden_at: true },
+        with: { registrations: { columns: { user_id: true } } },
+      });
+      if (!active || (active.hidden_at && !isStaff))
+        throw notFound("约局不存在或已下架");
+      const isCreator = active.creator_id === ctx.userId;
+      const isParticipant = active.registrations.some(
+        (registration) => registration.user_id === ctx.userId,
+      );
+      // Only the people in the group (plus staff) may read the roster; this
+      // also limits who can receive participant UIDs (P2-07).
+      if (!isStaff && !isCreator && !isParticipant)
+        throw forbidden("只有约局参与者可以查看报名名单");
+
       const rows = await tdb
         .select({
           id: activeRegistrationsTable.id,
@@ -1474,7 +1574,7 @@ export const activesResolvers = {
       const limit = pagination.limit ?? 20;
       const cursor = pagination.cursor ?? null;
 
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = storeToday();
 
       // Normalize status filter — actives table has no status column;
       // active = date >= today, expired = date < today
@@ -1484,32 +1584,20 @@ export const activesResolvers = {
       const hasActive = statuses.includes("active");
       const hasExpired = statuses.includes("expired");
 
-      const officialIds =
-        filter.source === "official" || filter.source === "player"
-          ? (
-              await tdb.query.users.findMany({
-                where: (u, { inArray }) =>
-                  inArray(u.role, ["staff", "admin"] as const),
-                columns: { id: true },
-              })
-            ).map((u) => u.id)
-          : [];
-
+      // Source is resolved with a subquery instead of prefetching staff ids,
+      // so the parameter count cannot grow with the staff list (P2-03).
       const rows = await tdb.query.activesTable.findMany({
-        where: (a, { eq, like, gte, lt, gt, and, inArray, notInArray }) => {
+        where: (a, { eq, like, gte, lt, gt, and }) => {
+          const officialCreator = drizzle.sql`EXISTS (
+            SELECT 1 FROM "user" u
+            WHERE u.id = ${a.creator_id} AND u.role IN ('staff', 'admin')
+          )`;
           const conds: ReturnType<typeof eq>[] = [];
           if (filter.kind)
             conds.push(eq(a.game_kind, filter.kind as "board" | "mahjong"));
-          if (filter.source === "official") {
-            conds.push(
-              officialIds.length > 0
-                ? inArray(a.creator_id, officialIds)
-                : eq(a.creator_id, "__none__"),
-            );
-          }
-          if (filter.source === "player" && officialIds.length > 0) {
-            conds.push(notInArray(a.creator_id, officialIds));
-          }
+          if (filter.source === "official") conds.push(officialCreator);
+          if (filter.source === "player")
+            conds.push(drizzle.sql`NOT ${officialCreator}`);
 
           if (filter.search) {
             conds.push(like(a.title, `%${filter.search}%`));

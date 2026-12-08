@@ -39,6 +39,7 @@ definePage({
     storeIdParam: "",
   },
   detailLoaded: false,
+  storesLoaded: false,
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
     const kind = options.kind === "mahjong" ? "mahjong" : "board";
@@ -102,12 +103,19 @@ definePage({
       { id: "", name: "不指定门店" },
       ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
     ];
-    const storeIndex = this.data.storeIdParam
+    // After the first load keep whatever the page is showing; a reload on
+    // onShow must not snap the picker back to the initial route parameter
+    // (P2-04). "不指定门店" is a real choice and must be preserved too.
+    const preferredStoreId = this.storesLoaded
+      ? (this.data.stores[this.data.storeIndex]?.id ?? "")
+      : this.data.storeIdParam;
+    const storeIndex = preferredStoreId
       ? Math.max(
           0,
-          stores.findIndex((store) => store.id === this.data.storeIdParam),
+          stores.findIndex((store) => store.id === preferredStoreId),
         )
       : 0;
+    this.storesLoaded = true;
     if (!this.disposed) this.setData({ stores, storeIndex });
   },
   async loadActive() {

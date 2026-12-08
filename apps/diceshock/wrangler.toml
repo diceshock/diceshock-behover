@@ -138,6 +138,10 @@ remote = true
 # DS_WECHAT_MINI_APP_SECRET    — 小程序 AppSecret（AppID 见 vars）
 # DEEPSEEK_API_KEY             — DeepSeek V4 Flash API Key
 # CF_AI_GATEWAY_ID             — AI Gateway ID
+#
+# Public UGC review fails closed when DS_WECHAT_MINI_APP_SECRET is missing.
+# Only local/test configs may set UGC_REVIEW_MODE = "skip" to bypass review;
+# never set it in this file or in a deployed environment.
 
 # ─── Preview (测试) Environment ───────────────────────────────────────
 # Deploy: wrangler deploy --env preview

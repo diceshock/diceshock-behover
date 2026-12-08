@@ -30,6 +30,7 @@ definePage({
     kindLabel: "桌游",
     sourceLabel: "玩家发起",
     participants: [] as Participant[],
+    seatCount: 0,
     joined: false,
     isCreator: false,
     othersCount: 0,
@@ -85,6 +86,8 @@ definePage({
             : "桌游",
         sourceLabel: active.isOfficial ? "官方发布" : "玩家发起",
         participants,
+        seatCount: active.registrations.filter((person) => !person.isWatching)
+          .length,
         joined: active.registrations.some(
           (person) => person.userId === profileId,
         ),

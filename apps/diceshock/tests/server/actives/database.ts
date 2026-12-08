@@ -65,21 +65,41 @@ export function createActiveDatabase() {
     bind(...params: SQLInputValue[]) {
       return new Statement(this.query, params);
     }
+    /** Mirrors D1's cap so tests catch over-long parameter lists. */
+    private assertParamLimit() {
+      if (this.params.length > 100)
+        throw new Error(
+          `D1_ERROR: too many SQL variables (${this.params.length} > 100)`,
+        );
+    }
     async raw() {
+      this.assertParamLimit();
       const stmt = sqlite.prepare(this.query);
       stmt.setReturnArrays(true);
       return stmt.all(...this.params);
     }
     async all() {
+      this.assertParamLimit();
       const stmt = sqlite.prepare(this.query);
       const results = stmt.all(...this.params);
       return { results, success: true, meta: { changes: 0 } };
     }
     async first(column?: string) {
+      this.assertParamLimit();
       const row = sqlite.prepare(this.query).get(...this.params);
       return column ? (row?.[column] ?? null) : (row ?? null);
     }
     async run() {
+      this.assertParamLimit();
+      // D1's run() also returns rows for statements with RETURNING.
+      if (/\breturning\b/i.test(this.query)) {
+        const results = sqlite.prepare(this.query).all(...this.params);
+        return {
+          results,
+          success: true,
+          meta: { changes: results.length, last_row_id: 0 },
+        };
+      }
       const result = sqlite.prepare(this.query).run(...this.params);
       return {
         results: [],

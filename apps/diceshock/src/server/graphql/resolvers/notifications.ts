@@ -112,16 +112,16 @@ export const notificationResolvers: ResolverMap = {
       requireAuth(ctx);
       const input = zodToGraphQLError(markSchema, args);
       if (!input.ids || input.ids.length === 0) return { success: true };
-      const tdb = dbFactory(ctx.env.DB);
-      await tdb
-        .update(userNotificationsTable)
-        .set({ read_at: new Date() })
-        .where(
-          drizzle.and(
-            drizzle.eq(userNotificationsTable.user_id, ctx.userId),
-            drizzle.inArray(userNotificationsTable.id, input.ids),
-          ),
-        );
+      // A JSON array keeps the parameter count fixed; binding up to 100 ids
+      // plus user and timestamp would exceed the D1 100-bound-parameter cap.
+      await ctx.env.DB.prepare(
+        `UPDATE user_notifications
+         SET read_at = ?
+         WHERE user_id = ?
+           AND id IN (SELECT value FROM json_each(?))`,
+      )
+        .bind(Date.now(), ctx.userId, JSON.stringify(input.ids))
+        .run();
       return { success: true };
     },
     async markAllNotificationsRead(

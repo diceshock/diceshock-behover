@@ -10,7 +10,7 @@ import { recruitmentBoard } from "../../utils/board";
 import {
   type ActiveItem,
   buildFeed,
-  dateTabRange,
+  dateTabFilters,
   type FeedGroup,
 } from "../../utils/feed";
 import { definePage } from "../../utils/page";
@@ -107,19 +107,14 @@ definePage({
   load(append: boolean) {
     return this.run(async () => {
       const d = this.data;
-      const range = dateTabRange(d.dateTab);
-      const dateTo = range.to
-        ? new Date(Date.parse(`${range.to}T00:00:00Z`) - 86400000)
-            .toISOString()
-            .slice(0, 10)
-        : undefined;
-      const dateFrom = range.from || undefined;
+      // TRPG takes an exclusive dateTo; actives take an inclusive one.
+      const filters = dateTabFilters(d.dateTab);
       const [sessionResult, activeResult] = await Promise.allSettled([
         graphql(SessionsDocument, {
           filters: {
             storeId: d.branch || undefined,
-            dateFrom,
-            dateTo,
+            dateFrom: filters.trpg.dateFrom,
+            dateTo: filters.trpg.dateTo,
             rule: d.queryRule || undefined,
             tag: d.queryTag || undefined,
             available: d.queryAvailable,
@@ -134,8 +129,8 @@ definePage({
                   d.kind === "board" || d.kind === "mahjong"
                     ? d.kind
                     : undefined,
-                dateFrom,
-                dateTo,
+                dateFrom: filters.actives.dateFrom,
+                dateTo: filters.actives.dateTo,
                 pagination: {
                   offset: append ? this.activesOffset : 0,
                   limit: 30,
@@ -215,6 +210,9 @@ definePage({
   ) {
     const kind = e.currentTarget.dataset.key ?? "";
     if (kind === this.data.kind) return;
+    // Switching while a load is in flight would be dropped by run(), leaving
+    // the selected tab out of sync with the rendered list (P2-05).
+    if (this.data.busy) return;
     // 筛选面板只属于跑团；切到桌游/日麻时收起，避免回来还停在筛选态。
     this.setData({ kind, filtersOpen: false, actives: [] });
     this.activesOffset = 0;

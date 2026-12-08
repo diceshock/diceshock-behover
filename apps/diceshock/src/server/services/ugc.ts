@@ -10,10 +10,49 @@ export const UGC_LIMITS = {
   nickname: 30,
 } as const;
 
+type UgcEnv = GQLContext["env"] & {
+  /**
+   * Explicit review switch. `skip` allows publishing without WeChat review and
+   * must only be set in local/test configs; any other value (or absence)
+   * enforces review.
+   */
+  UGC_REVIEW_MODE?: string;
+};
+
+function isLoopbackAuthUrl(raw: string | undefined): boolean {
+  if (!raw) return false;
+  try {
+    const { hostname } = new URL(raw);
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "0.0.0.0" ||
+      hostname === "::1" ||
+      hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether content review may be skipped without WeChat credentials.
+ * Requires either an explicit `UGC_REVIEW_MODE=skip` or a local dev origin;
+ * production/staging (real AUTH_URL, no switch) never skips (P1-04).
+ */
+function canSkipReview(env: UgcEnv): boolean {
+  const mode = env.UGC_REVIEW_MODE?.trim().toLowerCase();
+  if (mode === "skip") return true;
+  if (mode) return false;
+  return isLoopbackAuthUrl(String(env.AUTH_URL ?? ""));
+}
+
 /**
  * Public UGC gate. Production must have miniapp credentials configured and a
- * WeChat openid on the account; otherwise public text is rejected. Local/test
- * environments without credentials keep working with a warning.
+ * WeChat openid on the account; otherwise public text is rejected. Only an
+ * explicit local/test opt-in may skip review. Web accounts without a miniapp
+ * openid cannot publish public text (staff excepted); they can still log in
+ * and use the miniapp to publish once bound.
  */
 export async function assertPublicText(
   ctx: GQLContext,
@@ -27,9 +66,16 @@ export async function assertPublicText(
     .trim();
   if (!content) return;
 
-  if (!ctx.env.DS_WECHAT_MINI_APP_ID || !ctx.env.DS_WECHAT_MINI_APP_SECRET) {
-    console.warn("[ugc] content check skipped: miniapp credentials missing");
-    return;
+  const env = ctx.env as UgcEnv;
+  if (!env.DS_WECHAT_MINI_APP_ID || !env.DS_WECHAT_MINI_APP_SECRET) {
+    if (canSkipReview(env)) {
+      console.warn("[ugc] content check skipped: explicit local/test mode");
+      return;
+    }
+    console.error(
+      "[ugc] content check unavailable: miniapp credentials missing",
+    );
+    throw validationError(field, "内容审核暂时不可用，请稍后重试");
   }
 
   const userId = ctx.userId;
@@ -53,7 +99,7 @@ export async function assertPublicText(
 
   let result: Awaited<ReturnType<typeof msgSecCheck>>;
   try {
-    result = await msgSecCheck(ctx.env, account.openId, content);
+    result = await msgSecCheck(env, account.openId, content);
   } catch (error) {
     console.error("[ugc] content check failed", error);
     throw validationError(field, "内容审核暂时不可用，请稍后重试");

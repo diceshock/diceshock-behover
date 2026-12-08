@@ -11,18 +11,28 @@ beforeEach(() => {
 });
 afterEach(() => fixture.sqlite.close());
 
-type CtxOptions = { userId?: string | null; role?: string };
+type CtxOptions = {
+  userId?: string | null;
+  role?: string;
+  d1?: GQLContext["env"]["DB"];
+};
 
 function context({
   userId = "alice",
   role = "customer",
+  d1,
 }: CtxOptions = {}): GQLContext {
   return {
     db: fixture.db,
     role,
     userId,
     preferredStoreId: null,
-    env: { DB: fixture.d1 } as unknown as GQLContext["env"],
+    // Loopback AUTH_URL is the explicit local-mode signal that lets tests
+    // publish UGC without WeChat credentials (see services/ugc.ts).
+    env: {
+      DB: d1 ?? fixture.d1,
+      AUTH_URL: "http://127.0.0.1:5173",
+    } as unknown as GQLContext["env"],
   } as unknown as GQLContext;
 }
 
@@ -42,6 +52,10 @@ const detail = activesResolvers.Query.active as unknown as Resolver;
 const mine = activesResolvers.Query.myActives as unknown as Resolver;
 const hide = activesResolvers.Mutation.hideActive as unknown as Resolver;
 const restore = activesResolvers.Mutation.restoreActive as unknown as Resolver;
+const batchRemove = activesResolvers.Mutation
+  .batchRemoveActives as unknown as Resolver;
+const participants = activesResolvers.Query
+  .activeParticipants as unknown as Resolver;
 const myNotifications = notificationResolvers.Query
   .myNotifications as unknown as Resolver;
 const unreadCount = notificationResolvers.Query
@@ -73,7 +87,7 @@ async function createBoard(overrides: Record<string, unknown> = {}) {
     null,
     { input: boardInput(overrides) },
     context(),
-  )) as Record<string, unknown>;
+  )) as unknown as { id: string } & Record<string, unknown>;
 }
 
 describe("player-organized actives", () => {
@@ -558,5 +572,387 @@ describe("player-organized actives", () => {
         context({ userId: "carol" }),
       ),
     ).rejects.toThrow("已经满员");
+  });
+
+  // ── P1-02: start-time guards ───────────────────────────────────────────
+  it("25 | rejects joins once the group has started, while TBD today stays open", async () => {
+    const tbd = await createBoard({
+      title: "今天时间待定",
+      date: future(0),
+      time: null,
+    });
+    await join(
+      null,
+      { input: { activeId: tbd.id } },
+      context({ userId: "bob" }),
+    );
+
+    const started = await createBoard({ title: "今天已开始", date: future(2) });
+    fixture.sqlite
+      .prepare("UPDATE actives SET date = ?, time = '00:00' WHERE id = ?")
+      .run(future(0), started.id);
+    await expect(
+      join(
+        null,
+        { input: { activeId: started.id } },
+        context({ userId: "bob" }),
+      ),
+    ).rejects.toThrow("已经开始");
+    await expect(
+      join(
+        null,
+        { input: { activeId: started.id, isWatching: true } },
+        context({ userId: "carol" }),
+      ),
+    ).rejects.toThrow("已经开始");
+
+    const past = await createBoard({ title: "历史局", date: future(2) });
+    fixture.sqlite
+      .prepare("UPDATE actives SET date = ? WHERE id = ?")
+      .run(future(-1), past.id);
+    await expect(
+      join(
+        null,
+        { input: { activeId: past.id } },
+        context({ userId: "bob" }),
+      ),
+    ).rejects.toThrow("已经开始");
+
+    const upcoming = await createBoard({ title: "明天", date: future(1) });
+    const registration = (await join(
+      null,
+      { input: { activeId: upcoming.id } },
+      context({ userId: "bob" }),
+    )) as Record<string, unknown>;
+    expect(registration.userId).toBe("bob");
+    expect(registration.activeId).toBe(upcoming.id);
+  });
+
+  // ── P1-03: notification fan-out is transactionally tied to the delete ──
+  function racingBatch(before: () => void): GQLContext["env"]["DB"] {
+    return {
+      ...fixture.d1,
+      batch: async (statements: Parameters<typeof fixture.d1.batch>[0]) => {
+        before();
+        return fixture.d1.batch(statements);
+      },
+    } as unknown as GQLContext["env"]["DB"];
+  }
+
+  async function notificationsOf(userId: string, type: string) {
+    const rows = (await myNotifications(
+      null,
+      { offset: 0, limit: 50 },
+      context({ userId }),
+    )) as Array<Record<string, unknown>>;
+    return rows.filter((row) => row.type === type);
+  }
+
+  it("26 | notifies players who register between the roster read and the cancel", async () => {
+    const active = await createBoard({ maxPlayers: 5 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    const d1 = racingBatch(() => {
+      fixture.sqlite
+        .prepare(
+          `INSERT INTO active_registrations(id, active_id, user_id, is_watching, create_at)
+           VALUES ('race-reg', ?, 'carol', 0, ?)`,
+        )
+        .run(active.id, Date.now());
+    });
+
+    await remove(
+      null,
+      { id: active.id },
+      context({ userId: "staff", role: "staff", d1 }),
+    );
+
+    expect(await notificationsOf("bob", "ACTIVE_CANCELLED")).toHaveLength(1);
+    expect(await notificationsOf("carol", "ACTIVE_CANCELLED")).toHaveLength(1);
+    // The creator is a registrant and is not the operator, so gets one too.
+    expect(await notificationsOf("alice", "ACTIVE_CANCELLED")).toHaveLength(1);
+  });
+
+  it("27 | a rejected cancellation writes no notifications", async () => {
+    const active = await createBoard({ maxPlayers: 4 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await expect(
+      remove(null, { id: active.id }, context()),
+    ).rejects.toThrow("已有 1 人报名");
+    expect(await notificationsOf("bob", "ACTIVE_CANCELLED")).toHaveLength(0);
+    const stillThere = (await mine(null, {}, context())) as unknown[];
+    expect(stillThere).toHaveLength(1);
+  });
+
+  it("28 | batch cancel notifies the creator and every participant", async () => {
+    const active = await createBoard({ maxPlayers: 4 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await batchRemove(
+      null,
+      { ids: [active.id] },
+      context({ userId: "staff", role: "staff" }),
+    );
+    expect(await notificationsOf("alice", "ACTIVE_CANCELLED")).toHaveLength(1);
+    expect(await notificationsOf("bob", "ACTIVE_CANCELLED")).toHaveLength(1);
+  });
+
+  it("29 | important edits notify registrations added after the read", async () => {
+    const active = await createBoard({ maxPlayers: 5 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    const d1 = racingBatch(() => {
+      fixture.sqlite
+        .prepare(
+          `INSERT INTO active_registrations(id, active_id, user_id, is_watching, create_at)
+           VALUES ('race-edit', ?, 'carol', 0, ?)`,
+        )
+        .run(active.id, Date.now());
+    });
+
+    await update(
+      null,
+      { input: { id: active.id, date: future(9) } },
+      context({ d1 }),
+    );
+
+    expect(await notificationsOf("bob", "ACTIVE_UPDATED")).toHaveLength(1);
+    expect(await notificationsOf("carol", "ACTIVE_UPDATED")).toHaveLength(1);
+    expect(await notificationsOf("alice", "ACTIVE_UPDATED")).toHaveLength(0);
+  });
+
+  // ── P2-01: hidden state is part of the update predicate ────────────────
+  it("30 | an edit that races a takedown is rejected without side effects", async () => {
+    const active = await createBoard();
+    const d1 = racingBatch(() => {
+      fixture.sqlite
+        .prepare("UPDATE actives SET hidden_at = ? WHERE id = ?")
+        .run(Date.now(), active.id);
+    });
+    await expect(
+      update(null, { input: { id: active.id, title: "hijack" } }, context({ d1 })),
+    ).rejects.toThrow("约局不存在或已下架");
+    const row = fixture.sqlite
+      .prepare("SELECT title FROM actives WHERE id = ?")
+      .get(active.id) as { title: string };
+    expect(row.title).toBe("周五晚《阿瓦隆》新手局");
+  });
+
+  // ── P1-05: cursor pagination and parameter limits ──────────────────────
+  it("31 | pages actives with the legacy numeric cursor", async () => {
+    const insert = fixture.sqlite.prepare(
+      `INSERT INTO actives(id, creator_id, title, date, time, max_players, game_kind, is_game, is_system_recommended, create_at, update_at)
+       VALUES (?, 'alice', ?, ?, '19:00', 6, 'board', 1, 0, 0, 0)`,
+    );
+    for (let i = 0; i < 25; i++) {
+      insert.run(`page-${String(i).padStart(2, "0")}`, `page ${i}`, future(1));
+    }
+
+    const first = (await list(
+      null,
+      { input: { pagination: { limit: 10 } } },
+      context(),
+    )) as {
+      items: Array<Record<string, unknown>>;
+      pageInfo: { nextCursor: string | null; hasMore: boolean; offset: number };
+    };
+    expect(first.items).toHaveLength(10);
+    expect(first.pageInfo.nextCursor).toBe("10");
+    expect(first.pageInfo.hasMore).toBe(true);
+
+    const second = (await list(
+      null,
+      { input: { pagination: { cursor: "10", limit: 10 } } },
+      context(),
+    )) as typeof first;
+    expect(second.items).toHaveLength(10);
+    expect(second.pageInfo.offset).toBe(10);
+    expect(second.pageInfo.nextCursor).toBe("20");
+    const firstIds = new Set(first.items.map((item) => item.id));
+    expect(second.items.some((item) => firstIds.has(item.id))).toBe(false);
+
+    const last = (await list(
+      null,
+      { input: { pagination: { cursor: "20", limit: 10 } } },
+      context(),
+    )) as typeof first;
+    expect(last.items).toHaveLength(5);
+    expect(last.pageInfo.hasMore).toBe(false);
+    expect(last.pageInfo.nextCursor).toBeNull();
+
+    // An explicit offset wins over the cursor.
+    const offsetWins = (await list(
+      null,
+      { input: { pagination: { cursor: "20", offset: 0, limit: 10 } } },
+      context(),
+    )) as typeof first;
+    expect(offsetWins.pageInfo.offset).toBe(0);
+    expect(offsetWins.items.map((item) => item.id)).toEqual(
+      first.items.map((item) => item.id),
+    );
+
+    await expect(
+      list(null, { input: { pagination: { cursor: "abc" } } }, context()),
+    ).rejects.toThrow("分页游标无效");
+  });
+
+  it("32 | marking 100 notifications read stays inside D1 parameter limits", async () => {
+    const insert = fixture.sqlite.prepare(
+      `INSERT INTO user_notifications(id, user_id, type, title, create_at)
+       VALUES (?, 'alice', 'ACTIVE_JOIN', 'n', ?)`,
+    );
+    const ids: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const id = `notif-${i}`;
+      ids.push(id);
+      insert.run(id, Date.now());
+    }
+    await markRead(null, { ids }, context());
+    expect(await unreadCount(null, {}, context())).toBe(0);
+  });
+
+  // ── P2-07: participant roster access control ──────────────────────────
+  it("33 | only the group and staff can read participant UIDs", async () => {
+    const active = await createBoard({ maxPlayers: 4 });
+    await join(
+      null,
+      { input: { activeId: active.id } },
+      context({ userId: "bob" }),
+    );
+    await expect(
+      participants(null, { activeId: active.id }, context({ userId: "outsider" })),
+    ).rejects.toThrow("参与者");
+    const rows = (await participants(
+      null,
+      { activeId: active.id },
+      context({ userId: "bob" }),
+    )) as Array<Record<string, unknown>>;
+    expect(rows.map((row) => row.userId).sort()).toEqual(["alice", "bob"]);
+    const staffRows = (await participants(
+      null,
+      { activeId: active.id },
+      context({ userId: "staff", role: "staff" }),
+    )) as Array<Record<string, unknown>>;
+    expect(staffRows).toHaveLength(2);
+
+    await hide(
+      null,
+      { id: active.id },
+      context({ userId: "staff", role: "staff" }),
+    );
+    await expect(
+      participants(null, { activeId: active.id }, context({ userId: "bob" })),
+    ).rejects.toThrow("约局不存在或已下架");
+  });
+
+  // ── D1 batch atomicity for creator auto-registration ──────────────────
+  it("34 | rolls back the new active when the creator registration fails", async () => {
+    fixture.sqlite.exec(
+      `CREATE TRIGGER fail_creator_registration
+       BEFORE INSERT ON active_registrations
+       WHEN NEW.user_id = 'carol'
+       BEGIN SELECT RAISE(ABORT, 'registration failed'); END;`,
+    );
+    await expect(
+      create(null, { input: boardInput({ title: "rollback" }) }, context({ userId: "carol" })),
+    ).rejects.toThrow();
+    const count = fixture.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM actives WHERE creator_id = 'carol'")
+      .get() as { n: number };
+    expect(count.n).toBe(0);
+  });
+
+  // ── P2-09: date-range bounds are calendar dates ───────────────────────
+  it("35 | the week range keeps its last day", async () => {
+    const insert = fixture.sqlite.prepare(
+      `INSERT INTO actives(id, creator_id, title, date, time, max_players, game_kind, is_game, is_system_recommended, create_at, update_at)
+       VALUES (?, 'alice', ?, ?, '19:00', 6, 'board', 1, 0, 0, 0)`,
+    );
+    insert.run("week-edge", "week edge", future(7));
+    insert.run("week-out", "week out", future(8));
+    const page = (await list(
+      null,
+      { input: { dateRange: "WEEK", pagination: { limit: 50 } } },
+      context(),
+    )) as { items: Array<Record<string, unknown>> };
+    const ids = page.items.map((item) => item.id);
+    expect(ids).toContain("week-edge");
+    expect(ids).not.toContain("week-out");
+  });
+
+  // ── P2-03: source filter uses an EXISTS subquery ──────────────────────
+  it("36 | filters official and player actives without prefetching staff ids", async () => {
+    const managed = activesResolvers.Query
+      .managedActives as unknown as Resolver;
+    const player = await createBoard({ title: "player group" });
+    const official = (await create(
+      null,
+      { input: boardInput({ title: "official group" }) },
+      context({ userId: "staff", role: "staff" }),
+    )) as unknown as { id: string };
+    const staff = context({ userId: "staff", role: "staff" });
+
+    const officialRows = (await managed(
+      null,
+      { filter: { source: "official" } },
+      staff,
+    )) as Array<Record<string, unknown>>;
+    expect(officialRows.map((row) => row.id)).toEqual([official.id]);
+
+    const playerRows = (await managed(
+      null,
+      { filter: { source: "player" } },
+      staff,
+    )) as Array<Record<string, unknown>>;
+    expect(playerRows.map((row) => row.id)).toEqual([player.id]);
+  });
+
+  // ── D1 parameter budget for the whole batch ────────────────────────────
+  it("37 | cancels a full 100-id batch in one transaction", async () => {
+    const insertActive = fixture.sqlite.prepare(
+      `INSERT INTO actives(id, creator_id, title, date, time, max_players, game_kind, is_game, is_system_recommended, create_at, update_at)
+       VALUES (?, 'alice', ?, ?, '19:00', 6, 'board', 1, 0, 0, 0)`,
+    );
+    const insertRegistration = fixture.sqlite.prepare(
+      `INSERT INTO active_registrations(id, active_id, user_id, is_watching, create_at)
+       VALUES (?, ?, 'bob', 0, 0)`,
+    );
+    const ids: string[] = [];
+    for (let i = 0; i < 100; i++) {
+      const id = `batch-${i}`;
+      ids.push(id);
+      insertActive.run(id, id, future(1));
+      insertRegistration.run(`reg-${id}`, id);
+    }
+
+    await batchRemove(
+      null,
+      { ids },
+      context({ userId: "staff", role: "staff" }),
+    );
+
+    const notifications = fixture.sqlite
+      .prepare(
+        "SELECT COUNT(*) AS n FROM user_notifications WHERE user_id = 'bob' AND type = 'ACTIVE_CANCELLED'",
+      )
+      .get() as { n: number };
+    expect(notifications.n).toBe(100);
+    const remaining = fixture.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM actives")
+      .get() as { n: number };
+    expect(remaining.n).toBe(0);
   });
 });

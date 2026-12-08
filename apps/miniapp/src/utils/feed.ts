@@ -56,6 +56,31 @@ export function dateTabRange(tab: string): { from: string; to: string } {
   return { from: "", to: "" };
 }
 
+/** Previous calendar day (store timezone) for an inclusive date bound. */
+function previousDate(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+}
+
+/**
+ * Per-API date bounds for a quick tab. TRPG sessions treat `dateTo` as an
+ * exclusive upper bound (P1-01), while board/mahjong actives treat it as an
+ * inclusive calendar date; sending one date to both dropped the tab's last
+ * day from one list.
+ */
+export function dateTabFilters(tab: string): {
+  trpg: { dateFrom?: string; dateTo?: string };
+  actives: { dateFrom?: string; dateTo?: string };
+} {
+  const range = dateTabRange(tab);
+  if (!range.from) return { trpg: {}, actives: {} };
+  return {
+    trpg: { dateFrom: range.from, dateTo: range.to },
+    actives: { dateFrom: range.from, dateTo: previousDate(range.to) },
+  };
+}
+
 /** "12 月 13 日 · 周日" */
 export function dateLabel(date: string): string {
   // Treat the calendar date as UTC so +08:00 parsing cannot shift the weekday.
@@ -81,7 +106,9 @@ function activeCard(
   storeName: string,
   today: string,
 ): FeedCard {
-  const registered = active.registrations.length;
+  // Watchers do not take a seat; the server counts only non-watching
+  // registrations against capacity, so the card must do the same (P2-06).
+  const registered = active.registrations.filter((r) => !r.isWatching).length;
   const full = registered >= active.maxPlayers;
   const remaining = Math.max(0, active.maxPlayers - registered);
   const expired = active.date < today;
