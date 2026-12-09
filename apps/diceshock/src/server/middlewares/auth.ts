@@ -20,7 +20,7 @@ import { FACTORY } from "../factory";
 import { WechatMP, WechatMPSilent, WechatOpen } from "../providers/wechat";
 import { injectCrossDataToCtx } from "../utils";
 import { genNickname, getSmsTmpCodeKey } from "../utils/auth";
-import { verifyCaptchaToken } from "../utils/captcha";
+import { captchaEnabled, verifyCaptchaToken } from "../utils/captcha";
 import { verifyPassword } from "../utils/password";
 import { mergeByPhone, mergeByUnionid } from "../utils/phoneMerge";
 
@@ -360,9 +360,13 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
 
         if (!account || !password) return null;
 
-        // CAPTCHA verification (if configured)
+        // CAPTCHA is mandatory in deployed environments whenever it is
+        // configured; a request that omits botcheck cannot bypass it.
         const captchaSceneId = (c.env as unknown as Record<string, unknown>)
           .CAPTCHA_SCENE_ID as string | undefined;
+        const captchaRequired =
+          !import.meta.env.DEV && (await captchaEnabled(c.env));
+        if (captchaRequired && !botcheck) return null;
         if (botcheck && captchaSceneId) {
           const verified = await verifyCaptchaToken(
             c.env as unknown as Record<string, unknown>,

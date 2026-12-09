@@ -17,6 +17,7 @@ import {
   resolveUserOpenId,
 } from "@/server/apis/wechat/templateMessage";
 import { getWechatAccessToken } from "@/server/apis/wechat/wechatApi";
+import { CAPTCHA_DISABLED_UNTIL_KEY } from "@/server/utils/captcha";
 import { cdnUrl, cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
@@ -487,8 +488,7 @@ export const adminResolvers = {
       _args: Record<string, never>,
       ctx: GQLContext,
     ) {
-      const KV_KEY = "settings:captcha_disabled_until";
-      const disabledUntil = await ctx.env.KV.get(KV_KEY);
+      const disabledUntil = await ctx.env.KV.get(CAPTCHA_DISABLED_UNTIL_KEY);
       const prefix = ctx.env.CAPTCHA_PREFIX || null;
       const sceneId = ctx.env.CAPTCHA_SCENE_ID || null;
       if (!disabledUntil) {

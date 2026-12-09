@@ -99,7 +99,16 @@ describe("miniapp identity", () => {
     fixture.sqlite.exec(
       `UPDATE user_info SET phone=NULL, points=5, nickname='Guest' WHERE id='p2';
        INSERT INTO account(userId,type,provider,providerAccountId)
-       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');`,
+       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');
+       INSERT INTO actives(id,creator_id) VALUES ('created-by-p2','p2'),('shared','p1');
+       INSERT INTO active_registrations(id,active_id,user_id,is_watching,create_at)
+       VALUES ('reg-created','created-by-p2','p2',0,0),
+              ('reg-shared-p2','shared','p2',0,0),
+              ('reg-shared-p1','shared','p1',0,0);
+       INSERT INTO user_notifications(id,user_id,type,title,create_at)
+       VALUES ('notif-p2','p2','ACTIVE_JOIN','x',0);
+       INSERT INTO user_credentials(user_id,password_hash,salt,iterations,created_at,updated_at)
+       VALUES ('p2','hash','salt',1,0,0);`,
     );
     const result = await miniappVerify(env, "code", "phone-code");
     expect(result.profile.id).toBe("p1");
@@ -120,6 +129,38 @@ describe("miniapp identity", () => {
     expect(
       fixture.sqlite.prepare("SELECT name FROM user WHERE id='p2'").get()?.name,
     ).toBe("[merged]");
+    // Player-organized actives follow the surviving account, including the
+    // unique registration conflict on 'shared'.
+    expect(
+      fixture.sqlite
+        .prepare("SELECT creator_id FROM actives WHERE id='created-by-p2'")
+        .get()?.creator_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM active_registrations WHERE id='reg-created'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM active_registrations WHERE id='reg-shared-p1'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT id FROM active_registrations WHERE id='reg-shared-p2'")
+        .get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_notifications WHERE id='notif-p2'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p1'")
+        .get()?.user_id,
+    ).toBe("p1");
   });
 
   it("merges duplicate phone accounts into the strongest member", async () => {

@@ -1,6 +1,7 @@
 import { encode } from "@auth/core/jwt";
 import db from "@lib/db";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { nanoid } from "nanoid/non-secure";
 import { DASH_ROLES } from "@/shared/constants";
 import type { HonoCtxEnv } from "@/shared/types";
@@ -10,6 +11,35 @@ export const qrLoginRoutes = new Hono<HonoCtxEnv>();
 
 const QR_TTL = 300; // seconds
 const KV_PREFIX = "qr-login:";
+const COOKIE_PREFIX = "ds_qr_";
+
+/**
+ * Each QR is bound to the browser that created it. Without this cookie the
+ * confirmToken is not disclosed, so someone who photographs the QR cannot
+ * exchange it for the scanned user's session.
+ */
+const qrCookieName = (qrId: string) => `${COOKIE_PREFIX}${qrId}`;
+const isSecure = (c: Context<HonoCtxEnv>) =>
+  new URL(c.req.url).protocol === "https:";
+
+function setQrCookie(c: Context<HonoCtxEnv>, qrId: string, token: string) {
+  setCookie(c, qrCookieName(qrId), token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/api/qr-login",
+    maxAge: QR_TTL,
+    secure: isSecure(c),
+  });
+}
+
+function qrCookieMatches(
+  c: Context<HonoCtxEnv>,
+  qrId: string,
+  data: { creatorToken?: string },
+): boolean {
+  const cookie = getCookie(c, qrCookieName(qrId));
+  return Boolean(cookie && data.creatorToken && cookie === data.creatorToken);
+}
 
 qrLoginRoutes.use("*", async (c, next) => {
   c.header("Cache-Control", "no-store");
@@ -25,10 +55,16 @@ qrLoginRoutes.onError((error, c) => {
 qrLoginRoutes.post("/create", async (c) => {
   const qrId = nanoid(24);
   const kvKey = `${KV_PREFIX}${qrId}`;
+  const creatorToken = crypto.randomUUID();
 
-  await c.env.KV.put(kvKey, JSON.stringify({ status: "pending" }), {
-    expirationTtl: QR_TTL,
-  });
+  await c.env.KV.put(
+    kvKey,
+    JSON.stringify({ status: "pending", creatorToken }),
+    {
+      expirationTtl: QR_TTL,
+    },
+  );
+  setQrCookie(c, qrId, creatorToken);
 
   return c.json({
     qrId,
@@ -49,7 +85,10 @@ qrLoginRoutes.post("/confirm", async (c) => {
   const raw = await c.env.KV.get(kvKey);
   if (!raw) return c.json({ message: "二维码已过期" }, 410);
 
-  const data = JSON.parse(raw) as { status: string };
+  const data = JSON.parse(raw) as {
+    status: string;
+    creatorToken?: string;
+  };
   if (data.status !== "pending") {
     return c.json({ message: "二维码已被使用" }, 409);
   }
@@ -69,6 +108,7 @@ qrLoginRoutes.post("/confirm", async (c) => {
     kvKey,
     JSON.stringify({
       status: "confirmed",
+      creatorToken: data.creatorToken,
       userId: user.id,
       confirmToken,
     }),
@@ -82,6 +122,8 @@ qrLoginRoutes.post("/confirm", async (c) => {
 qrLoginRoutes.get("/status", async (c) => {
   const qrId = c.req.query("qrId");
   if (!qrId) return c.json({ message: "参数无效" }, 400);
+  if (!getCookie(c, qrCookieName(qrId)))
+    return c.json({ message: "请在同一浏览器完成扫码登录" }, 403);
 
   const kvKey = `${KV_PREFIX}${qrId}`;
   const raw = await c.env.KV.get(kvKey);
@@ -89,9 +131,12 @@ qrLoginRoutes.get("/status", async (c) => {
 
   const data = JSON.parse(raw) as {
     status: string;
+    creatorToken?: string;
     userId?: string;
     confirmToken?: string;
   };
+  if (!qrCookieMatches(c, qrId, data))
+    return c.json({ message: "登录凭证无效" }, 403);
 
   if (data.status === "pending") return c.json({ status: "pending" });
 
@@ -121,15 +166,19 @@ qrLoginRoutes.post("/exchange", async (c) => {
 
   const data = JSON.parse(raw) as {
     status: string;
+    creatorToken?: string;
     userId?: string;
     confirmToken?: string;
   };
+  if (!qrCookieMatches(c, body.qrId, data))
+    return c.json({ message: "登录凭证无效" }, 403);
   if (data.status !== "confirmed" || data.confirmToken !== body.confirmToken) {
     return c.json({ message: "确认凭证无效" }, 403);
   }
 
-  // One-time consumption: delete the KV key immediately
+  // One-time consumption: delete the KV key and the browser binding.
   await c.env.KV.delete(kvKey);
+  deleteCookie(c, qrCookieName(body.qrId), { path: "/api/qr-login" });
 
   // Verify user is still valid
   const tdb = db(c.env.DB);
@@ -169,16 +218,13 @@ qrLoginRoutes.post("/exchange", async (c) => {
   });
 
   // Set the session cookie
-  const cookieFlags = [
-    `${cookieName}=${jwtToken}`,
-    "Path=/",
-    "HttpOnly",
-    "SameSite=Lax",
-    `Max-Age=${30 * 24 * 60 * 60}`,
-  ];
-  if (useSecure) cookieFlags.push("Secure");
-
-  c.header("Set-Cookie", cookieFlags.join("; "));
+  setCookie(c, cookieName, jwtToken, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: 30 * 24 * 60 * 60,
+    secure: useSecure,
+  });
 
   return c.json({ ok: true });
 });

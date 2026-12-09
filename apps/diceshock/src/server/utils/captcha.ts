@@ -1,3 +1,23 @@
+import type { HonoCtxEnv } from "@/shared/types";
+
+export const CAPTCHA_DISABLED_UNTIL_KEY = "settings:captcha_disabled_until";
+
+type CaptchaEnv = Pick<
+  HonoCtxEnv["Bindings"],
+  "CAPTCHA_PREFIX" | "CAPTCHA_SCENE_ID"
+> & { KV: KVNamespace };
+
+/**
+ * CAPTCHA is on whenever a scene id is configured, unless an operator has
+ * temporarily disabled it through the settings KV. Callers must still check
+ * `import.meta.env.DEV` if local development should bypass it.
+ */
+export async function captchaEnabled(env: CaptchaEnv): Promise<boolean> {
+  if (!env.CAPTCHA_SCENE_ID) return false;
+  const disabledUntil = await env.KV.get(CAPTCHA_DISABLED_UNTIL_KEY);
+  return !disabledUntil;
+}
+
 /**
  * 服务端校验阿里云验证码 2.0 token。
  *

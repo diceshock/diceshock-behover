@@ -112,6 +112,15 @@ describe("chat tools", () => {
       select: vi.fn(() =>
         createSelectBuilder(mocks.selectResults.shift() ?? []),
       ),
+      query: {
+        users: {
+          findFirst: async () => ({
+            id: "staff-1",
+            role: "staff",
+            disabled: false,
+          }),
+        },
+      },
     }));
     mocks.executeGraphQL.mockResolvedValue({ data: { ok: true } });
     mocks.generateTOTP.mockResolvedValue("123456");

@@ -14,6 +14,10 @@ export function createDatabase() {
  CREATE TABLE table_occupancy (id TEXT PRIMARY KEY,table_id TEXT,user_id TEXT,temp_id TEXT,seats INTEGER,status TEXT,start_at INTEGER,end_at INTEGER,settled_at INTEGER,pricing_snapshot_id TEXT,final_price INTEGER,final_points INTEGER,settled_price INTEGER,settled_points INTEGER,note TEXT);
  CREATE TABLE mahjong_registrations (id TEXT PRIMARY KEY,user_id TEXT NOT NULL UNIQUE,phone TEXT NOT NULL,gsz_id INTEGER,gsz_name TEXT,gsz_synced INTEGER NOT NULL DEFAULT 0,gsz_error TEXT,gsz_synced_at INTEGER,registered_at INTEGER);
  CREATE TABLE user_business_card (id TEXT PRIMARY KEY,share_phone INTEGER DEFAULT 0,wechat TEXT,qq TEXT,custom_content TEXT,create_at INTEGER,update_at INTEGER);
+ CREATE TABLE actives (id TEXT PRIMARY KEY,creator_id TEXT NOT NULL);
+ CREATE TABLE active_registrations (id TEXT PRIMARY KEY,active_id TEXT NOT NULL,user_id TEXT NOT NULL,is_watching INTEGER,create_at INTEGER,UNIQUE(active_id,user_id));
+ CREATE TABLE user_notifications (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,type TEXT,title TEXT,body TEXT,link TEXT,read_at INTEGER,create_at INTEGER);
+ CREATE TABLE user_credentials (user_id TEXT PRIMARY KEY,password_hash TEXT,algorithm TEXT,salt TEXT,iterations INTEGER,created_at INTEGER,updated_at INTEGER);
  CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER);
  CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,PRIMARY KEY(provider,providerAccountId));
  `);

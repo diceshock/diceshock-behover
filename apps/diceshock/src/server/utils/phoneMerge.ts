@@ -14,17 +14,21 @@ import { mergeTrpgAccount } from "../services/trpg/mergeAccount";
 
 import db, {
   accounts,
+  activeRegistrationsTable,
+  activesTable,
   mahjongRegistrationsTable,
   tableOccupancyTable,
   type UserRole,
   userBadgesTable,
   userBusinessCardTable,
+  userCredentialsTable,
   userInfoTable,
   userMembershipPlansTable,
+  userNotificationsTable,
   userPreferencesTable,
   users,
 } from "@lib/db";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 const ROLE_PRIORITY: Record<string, number> = {
   customer: 0,
@@ -258,7 +262,52 @@ async function mergeUsersInto(
 
     await mergeTrpgAccount(d, sourceUserId, targetUserId);
 
-    // j. Disable source user
+    // k. Move player-organized actives and their registrations. The unique
+    // (active_id, user_id) index means a shared registration must be resolved
+    // before the user_id update.
+    await d.delete(activeRegistrationsTable).where(
+      and(
+        eq(activeRegistrationsTable.user_id, sourceUserId),
+        sql`EXISTS (
+            SELECT 1 FROM active_registrations other
+            WHERE other.user_id = ${targetUserId}
+              AND other.active_id = ${activeRegistrationsTable.active_id}
+          )`,
+      ),
+    );
+    await d
+      .update(activeRegistrationsTable)
+      .set({ user_id: targetUserId })
+      .where(eq(activeRegistrationsTable.user_id, sourceUserId));
+    await d
+      .update(activesTable)
+      .set({ creator_id: targetUserId })
+      .where(eq(activesTable.creator_id, sourceUserId));
+
+    // l. Keep in-app notifications with the surviving account.
+    await d
+      .update(userNotificationsTable)
+      .set({ user_id: targetUserId })
+      .where(eq(userNotificationsTable.user_id, sourceUserId));
+
+    // m. Password credentials: keep the target's if both exist, otherwise
+    // move the source's so a merged account can still use account/password.
+    const targetCredential = await d.query.userCredentialsTable.findFirst({
+      where: (cred, { eq }) => eq(cred.user_id, targetUserId),
+      columns: { user_id: true },
+    });
+    if (targetCredential) {
+      await d
+        .delete(userCredentialsTable)
+        .where(eq(userCredentialsTable.user_id, sourceUserId));
+    } else {
+      await d
+        .update(userCredentialsTable)
+        .set({ user_id: targetUserId })
+        .where(eq(userCredentialsTable.user_id, sourceUserId));
+    }
+
+    // n. Disable source user
     await d
       .update(users)
       .set({ name: "[merged]", role: "customer" })
