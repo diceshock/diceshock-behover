@@ -1,0 +1,39 @@
+query DashStores {
+  trpgStores {
+    id
+    name
+  }
+}
+
+query DashStoreInventory($storeId: ID!) {
+  storeInventory(storeId: $storeId) {
+    id
+    quantity
+    status
+    notes
+    boardGame {
+      id
+      schName
+      coverUrl
+    }
+  }
+}
+
+query DashBoardGamesSearch($input: BoardGameFilterInput) {
+  ownedBoardGames(input: $input) {
+    id
+    schName
+  }
+}
+
+mutation UpsertStoreInventory($input: StoreInventoryInput!) {
+  upsertStoreInventory(input: $input) {
+    id
+  }
+}
+
+mutation RemoveStoreInventory($id: ID!) {
+  removeStoreInventory(id: $id) {
+    success
+  }
+}

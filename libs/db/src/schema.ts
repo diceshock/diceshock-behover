@@ -52,6 +52,9 @@ export const storeInventoryTable = sqlite.sqliteTable(
   (table) => [
     sqlite.index("idx_store_inventory_store_id").on(table.store_id),
     sqlite.index("idx_store_inventory_board_game_id").on(table.board_game_id),
+    sqlite
+      .uniqueIndex("uq_store_inventory_store_game")
+      .on(table.store_id, table.board_game_id),
   ],
 );
 
@@ -69,6 +72,9 @@ export const storeInventoryRelations = relations(
   }),
 );
 
+export const boardGamesRelations = relations(boardGamesTable, ({ many }) => ({
+  inventory: many(storeInventoryTable),
+}));
 export const userRoles = [
   "customer",
   "member",
@@ -179,6 +185,11 @@ export const activesTable = sqlite.sqliteTable(
       .text("board_game_id")
       .references(() => boardGamesTable.id),
     store_id: sqlite.text("store_id").references(() => storesTable.id),
+    game_kind: sqlite
+      .text("game_kind", { enum: ["board", "mahjong"] })
+      .notNull()
+      .default("board"),
+    format: sqlite.text(), // mahjong: 东风 / 半庄
     date: sqlite.text().notNull(), // "YYYY-MM-DD"
     time: sqlite.text(), // "HH:mm"
     max_players: sqlite.int().notNull(),
@@ -187,6 +198,8 @@ export const activesTable = sqlite.sqliteTable(
     is_system_recommended: sqlite
       .integer("is_system_recommended", { mode: "boolean" })
       .$default(() => false),
+    hidden_at: sqlite.integer("hidden_at", { mode: "timestamp_ms" }),
+    hidden_reason: sqlite.text("hidden_reason"),
     create_at: sqlite
       .integer("create_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),
@@ -194,9 +207,35 @@ export const activesTable = sqlite.sqliteTable(
       .integer("update_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),
   },
-  (table) => [sqlite.index("idx_actives_store_id").on(table.store_id)],
+  (table) => [
+    sqlite.index("idx_actives_store_id").on(table.store_id),
+    sqlite.index("idx_actives_date_time").on(table.date, table.time, table.id),
+  ],
 );
 
+export const userNotificationsTable = sqlite.sqliteTable(
+  "user_notifications",
+  {
+    id: sqlite.text().$defaultFn(createId).primaryKey(),
+    user_id: sqlite
+      .text()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: sqlite.text().notNull(),
+    title: sqlite.text().notNull(),
+    body: sqlite.text(),
+    link: sqlite.text(),
+    read_at: sqlite.integer({ mode: "timestamp_ms" }),
+    create_at: sqlite
+      .integer({ mode: "timestamp_ms" })
+      .$defaultFn(() => new Date(Date.now())),
+  },
+  (table) => [
+    sqlite
+      .index("idx_user_notifications_user")
+      .on(table.user_id, table.create_at),
+  ],
+);
 export const activeRegistrationsTable = sqlite.sqliteTable(
   "active_registrations",
   {
@@ -214,6 +253,12 @@ export const activeRegistrationsTable = sqlite.sqliteTable(
       .integer("create_at", { mode: "timestamp_ms" })
       .$defaultFn(() => new Date(Date.now())),
   },
+  (table) => [
+    sqlite
+      .uniqueIndex("uq_active_registrations_active_user")
+      .on(table.active_id, table.user_id),
+    sqlite.index("idx_active_registrations_user").on(table.user_id),
+  ],
 );
 
 export const activesRelations = relations(activesTable, ({ one, many }) => ({

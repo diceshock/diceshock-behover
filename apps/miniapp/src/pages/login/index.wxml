@@ -7,7 +7,7 @@
     <block wx:else>
       <view>怎么称呼你？</view>
       <input type="nickname" value="{{nickname}}" bindinput="nickname" placeholder="填写昵称" maxlength="24" aria-label="昵称"/>
-      <view class="muted">手机号用于关联已有会员和确认报名，不会向其他玩家展示。</view>
+      <view class="muted">报名确认后，昵称和头像会显示在该场次的玩家名单里；手机号只用于关联会员和确认报名，不会公开。</view>
       <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="verify" loading="{{busy}}" disabled="{{busy || !nickname}}">验证手机号并登录</button>
     </block>
     <button class="link" bindtap="openPrivacy">查看隐私保护指引</button>

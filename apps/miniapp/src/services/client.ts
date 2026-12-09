@@ -18,6 +18,36 @@ export const token = (): string => wx.getStorageSync<string>(tokenKey);
 export const saveToken = (value: string) => wx.setStorageSync(tokenKey, value);
 export const clearToken = () => wx.removeStorageSync(tokenKey);
 
+/** Absolute media URL for avatars and other /cdn assets served by the Worker. */
+export const mediaUrl = (url: string | null | undefined): string =>
+  url?.startsWith("/") ? apiOrigin + url : (url ?? "");
+
+export function uploadAvatar(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) =>
+    wx.uploadFile({
+      url: `${apiOrigin}/api/miniapp/avatar`,
+      filePath,
+      name: "file",
+      header: { Authorization: `Bearer ${token()}` },
+      success(result) {
+        let body: { url?: string; error?: string; message?: string } = {};
+        try {
+          body = JSON.parse(result.data);
+        } catch {
+          return reject(new Error("头像上传失败，请重试"));
+        }
+        if (result.statusCode === 401) clearToken();
+        if (result.statusCode < 200 || result.statusCode >= 300 || !body.url)
+          return reject(
+            new Error(body.error || body.message || "头像上传失败，请重试"),
+          );
+        resolve(mediaUrl(body.url));
+      },
+      fail: () => reject(new Error("网络连接失败，请重试")),
+    }),
+  );
+}
+
 function request<T>(path: string, data: object): Promise<T> {
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({

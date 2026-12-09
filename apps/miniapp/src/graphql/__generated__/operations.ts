@@ -3,6 +3,60 @@ type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
 import type { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
+export type ActiveDateRange =
+  | 'MONTH'
+  | 'TODAY'
+  | 'WEEK'
+  | 'YEAR';
+
+export type ActiveListInput = {
+  dateFrom?: string | null | undefined;
+  dateRange?: ActiveDateRange | null | undefined;
+  dateTo?: string | null | undefined;
+  kind?: string | null | undefined;
+  pagination?: CursorPaginationInput | null | undefined;
+  showExpired?: boolean | null | undefined;
+  storeId?: string | number | null | undefined;
+};
+
+export type BoardGameFilterInput = {
+  isBestNumOfPlayers?: boolean | null | undefined;
+  numOfPlayers?: number | null | undefined;
+  pagination?: PaginationInput | null | undefined;
+  searchWords?: string | null | undefined;
+  storeId?: string | number | null | undefined;
+  tags?: Array<string> | null | undefined;
+};
+
+export type CreateActiveInput = {
+  boardGameId?: string | number | null | undefined;
+  content?: string | null | undefined;
+  date: string;
+  format?: string | null | undefined;
+  isGame?: boolean | null | undefined;
+  kind?: string | null | undefined;
+  maxPlayers: number;
+  storeId?: string | number | null | undefined;
+  time?: string | null | undefined;
+  title: string;
+};
+
+export type CursorPaginationInput = {
+  cursor?: string | null | undefined;
+  limit?: number | null | undefined;
+  offset?: number | null | undefined;
+};
+
+export type JoinActiveInput = {
+  activeId: string | number;
+  isWatching?: boolean | null | undefined;
+};
+
+export type PaginationInput = {
+  limit?: number | null | undefined;
+  offset?: number | null | undefined;
+};
+
 export type TrpgFilters = {
   available?: boolean | null | undefined;
   date?: string | null | undefined;
@@ -37,6 +91,18 @@ export type TrpgSessionInput = {
   title: string;
 };
 
+export type UpdateActiveInput = {
+  boardGameId?: string | number | null | undefined;
+  content?: string | null | undefined;
+  date?: string | null | undefined;
+  format?: string | null | undefined;
+  id: string | number;
+  isGame?: boolean | null | undefined;
+  maxPlayers?: number | null | undefined;
+  time?: string | null | undefined;
+  title?: string | null | undefined;
+};
+
 export type SessionFieldsFragment = { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
 
 export type ManagedSessionFieldsFragment = { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
@@ -60,12 +126,19 @@ export type SessionQueryVariables = Exact<{
 }>;
 
 
-export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null } };
+export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }, trpgParticipants: Array<{ id: string, nickname: string, avatarUrl: string | null }> };
 
 export type ProfileQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type ProfileQuery = { trpgProfile: { id: string, nickname: string, points: number, balanceCents: number, admin: boolean, canManage: boolean, canHost: boolean } };
+export type ProfileQuery = { trpgProfile: { id: string, nickname: string, avatarUrl: string | null, points: number, balanceCents: number, admin: boolean, canManage: boolean, canHost: boolean } };
+
+export type UpdateTrpgNicknameMutationVariables = Exact<{
+  nickname: string;
+}>;
+
+
+export type UpdateTrpgNicknameMutation = { updateTrpgNickname: { success: boolean } };
 
 export type RecordsQueryVariables = Exact<{
   archive?: boolean | null | undefined;
@@ -74,6 +147,81 @@ export type RecordsQueryVariables = Exact<{
 
 
 export type RecordsQuery = { trpgMyRecords: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
+
+export type BoardGameFieldsFragment = { id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null };
+
+export type BoardGamesQueryVariables = Exact<{
+  input?: BoardGameFilterInput | null | undefined;
+}>;
+
+
+export type BoardGamesQuery = { ownedBoardGames: Array<{ id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null }> };
+
+export type BoardGameQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type BoardGameQuery = { ownedBoardGame: { category: string | null, mode: string | null, content: string | null, id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null, stocks: Array<{ storeId: string, storeName: string, quantity: number, status: string }> } | null };
+
+export type ActiveFieldsFragment = { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> };
+
+export type ActivesQueryVariables = Exact<{
+  input?: ActiveListInput | null | undefined;
+}>;
+
+
+export type ActivesQuery = { actives: { items: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }>, pageInfo: { hasMore: boolean, total: number | null } } };
+
+export type ActiveQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type ActiveQuery = { active: { id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> } };
+
+export type JoinActiveMutationVariables = Exact<{
+  input: JoinActiveInput;
+}>;
+
+
+export type JoinActiveMutation = { joinActive: { id: string } };
+
+export type LeaveActiveMutationVariables = Exact<{
+  activeId: string | number;
+}>;
+
+
+export type LeaveActiveMutation = { leaveActive: { id: string } | null };
+
+export type MyActivesQueryVariables = Exact<{
+  offset?: number | null | undefined;
+  limit?: number | null | undefined;
+}>;
+
+
+export type MyActivesQuery = { myActives: Array<{ id: string, title: string, kind: string, format: string | null, date: string, time: string | null, maxPlayers: number, content: string | null, isGame: boolean, storeId: string | null, creatorId: string, isOfficial: boolean, boardGame: { id: string, schName: string | null, coverUrl: string | null, playerNum: string | null, bestPlayerNum: string | null } | null, publicCreator: { id: string, nickname: string, avatarUrl: string | null } | null, registrations: Array<{ id: string, userId: string, nickname: string | null, avatarUrl: string | null, isWatching: boolean }> }> };
+
+export type CreateActiveMutationVariables = Exact<{
+  input: CreateActiveInput;
+}>;
+
+
+export type CreateActiveMutation = { createActive: { id: string } };
+
+export type UpdateActiveMutationVariables = Exact<{
+  input: UpdateActiveInput;
+}>;
+
+
+export type UpdateActiveMutation = { updateActive: { id: string } };
+
+export type RemoveActiveMutationVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type RemoveActiveMutation = { removeActive: { id: string } };
 
 export type JoinMutationVariables = Exact<{
   id: string | number;
@@ -208,6 +356,33 @@ export type ReviewMutationVariables = Exact<{
 
 export type ReviewMutation = { reviewTrpgRegistration: { success: boolean } };
 
+export type NotificationFieldsFragment = { id: string, type: string, title: string, body: string | null, link: string | null, readAt: string | null, createdAt: string };
+
+export type MyNotificationsQueryVariables = Exact<{
+  offset: number;
+  limit?: number | null | undefined;
+}>;
+
+
+export type MyNotificationsQuery = { myNotifications: Array<{ id: string, type: string, title: string, body: string | null, link: string | null, readAt: string | null, createdAt: string }> };
+
+export type NotificationUnreadCountQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type NotificationUnreadCountQuery = { notificationUnreadCount: number };
+
+export type MarkNotificationsReadMutationVariables = Exact<{
+  ids?: Array<string | number> | string | number | null | undefined;
+}>;
+
+
+export type MarkNotificationsReadMutation = { markNotificationsRead: { success: boolean } };
+
+export type MarkAllNotificationsReadMutationVariables = Exact<{ [key: string]: never; }>;
+
+
+export type MarkAllNotificationsReadMutation = { markAllNotificationsRead: { success: boolean } };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -300,6 +475,64 @@ export const BookingFieldsFragmentDoc = new TypedDocumentString(`
   }
 }
     `, {"fragmentName":"BookingFields"}) as unknown as TypedDocumentString<BookingFieldsFragment, unknown>;
+export const BoardGameFieldsFragmentDoc = new TypedDocumentString(`
+    fragment BoardGameFields on BoardGameSummary {
+  id
+  schName
+  engName
+  playerNum
+  bestPlayerNum
+  coverUrl
+  gstoneRating
+  stock
+}
+    `, {"fragmentName":"BoardGameFields"}) as unknown as TypedDocumentString<BoardGameFieldsFragment, unknown>;
+export const ActiveFieldsFragmentDoc = new TypedDocumentString(`
+    fragment ActiveFields on Active {
+  id
+  title
+  kind
+  format
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
+  isOfficial
+  publicCreator {
+    id
+    nickname
+    avatarUrl
+  }
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}
+    `, {"fragmentName":"ActiveFields"}) as unknown as TypedDocumentString<ActiveFieldsFragment, unknown>;
+export const NotificationFieldsFragmentDoc = new TypedDocumentString(`
+    fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}
+    `, {"fragmentName":"NotificationFields"}) as unknown as TypedDocumentString<NotificationFieldsFragment, unknown>;
 export const SessionsDocument = new TypedDocumentString(`
     query Sessions($filters: TrpgFilters) {
   trpgStores {
@@ -358,6 +591,11 @@ export const SessionDocument = new TypedDocumentString(`
     ...SessionFields
     ...BookingFields
   }
+  trpgParticipants(id: $id) {
+    id
+    nickname
+    avatarUrl
+  }
 }
     fragment SessionFields on TrpgSession {
   id
@@ -398,6 +636,7 @@ export const ProfileDocument = new TypedDocumentString(`
   trpgProfile {
     id
     nickname
+    avatarUrl
     points
     balanceCents
     admin
@@ -406,6 +645,13 @@ export const ProfileDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProfileQuery, ProfileQueryVariables>;
+export const UpdateTrpgNicknameDocument = new TypedDocumentString(`
+    mutation UpdateTrpgNickname($nickname: String!) {
+  updateTrpgNickname(nickname: $nickname) {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateTrpgNicknameMutation, UpdateTrpgNicknameMutationVariables>;
 export const RecordsDocument = new TypedDocumentString(`
     query Records($archive: Boolean, $offset: Int) {
   trpgMyRecords(archive: $archive, offset: $offset) {
@@ -450,6 +696,205 @@ fragment BookingFields on TrpgSession {
     reason
   }
 }`) as unknown as TypedDocumentString<RecordsQuery, RecordsQueryVariables>;
+export const BoardGamesDocument = new TypedDocumentString(`
+    query BoardGames($input: BoardGameFilterInput) {
+  ownedBoardGames(input: $input) {
+    ...BoardGameFields
+  }
+}
+    fragment BoardGameFields on BoardGameSummary {
+  id
+  schName
+  engName
+  playerNum
+  bestPlayerNum
+  coverUrl
+  gstoneRating
+  stock
+}`) as unknown as TypedDocumentString<BoardGamesQuery, BoardGamesQueryVariables>;
+export const BoardGameDocument = new TypedDocumentString(`
+    query BoardGame($id: ID!) {
+  ownedBoardGame(id: $id) {
+    ...BoardGameFields
+    category
+    mode
+    content
+    stocks {
+      storeId
+      storeName
+      quantity
+      status
+    }
+  }
+}
+    fragment BoardGameFields on BoardGameSummary {
+  id
+  schName
+  engName
+  playerNum
+  bestPlayerNum
+  coverUrl
+  gstoneRating
+  stock
+}`) as unknown as TypedDocumentString<BoardGameQuery, BoardGameQueryVariables>;
+export const ActivesDocument = new TypedDocumentString(`
+    query Actives($input: ActiveListInput) {
+  actives(input: $input) {
+    items {
+      ...ActiveFields
+    }
+    pageInfo {
+      hasMore
+      total
+    }
+  }
+}
+    fragment ActiveFields on Active {
+  id
+  title
+  kind
+  format
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
+  isOfficial
+  publicCreator {
+    id
+    nickname
+    avatarUrl
+  }
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}`) as unknown as TypedDocumentString<ActivesQuery, ActivesQueryVariables>;
+export const ActiveDocument = new TypedDocumentString(`
+    query Active($id: ID!) {
+  active(id: $id) {
+    ...ActiveFields
+  }
+}
+    fragment ActiveFields on Active {
+  id
+  title
+  kind
+  format
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
+  isOfficial
+  publicCreator {
+    id
+    nickname
+    avatarUrl
+  }
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}`) as unknown as TypedDocumentString<ActiveQuery, ActiveQueryVariables>;
+export const JoinActiveDocument = new TypedDocumentString(`
+    mutation JoinActive($input: JoinActiveInput!) {
+  joinActive(input: $input) {
+    id
+  }
+}
+    `) as unknown as TypedDocumentString<JoinActiveMutation, JoinActiveMutationVariables>;
+export const LeaveActiveDocument = new TypedDocumentString(`
+    mutation LeaveActive($activeId: ID!) {
+  leaveActive(activeId: $activeId) {
+    id
+  }
+}
+    `) as unknown as TypedDocumentString<LeaveActiveMutation, LeaveActiveMutationVariables>;
+export const MyActivesDocument = new TypedDocumentString(`
+    query MyActives($offset: Int = 0, $limit: Int = 20) {
+  myActives(offset: $offset, limit: $limit) {
+    ...ActiveFields
+  }
+}
+    fragment ActiveFields on Active {
+  id
+  title
+  kind
+  format
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
+  isOfficial
+  publicCreator {
+    id
+    nickname
+    avatarUrl
+  }
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}`) as unknown as TypedDocumentString<MyActivesQuery, MyActivesQueryVariables>;
+export const CreateActiveDocument = new TypedDocumentString(`
+    mutation CreateActive($input: CreateActiveInput!) {
+  createActive(input: $input) {
+    id
+  }
+}
+    `) as unknown as TypedDocumentString<CreateActiveMutation, CreateActiveMutationVariables>;
+export const UpdateActiveDocument = new TypedDocumentString(`
+    mutation UpdateActive($input: UpdateActiveInput!) {
+  updateActive(input: $input) {
+    id
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateActiveMutation, UpdateActiveMutationVariables>;
+export const RemoveActiveDocument = new TypedDocumentString(`
+    mutation RemoveActive($id: ID!) {
+  removeActive(id: $id) {
+    id
+  }
+}
+    `) as unknown as TypedDocumentString<RemoveActiveMutation, RemoveActiveMutationVariables>;
 export const JoinDocument = new TypedDocumentString(`
     mutation Join($id: ID!) {
   joinTrpgSession(id: $id) {
@@ -691,3 +1136,37 @@ export const ReviewDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ReviewMutation, ReviewMutationVariables>;
+export const MyNotificationsDocument = new TypedDocumentString(`
+    query MyNotifications($offset: Int!, $limit: Int) {
+  myNotifications(offset: $offset, limit: $limit) {
+    ...NotificationFields
+  }
+}
+    fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}`) as unknown as TypedDocumentString<MyNotificationsQuery, MyNotificationsQueryVariables>;
+export const NotificationUnreadCountDocument = new TypedDocumentString(`
+    query NotificationUnreadCount {
+  notificationUnreadCount
+}
+    `) as unknown as TypedDocumentString<NotificationUnreadCountQuery, NotificationUnreadCountQueryVariables>;
+export const MarkNotificationsReadDocument = new TypedDocumentString(`
+    mutation MarkNotificationsRead($ids: [ID!]) {
+  markNotificationsRead(ids: $ids) {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<MarkNotificationsReadMutation, MarkNotificationsReadMutationVariables>;
+export const MarkAllNotificationsReadDocument = new TypedDocumentString(`
+    mutation MarkAllNotificationsRead {
+  markAllNotificationsRead {
+    success
+  }
+}
+    `) as unknown as TypedDocumentString<MarkAllNotificationsReadMutation, MarkAllNotificationsReadMutationVariables>;

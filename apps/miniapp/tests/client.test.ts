@@ -32,9 +32,10 @@ describe("miniapp client", () => {
       new URL("../../diceshock/schema.graphql", import.meta.url),
       "utf8",
     );
+    // The runtime extends the drizzle schema with this SDL. Stub only the
+    // drizzle root types; every domain type the miniapp queries is in the SDL.
     const schema = buildSchema(
-      "type Query { _unused: Boolean } type Mutation { _unused: Boolean } type OperationResult { success: Boolean! message: String }" +
-        sdl.slice(sdl.indexOf("# TRPG uses")),
+      `type Query { _unused: Boolean } type Mutation { _unused: Boolean }${sdl}`,
     );
     const operations = Object.entries(documents).filter(([name]) =>
       /[a-z]Document$/.test(name),

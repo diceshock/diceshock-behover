@@ -3,10 +3,12 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod/v4";
 import type { HonoCtxEnv } from "@/shared/types";
 import {
+  miniappAccount,
   miniappLogin,
   miniappLogout,
   miniappVerify,
 } from "../services/miniappAuth";
+import { avatarUploadForUser } from "./avatarUpload";
 
 // Only platform authentication is HTTP. Business operations use /graphql.
 export const miniappRoutes = new Hono<HonoCtxEnv>();
@@ -49,4 +51,8 @@ miniappRoutes.post("/verify", async (c) => {
 miniappRoutes.post("/logout", async (c) => {
   await miniappLogout(c.env.DB, c.req.header("Authorization"));
   return c.body(null, 204);
+});
+miniappRoutes.post("/avatar", async (c) => {
+  const account = await miniappAccount(c.env.DB, c.req.header("Authorization"));
+  return avatarUploadForUser(c, account.id);
 });

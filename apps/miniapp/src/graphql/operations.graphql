@@ -72,17 +72,29 @@ query Session($id: ID!) {
     ...SessionFields
     ...BookingFields
   }
+  trpgParticipants(id: $id) {
+    id
+    nickname
+    avatarUrl
+  }
 }
 
 query Profile {
   trpgProfile {
     id
     nickname
+    avatarUrl
     points
     balanceCents
     admin
     canManage
     canHost
+  }
+}
+
+mutation UpdateTrpgNickname($nickname: String!) {
+  updateTrpgNickname(nickname: $nickname) {
+    success
   }
 }
 
@@ -93,6 +105,126 @@ query Records($archive: Boolean, $offset: Int) {
       ...BookingFields
     }
     hasMore
+  }
+}
+
+fragment BoardGameFields on BoardGameSummary {
+  id
+  schName
+  engName
+  playerNum
+  bestPlayerNum
+  coverUrl
+  gstoneRating
+  stock
+}
+
+query BoardGames($input: BoardGameFilterInput) {
+  ownedBoardGames(input: $input) {
+    ...BoardGameFields
+  }
+}
+
+query BoardGame($id: ID!) {
+  ownedBoardGame(id: $id) {
+    ...BoardGameFields
+    category
+    mode
+    content
+    stocks {
+      storeId
+      storeName
+      quantity
+      status
+    }
+  }
+}
+
+fragment ActiveFields on Active {
+  id
+  title
+  kind
+  format
+  date
+  time
+  maxPlayers
+  content
+  isGame
+  storeId
+  creatorId
+  boardGame {
+    id
+    schName
+    coverUrl
+    playerNum
+    bestPlayerNum
+  }
+  isOfficial
+  publicCreator {
+    id
+    nickname
+    avatarUrl
+  }
+  registrations {
+    id
+    userId
+    nickname
+    avatarUrl
+    isWatching
+  }
+}
+
+query Actives($input: ActiveListInput) {
+  actives(input: $input) {
+    items {
+      ...ActiveFields
+    }
+    pageInfo {
+      hasMore
+      total
+    }
+  }
+}
+
+query Active($id: ID!) {
+  active(id: $id) {
+    ...ActiveFields
+  }
+}
+
+mutation JoinActive($input: JoinActiveInput!) {
+  joinActive(input: $input) {
+    id
+  }
+}
+
+mutation LeaveActive($activeId: ID!) {
+  leaveActive(activeId: $activeId) {
+    id
+  }
+}
+
+query MyActives($offset: Int = 0, $limit: Int = 20) {
+  myActives(offset: $offset, limit: $limit) {
+    ...ActiveFields
+  }
+}
+
+mutation CreateActive($input: CreateActiveInput!) {
+  createActive(input: $input) {
+    id
+  }
+}
+
+mutation UpdateActive($input: UpdateActiveInput!) {
+  updateActive(input: $input) {
+    id
+  }
+}
+
+mutation RemoveActive($id: ID!) {
+  removeActive(id: $id) {
+    id
   }
 }
 
@@ -266,6 +398,38 @@ mutation Review(
     depositConfirmed: $depositConfirmed
     reason: $reason
   ) {
+    success
+  }
+}
+
+fragment NotificationFields on UserNotification {
+  id
+  type
+  title
+  body
+  link
+  readAt
+  createdAt
+}
+
+query MyNotifications($offset: Int!, $limit: Int) {
+  myNotifications(offset: $offset, limit: $limit) {
+    ...NotificationFields
+  }
+}
+
+query NotificationUnreadCount {
+  notificationUnreadCount
+}
+
+mutation MarkNotificationsRead($ids: [ID!]) {
+  markNotificationsRead(ids: $ids) {
+    success
+  }
+}
+
+mutation MarkAllNotificationsRead {
+  markAllNotificationsRead {
     success
   }
 }

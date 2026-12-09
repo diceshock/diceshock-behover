@@ -10,6 +10,7 @@ input PaginationInput {
 input CursorPaginationInput {
   cursor: String
   limit: Int = 20
+  offset: Int
 }
 
 type PageInfo {
@@ -23,6 +24,26 @@ type PageInfo {
 type OperationResult {
   success: Boolean!
   message: String
+}
+
+type UserNotification {
+  id: ID!
+  type: String!
+  title: String!
+  body: String
+  link: String
+  readAt: String
+  createdAt: String!
+}
+
+extend type Query {
+  myNotifications(offset: Int = 0, limit: Int = 20): [UserNotification!]!
+  notificationUnreadCount: Int!
+}
+
+extend type Mutation {
+  markNotificationsRead(ids: [ID!]): OperationResult!
+  markAllNotificationsRead: OperationResult!
 }
 
 type BatchOperationResult {
@@ -90,7 +111,35 @@ type BoardGameSummary {
   playerNum: String
   bestPlayerNum: String
   content: String
+  coverUrl: String
+  stock: Int
+  stocks: [BoardGameStock!]!
   removeDate: String
+}
+
+type BoardGameStock {
+  storeId: ID!
+  storeName: String!
+  quantity: Int!
+  status: String!
+}
+
+type StoreInventoryEntry {
+  id: ID!
+  storeId: ID!
+  quantity: Int!
+  status: String!
+  notes: String
+  boardGame: BoardGameSummary
+}
+
+input StoreInventoryInput {
+  id: ID
+  storeId: ID!
+  boardGameId: ID!
+  quantity: Int!
+  status: String = "available"
+  notes: String
 }
 
 type BoardGameCounts {
@@ -105,6 +154,7 @@ input BoardGameFilterInput {
   isBestNumOfPlayers: Boolean = false
   tags: [String!] = []
   pagination: PaginationInput = { offset: 0, limit: 20 }
+  storeId: ID
 }
 
 
@@ -200,15 +250,26 @@ type ActiveRegistration {
   userId: ID!
   isWatching: Boolean!
   nickname: String
+  avatarUrl: String
   uid: String
   createdAt: String
+}
+
+type PublicUser {
+  id: ID!
+  nickname: String!
+  avatarUrl: String
 }
 
 type Active {
   id: ID!
   creatorId: ID!
   creator: UserProfile
+  publicCreator: PublicUser
+  isOfficial: Boolean!
   title: String!
+  kind: String!
+  format: String
   boardGameId: ID
   boardGame: BoardGameSummary
   boardGames: [BoardGameSummary!]!
@@ -220,6 +281,8 @@ type Active {
   isGame: Boolean!
   isSystemRecommended: Boolean!
   registrations: [ActiveRegistration!]!
+  hiddenAt: String
+  hiddenReason: String
   createdAt: String
   updatedAt: String
 }
@@ -233,11 +296,16 @@ input ActiveListInput {
   pagination: CursorPaginationInput = { limit: 20 }
   showExpired: Boolean = false
   dateRange: ActiveDateRange
+  dateFrom: String
+  dateTo: String
   storeId: ID
+  kind: String
 }
 
 input CreateActiveInput {
   title: String!
+  kind: String = "board"
+  format: String
   boardGameId: ID
   date: String!
   time: String
@@ -250,6 +318,7 @@ input CreateActiveInput {
 input UpdateActiveInput {
   id: ID!
   title: String
+  format: String
   boardGameId: ID
   date: String
   time: String
@@ -266,6 +335,7 @@ input JoinActiveInput {
 extend type Query {
   actives(input: ActiveListInput = {}): ActiveListResult!
   active(id: ID!): Active!
+  myActives(offset: Int = 0, limit: Int = 20): [Active!]!
   activeParticipants(activeId: ID!): [ActiveRegistration!]! # @auth(role: CUSTOMER)
   managedActives(storeId: ID, filter: ActiveFilterInput): [Active!]! # @auth(role: STAFF)
   managedActive(id: ID!): Active! # @auth(role: STAFF)
@@ -275,7 +345,9 @@ extend type Mutation {
   createActive(input: CreateActiveInput!): Active! # @auth(role: CUSTOMER)
   joinActive(input: JoinActiveInput!): ActiveRegistration! # @auth(role: CUSTOMER)
   leaveActive(activeId: ID!): Active # @auth(role: CUSTOMER)
-  updateActive(input: UpdateActiveInput!): Active! # @auth(role: STAFF)
+  updateActive(input: UpdateActiveInput!): Active!
+  hideActive(id: ID!, reason: String): Active!
+  restoreActive(id: ID!): Active! # @auth(role: STAFF)
   removeActive(id: ID!): Active! # @auth(role: STAFF)
   removeActiveRegistration(registrationId: ID!): ActiveRegistration! # @auth(role: STAFF)
   batchRemoveActives(ids: [ID!]!): [Active!]! # @auth(role: STAFF)
@@ -788,6 +860,7 @@ type UserListResult {
 input UserSearchInput {
   searchWords: String
   pagination: PaginationInput = { offset: 0, limit: 20 }
+  storeId: ID
 }
 
 input UpdateManagedUserInput {
@@ -1505,6 +1578,8 @@ input ActiveFilterInput {
   store: String
   type: String
   creator: String
+  kind: String
+  source: String
   dateFrom: String
   dateTo: String
   sortBy: String
@@ -1836,6 +1911,7 @@ type TrpgProfile {
   canHost: Boolean!
   id: ID!
   nickname: String!
+  avatarUrl: String
   points: Int!
   balanceCents: Int!
   admin: Boolean!
@@ -1846,9 +1922,10 @@ type TrpgVoucher { id: ID! title: String! points: Int! createdAt: String! usedAt
 type TrpgMail { id: ID! kind: String! message: String! reply: String createdAt: String! nickname: String! }
 input TrpgRewardInput { id: ID! title: String! description: String! cover: String! points: Int! stock: Int! active: Boolean! revision: Int! }
 extend type Query {
+  storeInventory(storeId: ID!): [StoreInventoryEntry!]!
   trpgRewards(managed: Boolean = false): [TrpgReward!]!
   trpgVouchers(offset: Int = 0): [TrpgVoucher!]!
-  trpgMail(managed: Boolean = false, offset: Int = 0): [TrpgMail!]!
+  trpgMail(managed: Boolean = false, offset: Int = 0, kind: String): [TrpgMail!]!
 }
 extend type Mutation {
   saveTrpgReward(input: TrpgRewardInput!): OperationResult!
@@ -1856,6 +1933,15 @@ extend type Mutation {
   consumeTrpgVoucher(id: ID!, storeId: ID!): OperationResult!
   sendTrpgMail(kind: String!, message: String!, requestId: String!): OperationResult!
   replyTrpgMail(id: ID!, reply: String!): OperationResult!
+  updateTrpgNickname(nickname: String!): OperationResult!
+  upsertStoreInventory(input: StoreInventoryInput!): StoreInventoryEntry!
+  removeStoreInventory(id: ID!): OperationResult!
+}
+
+type TrpgPublicParticipant {
+  id: ID!
+  nickname: String!
+  avatarUrl: String
 }
 
 type TrpgSession {
@@ -1936,6 +2022,7 @@ extend type Query {
   trpgStores(managed: Boolean = false): [TrpgStore!]!
   trpgSessions(filters: TrpgFilters, managed: Boolean = false): TrpgSessionPage!
   trpgSession(id: ID!): TrpgSession!
+  trpgParticipants(id: ID!): [TrpgPublicParticipant!]!
   trpgManagedSession(id: ID!): TrpgSession!
   trpgTables(storeId: ID!): [TrpgTable!]!
   trpgHosts(storeId: ID!): [TrpgMember!]!

@@ -1,0 +1,62 @@
+<view class="page detail-page">
+  <view wx:if="{{error}}" class="error" role="alert">{{error}}<button bindtap="reload" disabled="{{busy}}">重试</button></view>
+  <view wx:if="{{busy && !active}}" class="empty">正在加载…</view>
+  <block wx:if="{{active}}">
+    <view class="hero detail-hero">
+      <view class="row">
+        <text class="kicker">{{kindLabel}} · {{sourceLabel}}</text>
+        <button class="share-pill" open-type="share" size="mini">分享</button>
+      </view>
+      <view class="title">{{active.title}}</view>
+      <view class="tags">
+        <text class="tag">{{dateText}}</text>
+        <text class="tag">{{timeText}}</text>
+        <text wx:if="{{storeName}}" class="tag">{{storeName}}</text>
+      </view>
+      <view wx:if="{{active.content}}" class="body">{{active.content}}</view>
+    </view>
+
+    <view wx:if="{{active.boardGame}}" class="panel game-link" bindtap="openGame" role="button" aria-label="查看桌游">
+      <image wx:if="{{active.boardGame.coverUrl}}" class="game-picked-cover" src="{{active.boardGame.coverUrl}}" mode="aspectFill"/>
+      <view class="game-picked-name">{{active.boardGame.schName}}</view>
+      <text class="muted">桌游库 ›</text>
+    </view>
+
+    <view class="panel">
+      <view class="row player-head">
+        <text class="heading">谁在这个局</text>
+        <text class="muted">{{seatCount}} / {{active.maxPlayers}} 人</text>
+      </view>
+      <view wx:if="{{participants.length}}" class="player-wall">
+        <view wx:for="{{participants}}" wx:key="id" class="player-chip">
+          <image wx:if="{{item.avatarUrl}}" class="player-avatar" src="{{item.avatarUrl}}" mode="aspectFill" aria-label="{{item.nickname}}的头像"/>
+          <view wx:else class="player-avatar player-avatar-fallback">{{item.initial}}</view>
+          <text class="player-name">{{item.nickname}}</text>
+          <text wx:if="{{item.isWatching}}" class="player-watch">围观</text>
+        </view>
+      </view>
+      <view wx:else class="muted">还没有人加入，先来的可以先挑游戏。</view>
+      <view class="report-link" bindtap="report">举报 / 反馈 ›</view>
+    </view>
+
+    <view wx:if="{{isCreator}}" class="panel">
+      <view class="row player-head">
+        <text class="heading">管理这个局</text>
+      </view>
+      <button bindtap="edit" disabled="{{busy}}">编辑信息</button>
+      <button bindtap="cancel" disabled="{{busy || othersCount > 0}}">取消这个局</button>
+      <view wx:if="{{othersCount > 0}}" class="muted">已有 {{othersCount}} 人报名，取消请联系门店。</view>
+    </view>
+
+    <view class="detail-bar">
+      <view class="detail-bar-info">
+        <text class="detail-bar-fee">{{seatCount}} / {{active.maxPlayers}} 人</text>
+        <text class="detail-bar-sub">{{dateText}} {{timeText}}</text>
+      </view>
+      <button wx:if="{{isCreator}}" class="detail-bar-cta" disabled>你发起的局</button>
+      <button wx:elif="{{joined}}" class="detail-bar-cta" bindtap="leave" disabled="{{busy}}">取消报名</button>
+      <button wx:elif="{{participants.length >= active.maxPlayers}}" class="detail-bar-cta" disabled>已满</button>
+      <button wx:else class="primary detail-bar-cta" bindtap="join" disabled="{{busy}}">加入这个局</button>
+    </view>
+  </block>
+</view>

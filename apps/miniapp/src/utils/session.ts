@@ -26,6 +26,10 @@ export type SessionView<T extends SessionRow = SessionRow> = T & {
   canJoin: boolean;
   canWithdraw: boolean;
   priorityText: string;
+  /** Filled seats as a percentage of capacity, for the seat meter. */
+  seatPercent: number;
+  /** "3 / 6 人已确认" copy shared by the detail page and its bottom bar. */
+  seatLine: string;
 };
 
 export function localTime(iso: string | null | undefined): string {
@@ -37,6 +41,17 @@ export function localTime(iso: string | null | undefined): string {
     : "时间待定";
 }
 
+/** Fee copy comes from the server's feeCents so prices never drift. */
+export function priceText(cents: number): string {
+  if (!Number.isFinite(cents) || cents <= 0) return "到店支付";
+  const yuan = cents / 100;
+  return `¥${Number.isInteger(yuan) ? yuan : yuan.toFixed(2)} / 人`;
+}
+
+export function priceDetail(cents: number): string {
+  return cents > 0 ? "到场后向门店支付" : "到店按门店价格支付";
+}
+
 export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
   const price = pricingFor(row.sessionType);
   const booking = row.booking ?? null;
@@ -45,8 +60,8 @@ export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
     timeText: localTime(row.startsAt),
     deadlineText: localTime(row.deadline),
     typeText: price.label,
-    feeText: price.summary,
-    feeDetail: price.detail,
+    feeText: priceText(row.feeCents),
+    feeDetail: priceDetail(row.feeCents),
     progressText:
       row.confirmedCount >= row.minimum
         ? "已成团"
@@ -75,5 +90,10 @@ export function sessionView<T extends SessionRow>(row: T): SessionView<T> {
       row.priorityUntil && Date.parse(row.priorityUntil) > Date.now()
         ? `意向玩家优先确认至 ${localTime(row.priorityUntil)}`
         : "",
+    seatPercent:
+      row.capacity > 0
+        ? Math.min(100, Math.round((row.confirmedCount / row.capacity) * 100))
+        : 0,
+    seatLine: `${row.confirmedCount} / ${row.capacity} 人已确认`,
   };
 }

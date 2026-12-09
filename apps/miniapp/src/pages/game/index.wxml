@@ -1,0 +1,47 @@
+<view class="page detail-page">
+  <view wx:if="{{error}}" class="error" role="alert">{{error}}<button bindtap="back">返回</button></view>
+  <view wx:if="{{busy && !game}}" class="empty">正在加载…</view>
+  <block wx:if="{{game}}">
+    <view class="game-hero">
+      <image wx:if="{{coverUrl}}" class="game-hero-cover" src="{{coverUrl}}" mode="aspectFill" binderror="onCoverError" aria-label="{{name}}封面"/>
+      <view wx:else class="game-hero-cover is-empty">{{name}}</view>
+    </view>
+
+    <view class="game-head">
+      <view class="title">{{name}}</view>
+      <view wx:if="{{engName && engName !== name}}" class="muted">{{engName}}</view>
+      <view class="tags">
+        <text class="tag">{{playerText}}</text>
+        <text wx:if="{{bestText}}" class="tag">{{bestText}}</text>
+        <text wx:if="{{modeText}}" class="tag">{{modeText}}</text>
+        <text wx:if="{{rating}}" class="tag">★ {{rating}}</text>
+      </view>
+    </view>
+
+    <view class="panel">
+      <view class="heading">游戏信息</view>
+      <view wx:if="{{categoriesText}}" class="game-row"><text class="game-label">类型</text><text>{{categoriesText}}</text></view>
+      <view wx:if="{{difficultyText}}" class="game-row"><text class="game-label">难度</text><text>{{difficultyText}}</text></view>
+      <view wx:if="{{timeText}}" class="game-row"><text class="game-label">时长</text><text>{{timeText}}</text></view>
+      <view wx:if="{{yearText}}" class="game-row"><text class="game-label">出版</text><text>{{yearText}}</text></view>
+      <view wx:if="{{!categoriesText && !difficultyText && !timeText && !yearText}}" class="muted">这家店还没有填这款桌游的详细信息。</view>
+    </view>
+
+    <view class="panel">
+      <view class="heading">在店门店</view>
+      <view wx:for="{{stocks}}" wx:key="storeId" class="game-row">
+        <text class="store-name">{{item.storeName}}</text>
+        <text>{{item.quantity}} 套</text>
+      </view>
+      <view wx:if="{{!stocks.length}}" class="muted">暂无门店在库，可以先登记意向。</view>
+    </view>
+
+    <view class="detail-bar">
+      <view class="detail-bar-info">
+        <text class="detail-bar-fee">{{playerText}}</text>
+        <text class="detail-bar-sub">用这款桌游发起约局</text>
+      </view>
+      <button class="primary detail-bar-cta" bindtap="start">发起约局</button>
+    </view>
+  </block>
+</view>

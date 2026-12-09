@@ -5,8 +5,10 @@ import { adminResolvers } from "./admin";
 import { articleResolvers } from "./article";
 import { authResolvers } from "./auth";
 import { globalSearchResolvers } from "./globalSearch";
+import { inventoryResolvers } from "./inventory";
 import { mahjongResolvers } from "./mahjong";
 import { membershipResolvers } from "./membership";
+import { notificationResolvers } from "./notifications";
 import { ordersResolvers } from "./orders";
 import { pointsResolvers } from "./points";
 import { preferencesResolvers } from "./preferences";
@@ -40,6 +42,8 @@ export const ALL_RESOLVERS: ResolverMap = mergeResolverMaps(
   authResolvers as Record<string, Record<string, unknown>>,
   mahjongResolvers as Record<string, Record<string, unknown>>,
   membershipResolvers as Record<string, Record<string, unknown>>,
+  inventoryResolvers as Record<string, Record<string, unknown>>,
+  notificationResolvers as Record<string, Record<string, unknown>>,
   ordersResolvers as Record<string, Record<string, unknown>>,
   pointsResolvers as Record<string, Record<string, unknown>>,
   preferencesResolvers as Record<string, Record<string, unknown>>,

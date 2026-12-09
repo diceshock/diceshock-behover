@@ -610,7 +610,7 @@ function SmActiveCard({
             <div className="flex items-center gap-2 mt-2 text-xs text-base-content/40">
               <span>
                 {t("actives.creatorLabel")}
-                {active.creator?.name ?? "Anonymous"}
+                {active.publicCreator?.nickname ?? "Anonymous"}
               </span>
             </div>
           </div>
@@ -702,7 +702,7 @@ function ActiveCard({
           <div className="flex items-center gap-2 mt-2 text-xs text-base-content/40">
             <span>
               {t("actives.creatorLabel")}
-              {active.creator?.name ?? "Anonymous"}
+              {active.publicCreator?.nickname ?? "Anonymous"}
             </span>
           </div>
         </div>

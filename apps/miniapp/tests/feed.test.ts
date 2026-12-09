@@ -1,0 +1,116 @@
+/**
+ * Feed date tabs: TRPG sessions use an exclusive `dateTo` while player actives
+ * use an inclusive one. Both lists must still cover the selected last day
+ * (P1-01), and the cards must count seats without watchers (P2-06).
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { type ActiveItem, buildFeed, dateTabFilters } from "../src/utils/feed";
+
+afterEach(() => vi.useRealTimers());
+
+function freeze(date: string) {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(`${date}T10:00:00+08:00`));
+}
+
+function activeItem(overrides: Record<string, unknown> = {}): ActiveItem {
+  const registration = (id: string, isWatching: boolean) => ({
+    id,
+    activeId: "a1",
+    userId: id,
+    isWatching,
+    nickname: id,
+    avatarUrl: null,
+    createdAt: null,
+  });
+  return {
+    id: "a1",
+    title: "周六晚桌游",
+    kind: "board",
+    date: "2026-12-12",
+    time: "19:00",
+    maxPlayers: 4,
+    storeId: "s1",
+    boardGame: null,
+    registrations: [
+      registration("u1", false),
+      registration("u2", false),
+      registration("u3", true),
+    ],
+    ...overrides,
+  } as unknown as ActiveItem;
+}
+
+function feedCard(item: ActiveItem) {
+  const feed = buildFeed({
+    sessionCards: [],
+    actives: [item],
+    storeNames: new Map([["s1", "光谷"]]) as Map<string, string>,
+    branch: "",
+    dateTab: "",
+    kind: "board",
+  });
+  return feed[0]?.cards[0];
+}
+
+describe("date tab bounds", () => {
+  it("1 | today keeps today for both APIs (Friday)", () => {
+    freeze("2026-12-11");
+    // TRPG: exclusive upper bound = tomorrow; actives: inclusive = today.
+    expect(dateTabFilters("today")).toEqual({
+      trpg: { dateFrom: "2026-12-11", dateTo: "2026-12-12" },
+      actives: { dateFrom: "2026-12-11", dateTo: "2026-12-11" },
+    });
+  });
+
+  it("2 | tomorrow keeps tomorrow for both APIs", () => {
+    freeze("2026-12-11");
+    expect(dateTabFilters("tomorrow")).toEqual({
+      trpg: { dateFrom: "2026-12-12", dateTo: "2026-12-13" },
+      actives: { dateFrom: "2026-12-12", dateTo: "2026-12-12" },
+    });
+  });
+
+  it("3 | weekend from Friday covers Saturday and Sunday", () => {
+    freeze("2026-12-11");
+    expect(dateTabFilters("weekend")).toEqual({
+      trpg: { dateFrom: "2026-12-12", dateTo: "2026-12-14" },
+      actives: { dateFrom: "2026-12-12", dateTo: "2026-12-13" },
+    });
+  });
+
+  it("4 | weekend on Saturday still includes Sunday", () => {
+    freeze("2026-12-12");
+    expect(dateTabFilters("weekend")).toEqual({
+      trpg: { dateFrom: "2026-12-12", dateTo: "2026-12-14" },
+      actives: { dateFrom: "2026-12-12", dateTo: "2026-12-13" },
+    });
+  });
+
+  it("5 | weekend on Sunday still includes Sunday", () => {
+    freeze("2026-12-13");
+    expect(dateTabFilters("weekend")).toEqual({
+      trpg: { dateFrom: "2026-12-13", dateTo: "2026-12-14" },
+      actives: { dateFrom: "2026-12-13", dateTo: "2026-12-13" },
+    });
+  });
+
+  it("6 | no tab sends no date filters", () => {
+    expect(dateTabFilters("")).toEqual({ trpg: {}, actives: {} });
+  });
+});
+
+describe("active card seats", () => {
+  it("7 | watchers do not consume seats", () => {
+    const card = feedCard(activeItem());
+    expect(card?.typeLabel).toBe("2 / 4 人");
+    expect(card?.seatLabel).toBe("还差 2 人");
+    expect(card?.statusLabel).toBe("招募中");
+  });
+
+  it("8 | full is based on non-watching registrations", () => {
+    const card = feedCard(activeItem({ maxPlayers: 2 }));
+    expect(card?.seatLabel).toBe("已满");
+    expect(card?.statusLabel).toBe("已满");
+  });
+});

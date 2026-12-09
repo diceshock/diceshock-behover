@@ -5,13 +5,21 @@ import {
 } from "@/client/graphql/__generated__/trpg";
 import { ErrorMessage, Field } from "./common";
 import { ManagementNav } from "./ManagementNav";
+
+const KIND_LABELS: Record<string, string> = {
+  suggestion: "建议",
+  wish: "许愿",
+  report: "举报",
+};
+
 export function GuildMailbox() {
-  const [offset, setOffset] = useState(0),
+  const [kind, setKind] = useState<"" | "suggestion" | "wish" | "report">(""),
+    [offset, setOffset] = useState(0),
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false);
   const query = useTrpgMailboxAdminQuery({
-    variables: { offset },
+    variables: { offset, kind: kind || null },
     fetchPolicy: "network-only",
   });
   const [reply] = useReplyTrpgMailMutation();
@@ -36,6 +44,28 @@ export function GuildMailbox() {
         <ManagementNav />
         <h1 className="text-2xl font-bold">公会信箱</h1>
         <p className="text-sm opacity-70">来信仅工作人员和本人可见。</p>
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              ["", "全部"],
+              ["suggestion", "建议"],
+              ["wish", "许愿"],
+              ["report", "举报"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`btn btn-sm ${kind === value ? "btn-primary" : ""}`}
+              onClick={() => {
+                setKind(value);
+                setOffset(0);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <ErrorMessage error={error || query.error?.message} />
         {message && (
           <p role="status" className="alert alert-success">
@@ -63,7 +93,7 @@ export function GuildMailbox() {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-bold">
-                    {m.kind === "wish" ? "许愿" : "建议"} · {m.nickname}
+                    {KIND_LABELS[m.kind] ?? "建议"} · {m.nickname}
                   </h3>
                   <span
                     className={`badge badge-sm ${m.reply ? "badge-success" : "badge-warning"}`}

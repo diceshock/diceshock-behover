@@ -257,7 +257,7 @@ function AccountSettingsModal({
                   />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium truncate">{item.label}</p>
-                    <p className="text-[10px] text-base-content/50 truncate">
+                    <p className="text-xs text-base-content/60 truncate">
                       {item.sublabel}
                     </p>
                   </div>

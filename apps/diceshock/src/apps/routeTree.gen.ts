@@ -30,6 +30,7 @@ import { Route as DashTablesRouteImport } from './routers/dash/tables'
 import { Route as DashPricingRouteImport } from './routers/dash/pricing'
 import { Route as DashOrdersRouteImport } from './routers/dash/orders'
 import { Route as DashMediaRouteImport } from './routers/dash/media'
+import { Route as DashInventoryRouteImport } from './routers/dash/inventory'
 import { Route as DashGszRouteImport } from './routers/dash/gsz'
 import { Route as DashEventsRouteImport } from './routers/dash/events'
 import { Route as DashAdminPhonesRouteImport } from './routers/dash/admin-phones'
@@ -165,6 +166,11 @@ const DashOrdersRoute = DashOrdersRouteImport.update({
 const DashMediaRoute = DashMediaRouteImport.update({
   id: '/media',
   path: '/media',
+  getParentRoute: () => DashRoute,
+} as any)
+const DashInventoryRoute = DashInventoryRouteImport.update({
+  id: '/inventory',
+  path: '/inventory',
   getParentRoute: () => DashRoute,
 } as any)
 const DashGszRoute = DashGszRouteImport.update({
@@ -327,6 +333,7 @@ export interface FileRoutesByFullPath {
   '/dash/admin-phones': typeof DashAdminPhonesRoute
   '/dash/events': typeof DashEventsRoute
   '/dash/gsz': typeof DashGszRoute
+  '/dash/inventory': typeof DashInventoryRoute
   '/dash/media': typeof DashMediaRoute
   '/dash/orders': typeof DashOrdersRoute
   '/dash/pricing': typeof DashPricingRoute
@@ -375,6 +382,7 @@ export interface FileRoutesByTo {
   '/dash/admin-phones': typeof DashAdminPhonesRoute
   '/dash/events': typeof DashEventsRoute
   '/dash/gsz': typeof DashGszRoute
+  '/dash/inventory': typeof DashInventoryRoute
   '/dash/media': typeof DashMediaRoute
   '/dash/orders': typeof DashOrdersRoute
   '/dash/pricing': typeof DashPricingRoute
@@ -424,6 +432,7 @@ export interface FileRoutesById {
   '/dash/admin-phones': typeof DashAdminPhonesRoute
   '/dash/events': typeof DashEventsRoute
   '/dash/gsz': typeof DashGszRoute
+  '/dash/inventory': typeof DashInventoryRoute
   '/dash/media': typeof DashMediaRoute
   '/dash/orders': typeof DashOrdersRoute
   '/dash/pricing': typeof DashPricingRoute
@@ -476,6 +485,7 @@ export interface FileRouteTypes {
     | '/dash/admin-phones'
     | '/dash/events'
     | '/dash/gsz'
+    | '/dash/inventory'
     | '/dash/media'
     | '/dash/orders'
     | '/dash/pricing'
@@ -524,6 +534,7 @@ export interface FileRouteTypes {
     | '/dash/admin-phones'
     | '/dash/events'
     | '/dash/gsz'
+    | '/dash/inventory'
     | '/dash/media'
     | '/dash/orders'
     | '/dash/pricing'
@@ -572,6 +583,7 @@ export interface FileRouteTypes {
     | '/dash/admin-phones'
     | '/dash/events'
     | '/dash/gsz'
+    | '/dash/inventory'
     | '/dash/media'
     | '/dash/orders'
     | '/dash/pricing'
@@ -771,6 +783,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DashMediaRouteImport
       parentRoute: typeof DashRoute
     }
+    '/dash/inventory': {
+      id: '/dash/inventory'
+      path: '/inventory'
+      fullPath: '/dash/inventory'
+      preLoaderRoute: typeof DashInventoryRouteImport
+      parentRoute: typeof DashRoute
+    }
     '/dash/gsz': {
       id: '/dash/gsz'
       path: '/gsz'
@@ -968,6 +987,7 @@ interface DashRouteChildren {
   DashAdminPhonesRoute: typeof DashAdminPhonesRoute
   DashEventsRoute: typeof DashEventsRoute
   DashGszRoute: typeof DashGszRoute
+  DashInventoryRoute: typeof DashInventoryRoute
   DashMediaRoute: typeof DashMediaRoute
   DashOrdersRoute: typeof DashOrdersRoute
   DashPricingRoute: typeof DashPricingRoute
@@ -995,6 +1015,7 @@ const DashRouteChildren: DashRouteChildren = {
   DashAdminPhonesRoute: DashAdminPhonesRoute,
   DashEventsRoute: DashEventsRoute,
   DashGszRoute: DashGszRoute,
+  DashInventoryRoute: DashInventoryRoute,
   DashMediaRoute: DashMediaRoute,
   DashOrdersRoute: DashOrdersRoute,
   DashPricingRoute: DashPricingRoute,

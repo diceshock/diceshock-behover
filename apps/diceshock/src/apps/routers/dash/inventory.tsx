@@ -1,0 +1,279 @@
+import { TrashIcon } from "@phosphor-icons/react/dist/ssr";
+import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
+import { useMsg } from "@/client/components/diceshock/Msg";
+import {
+  useDashBoardGamesSearchLazyQuery,
+  useDashStoreInventoryQuery,
+  useDashStoresQuery,
+  useRemoveStoreInventoryMutation,
+  useUpsertStoreInventoryMutation,
+} from "@/client/graphql/__generated__";
+
+export const Route = createFileRoute("/dash/inventory")({
+  component: InventoryPage,
+});
+
+function InventoryPage() {
+  const msg = useMsg();
+  const [storeId, setStoreId] = useState("");
+  const stores = useDashStoresQuery();
+  const effectiveStore = storeId || (stores.data?.trpgStores?.[0]?.id ?? "");
+
+  const inventory = useDashStoreInventoryQuery({
+    variables: { storeId: effectiveStore },
+    skip: !effectiveStore,
+    fetchPolicy: "network-only",
+  });
+
+  const [search, setSearch] = useState("");
+  const [gameId, setGameId] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [status, setStatus] = useState("available");
+  const [editingId, setEditingId] = useState("");
+  const [searchGames, { data: gameResults }] =
+    useDashBoardGamesSearchLazyQuery();
+  const [upsert] = useUpsertStoreInventoryMutation({
+    refetchQueries: ["DashStoreInventory"],
+  });
+  const [remove] = useRemoveStoreInventoryMutation({
+    refetchQueries: ["DashStoreInventory"],
+  });
+
+  type StoreOption = { id: string; name: string };
+  type GameOption = { id: string; schName: string | null };
+  type InventoryRow = {
+    id: string;
+    quantity: number;
+    status: string;
+    notes: string | null;
+    boardGame: {
+      id: string;
+      schName: string | null;
+      coverUrl: string | null;
+    } | null;
+  };
+  const storeList = (stores.data?.trpgStores ?? []) as StoreOption[];
+  const gameList = (gameResults?.ownedBoardGames ?? []) as GameOption[];
+  const rows = (inventory.data?.storeInventory ?? []) as InventoryRow[];
+
+  async function runSearch() {
+    try {
+      await searchGames({
+        variables: {
+          input: {
+            searchWords: search.trim() || undefined,
+            pagination: { limit: 10 },
+          },
+        },
+      });
+    } catch (error) {
+      msg.error(error instanceof Error ? error.message : "搜索失败");
+    }
+  }
+
+  async function save() {
+    if (!effectiveStore || !gameId) {
+      msg.error("请选择门店和桌游");
+      return;
+    }
+    try {
+      await upsert({
+        variables: {
+          input: {
+            id: editingId || undefined,
+            storeId: effectiveStore,
+            boardGameId: gameId,
+            quantity: Number(quantity) || 0,
+            status: status as "available" | "unavailable" | "damaged",
+          },
+        },
+      });
+      msg.success("库存已保存");
+      setEditingId("");
+      setGameId("");
+      setSearch("");
+      setQuantity("1");
+    } catch (error) {
+      msg.error(error instanceof Error ? error.message : "保存失败");
+    }
+  }
+
+  async function removeRow(id: string) {
+    if (!window.confirm("删除这条库存记录？")) return;
+    try {
+      await remove({ variables: { id } });
+      msg.success("已删除");
+    } catch (error) {
+      msg.error(error instanceof Error ? error.message : "删除失败");
+    }
+  }
+
+  function editRow(row: InventoryRow) {
+    setEditingId(row.id);
+    setGameId(row.boardGame?.id ?? "");
+    setQuantity(String(row.quantity));
+    setStatus(row.status);
+  }
+
+  return (
+    <main className="flex-1 min-h-0 flex flex-col gap-4 overflow-auto p-4 md:p-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">门店桌游库存</h1>
+          <p className="mt-1 text-sm text-base-content/70">
+            小程序桌游库按门店展示，只在有库存的门店出现。
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <span>门店</span>
+          <select
+            className="select select-bordered select-sm"
+            value={effectiveStore}
+            onChange={(event) => setStoreId(event.target.value)}
+          >
+            {storeList.map((store) => (
+              <option key={store.id} value={store.id}>
+                {store.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </header>
+
+      <section className="rounded-box border border-base-300 bg-base-100 p-4">
+        <h2 className="mb-3 font-semibold">
+          {editingId ? "修改库存" : "新增库存"}
+        </h2>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="flex min-w-64 flex-1 flex-col gap-1 text-sm">
+            <span>搜索桌游</span>
+            <input
+              className="input input-bordered input-sm"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void runSearch();
+              }}
+              placeholder="输入名称后回车搜索"
+            />
+          </label>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void runSearch()}
+          >
+            搜索
+          </button>
+          <label className="flex min-w-56 flex-col gap-1 text-sm">
+            <span>选择桌游</span>
+            <select
+              className="select select-bordered select-sm"
+              value={gameId}
+              onChange={(event) => setGameId(event.target.value)}
+            >
+              <option value="">请选择</option>
+              {gameList.map((game) => (
+                <option key={game.id} value={game.id}>
+                  {game.schName}
+                </option>
+              ))}
+              {editingId && gameId ? (
+                <option value={gameId}>{gameId}</option>
+              ) : null}
+            </select>
+          </label>
+          <label className="flex w-24 flex-col gap-1 text-sm">
+            <span>数量</span>
+            <input
+              type="number"
+              min={0}
+              max={999}
+              className="input input-bordered input-sm"
+              value={quantity}
+              onChange={(event) => setQuantity(event.target.value)}
+            />
+          </label>
+          <label className="flex w-32 flex-col gap-1 text-sm">
+            <span>状态</span>
+            <select
+              className="select select-bordered select-sm"
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="available">可借</option>
+              <option value="unavailable">不可借</option>
+              <option value="damaged">损坏</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void save()}
+          >
+            {editingId ? "保存修改" : "添加库存"}
+          </button>
+          {editingId ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setEditingId("");
+                setGameId("");
+                setQuantity("1");
+              }}
+            >
+              取消
+            </button>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="rounded-box border border-base-300 bg-base-100">
+        {inventory.loading ? (
+          <p className="p-4 text-sm">正在加载…</p>
+        ) : inventory.error ? (
+          <p className="p-4 text-sm text-error">{inventory.error.message}</p>
+        ) : rows.length === 0 ? (
+          <p className="p-4 text-sm">这家店还没有库存记录。</p>
+        ) : (
+          <table className="table table-sm">
+            <thead>
+              <tr>
+                <th>桌游</th>
+                <th>数量</th>
+                <th>状态</th>
+                <th className="text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id}>
+                  <td>{row.boardGame?.schName ?? row.boardGame?.id}</td>
+                  <td>{row.quantity}</td>
+                  <td>{row.status}</td>
+                  <td className="text-right">
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost"
+                      onClick={() => editRow(row)}
+                    >
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-ghost text-error"
+                      onClick={() => void removeRow(row.id)}
+                    >
+                      <TrashIcon className="size-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </main>
+  );
+}

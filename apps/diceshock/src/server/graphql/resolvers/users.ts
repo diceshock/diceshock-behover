@@ -122,11 +122,21 @@ const updateRoleSchema = z.object({
   role: z.enum(["CUSTOMER", "MEMBER", "HOST", "STAFF", "ADMIN"]),
 });
 
+function boardGameCoverUrl(content: unknown): string | null {
+  if (!content || typeof content !== "object") return null;
+  const col = content as { sch_cover_url?: unknown; eng_cover_url?: unknown };
+  if (typeof col.sch_cover_url === "string" && col.sch_cover_url)
+    return col.sch_cover_url;
+  if (typeof col.eng_cover_url === "string" && col.eng_cover_url)
+    return col.eng_cover_url;
+  return null;
+}
 const ownedGameFilterSchema = z.object({
   searchWords: z.string().nullable().optional(),
   numOfPlayers: z.number().int().nullable().optional(),
   isBestNumOfPlayers: z.boolean().optional().default(false),
   tags: z.array(z.string()).optional().default([]),
+  storeId: z.string().nullable().optional(),
   pagination: z
     .object({
       offset: z.number().int().min(0).optional().default(0),
@@ -702,6 +712,25 @@ export const usersResolvers = {
         ? (input.numOfPlayers ?? undefined)
         : undefined;
 
+      const stockRows = input.storeId
+        ? await tdb.query.storeInventoryTable.findMany({
+            where: (i, { eq, and, gte }) =>
+              and(
+                eq(i.store_id, input.storeId as string),
+                eq(i.status, "available"),
+                gte(i.quantity, 1),
+              ),
+            columns: { board_game_id: true, quantity: true },
+          })
+        : [];
+      const stockMap = new Map<string, number>();
+      for (const row of stockRows) {
+        if (row.board_game_id)
+          stockMap.set(row.board_game_id, row.quantity ?? 0);
+      }
+      const stockedIds = [...stockMap.keys()];
+      if (input.storeId && stockedIds.length === 0) return [];
+
       const games = await tdb.query.boardGamesTable.findMany({
         where: (game, { like, or, and, eq }) =>
           and(
@@ -736,6 +765,15 @@ export const usersResolvers = {
             bestPlayerNum === undefined
               ? undefined
               : like(game.best_player_num, `%${bestPlayerNum}%`),
+            input.storeId
+              ? drizzle.sql`EXISTS (
+                  SELECT 1 FROM store_inventory si
+                  WHERE si.board_game_id = ${game.id}
+                    AND si.store_id = ${input.storeId}
+                    AND si.status = 'available'
+                    AND si.quantity > 0
+                )`
+              : undefined,
           ),
         limit,
         offset,
@@ -755,6 +793,9 @@ export const usersResolvers = {
           ? JSON.stringify(g.best_player_num)
           : null,
         content: g.content ? JSON.stringify(g.content) : null,
+        coverUrl: boardGameCoverUrl(g.content),
+        stock: input.storeId ? (stockMap.get(g.id) ?? null) : null,
+        stocks: [],
         removeDate: g.removeDate ? toIsoString(g.removeDate) : null,
       }));
     },
@@ -804,6 +845,19 @@ export const usersResolvers = {
 
       if (!game) return null;
 
+      const stockRows = await tdb.query.storeInventoryTable.findMany({
+        where: (i, { eq }) => eq(i.board_game_id, input.id),
+        with: { store: { columns: { id: true, name: true } } },
+      });
+      const stocks = stockRows
+        .filter((row) => row.status === "available" && (row.quantity ?? 0) > 0)
+        .map((row) => ({
+          storeId: row.store_id,
+          storeName: row.store?.name ?? "",
+          quantity: row.quantity ?? 0,
+          status: row.status ?? "available",
+        }));
+
       return {
         id: game.id,
         schName: game.sch_name,
@@ -817,6 +871,9 @@ export const usersResolvers = {
           ? JSON.stringify(game.best_player_num)
           : null,
         content: game.content ? JSON.stringify(game.content) : null,
+        coverUrl: boardGameCoverUrl(game.content),
+        stock: stocks.reduce((sum, row) => sum + row.quantity, 0),
+        stocks,
         removeDate: game.removeDate ? toIsoString(game.removeDate) : null,
       };
     },

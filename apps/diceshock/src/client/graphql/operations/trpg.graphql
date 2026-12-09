@@ -171,8 +171,8 @@ query TrpgRewardsAdmin {
   trpgStores(managed: true) { id name canReview }
   trpgRewards(managed: true) { id title description cover points stock active revision }
 }
-query TrpgMailboxAdmin($offset: Int = 0) {
-  trpgMail(managed: true, offset: $offset) { id kind message reply createdAt nickname }
+query TrpgMailboxAdmin($offset: Int = 0, $kind: String) {
+  trpgMail(managed: true, offset: $offset, kind: $kind) { id kind message reply createdAt nickname }
 }
 mutation SaveTrpgReward($input: TrpgRewardInput!) { saveTrpgReward(input: $input) { success } }
 mutation ConsumeTrpgVoucher($id: ID!, $storeId: ID!) { consumeTrpgVoucher(id: $id, storeId: $storeId) { success } }

@@ -1,0 +1,34 @@
+<view class="page games-page">
+  <view class="games-search">
+    <icon type="search" size="16" color="#6d7f73"/>
+    <input placeholder="搜索库存中的桌游" value="{{search}}" bindinput="inputSearch" bindconfirm="search" confirm-type="search"/>
+    <button wx:if="{{search}}" class="search-clear" bindtap="clearSearch" aria-label="清除搜索">×</button>
+  </view>
+
+  <view wx:if="{{pickMode}}" class="muted games-hint">选一款桌游，回到发起页继续。</view>
+
+  <view class="store-chips">
+    <button wx:for="{{storeChips}}" wx:key="id" class="chip {{storeId === item.id ? 'primary' : ''}}" data-id="{{item.id}}" bindtap="pickStore">{{item.name}}</button>
+  </view>
+
+  <view class="player-chips">
+    <button wx:for="{{playerChips}}" wx:key="key" class="chip {{player === item.key ? 'primary' : ''}}" data-key="{{item.key}}" bindtap="pickPlayer">{{item.label}}</button>
+  </view>
+
+  <view wx:if="{{error}}" class="error">{{error}}<button bindtap="ensureStores">重试</button></view>
+
+  <view wx:if="{{!busy && !games.length}}" class="empty">没有找到桌游，换个关键词或人数试试。</view>
+
+  <view class="game-grid">
+    <button wx:for="{{games}}" wx:key="id" class="game-tile" data-id="{{item.id}}" data-name="{{item.name}}" data-cover="{{item.coverUrl}}" bindtap="open">
+      <image wx:if="{{item.coverUrl}}" class="game-cover" src="{{item.coverUrl}}" mode="aspectFill" lazy-load data-id="{{item.id}}" binderror="onCoverError"/>
+      <view wx:else class="game-cover is-empty">{{item.initial}}</view>
+      <view class="game-name">{{item.name}}</view>
+      <view class="game-meta">{{item.playerText}}<text wx:if="{{item.bestText}}"> · {{item.bestText}}</text></view>
+      <view wx:if="{{item.stockText}}" class="game-stock">{{item.stockText}}</view>
+      <view wx:if="{{item.rating}}" class="game-rating">★ {{item.rating}}</view>
+    </button>
+  </view>
+
+  <button wx:if="{{hasMore}}" bindtap="more" loading="{{busy}}">加载更多</button>
+</view>

@@ -9,6 +9,7 @@ export const activeDashEditSchema = z.object({
     .optional()
     .or(z.literal("")),
   maxPlayers: z.number().int().min(0).max(100),
+  format: z.enum(["东风", "半庄"]).optional().or(z.literal("")),
   boardGameId: z.string().trim().max(100).optional().or(z.literal("")),
   content: z.string().trim().max(5000).optional().or(z.literal("")),
   isGame: z.boolean(),

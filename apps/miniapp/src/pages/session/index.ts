@@ -4,15 +4,23 @@ import {
   SessionDocument,
   WithdrawDocument,
 } from "../../graphql/__generated__/operations";
-import { graphql, token } from "../../services/client";
+import { graphql, mediaUrl, token } from "../../services/client";
 import type { StoreMedia } from "../../types/store-media";
 import { definePage, showModal } from "../../utils/page";
 import { type SessionView, sessionView } from "../../utils/session";
+
+type Participant = {
+  id: string;
+  nickname: string;
+  avatarUrl: string;
+  initial: string;
+};
 
 definePage({
   data: {
     session: null as SessionView | null,
     media: null as StoreMedia | null,
+    participants: [] as Participant[],
   },
   sessionId: "",
   onLoad(options: Record<string, string | undefined>) {
@@ -26,13 +34,19 @@ definePage({
     return this.run(() => this.load());
   },
   async load() {
-    const { trpgSession } = await graphql(SessionDocument, {
+    const { trpgSession, trpgParticipants } = await graphql(SessionDocument, {
       id: this.sessionId,
     });
     if (!this.disposed)
       this.setData({
         session: sessionView(trpgSession),
         media: (trpgSession.storeId && storeMedia[trpgSession.storeId]) || null,
+        participants: trpgParticipants.map((person) => ({
+          id: person.id,
+          nickname: person.nickname,
+          avatarUrl: mediaUrl(person.avatarUrl),
+          initial: person.nickname.slice(0, 1),
+        })),
       });
   },
   join() {
@@ -76,8 +90,14 @@ definePage({
     if (address) wx.setClipboardData({ data: address });
   },
   onShareAppMessage() {
+    const session = this.data.session;
+    const seats = session
+      ? session.confirmedCount >= session.minimum
+        ? "已成团"
+        : `还差 ${session.minimum - session.confirmedCount} 人成团`
+      : "";
     return {
-      title: this.data.session?.title || "骰子奇兵跑团",
+      title: session ? `${session.title} · ${seats}` : "骰子奇兵跑团",
       path: `/pages/session/index?id=${encodeURIComponent(this.sessionId)}`,
     };
   },
