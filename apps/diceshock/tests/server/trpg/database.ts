@@ -11,8 +11,11 @@ export function createDatabase() {
  CREATE TABLE stores (id TEXT PRIMARY KEY,code TEXT,name TEXT NOT NULL,address TEXT,is_active INTEGER,created_at INTEGER);
  CREATE TABLE tables (id TEXT PRIMARY KEY,name TEXT,store_id TEXT REFERENCES stores(id),capacity INTEGER,status TEXT,scope TEXT,type TEXT,description TEXT,code TEXT,create_at INTEGER,update_at INTEGER);
  CREATE TABLE user_membership_plans (id TEXT,user_id TEXT,plan_type TEXT,amount INTEGER,points INTEGER,note TEXT,order_id TEXT,start_date INTEGER NOT NULL DEFAULT 0,end_date INTEGER,create_at INTEGER,update_at INTEGER);
+ CREATE TABLE table_occupancy (id TEXT PRIMARY KEY,table_id TEXT,user_id TEXT,temp_id TEXT,seats INTEGER,status TEXT,start_at INTEGER,end_at INTEGER,settled_at INTEGER,pricing_snapshot_id TEXT,final_price INTEGER,final_points INTEGER,settled_price INTEGER,settled_points INTEGER,note TEXT);
+ CREATE TABLE mahjong_registrations (id TEXT PRIMARY KEY,user_id TEXT NOT NULL UNIQUE,phone TEXT NOT NULL,gsz_id INTEGER,gsz_name TEXT,gsz_synced INTEGER NOT NULL DEFAULT 0,gsz_error TEXT,gsz_synced_at INTEGER,registered_at INTEGER);
+ CREATE TABLE user_business_card (id TEXT PRIMARY KEY,share_phone INTEGER DEFAULT 0,wechat TEXT,qq TEXT,custom_content TEXT,create_at INTEGER,update_at INTEGER);
  CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER);
- CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT,provider TEXT,providerAccountId TEXT,PRIMARY KEY(provider,providerAccountId));
+ CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,PRIMARY KEY(provider,providerAccountId));
  `);
   sqlite.exec(
     readFileSync(

@@ -28,8 +28,9 @@ import { and, eq, ne } from "drizzle-orm";
 
 const ROLE_PRIORITY: Record<string, number> = {
   customer: 0,
-  staff: 1,
-  admin: 2,
+  host: 1,
+  staff: 2,
+  admin: 3,
 };
 
 export const ADMIN_PHONES_KV_KEY = "admin_phones";
@@ -275,6 +276,36 @@ async function mergeUsersInto(
 // ---------------------------------------------------------------------------
 // Phone-based merge
 // ---------------------------------------------------------------------------
+
+/**
+ * Merge one known account into another (used by the miniapp phone login when
+ * the bound WeChat account is not the member that owns the verified phone).
+ * All data and accounts move to `targetUserId`, and the strongest role wins.
+ */
+export async function mergeUserInto(
+  DB: D1Database,
+  targetUserId: string,
+  sourceUserId: string,
+): Promise<MergeResult> {
+  if (targetUserId === sourceUserId)
+    return { merged: false, mergedUserIds: [], role: "customer" };
+
+  const { mergedUserIds, highestRole } = await mergeUsersInto(
+    DB,
+    targetUserId,
+    [sourceUserId],
+  );
+  await db(DB)
+    .update(users)
+    .set({ role: highestRole as UserRole })
+    .where(eq(users.id, targetUserId));
+
+  return {
+    merged: mergedUserIds.length > 0,
+    mergedUserIds,
+    role: highestRole,
+  };
+}
 
 /**
  * Merge all accounts sharing the given phone number into `targetUserId`.

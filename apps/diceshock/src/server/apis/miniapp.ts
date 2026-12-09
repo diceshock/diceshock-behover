@@ -34,11 +34,13 @@ miniappRoutes.post("/verify", async (c) => {
     .object({
       code,
       phoneCode: code,
-      nickname: z.string().trim().min(1).max(24),
+      // New clients omit the nickname (a guest one is generated); accept it
+      // for older clients that still send it.
+      nickname: z.string().trim().min(1).max(24).optional(),
     })
     .safeParse(await c.req.json().catch(() => null));
   if (!input.success)
-    throw new HTTPException(400, { message: "请填写昵称并验证手机号" });
+    throw new HTTPException(400, { message: "请验证手机号后登录" });
   return c.json(
     await miniappVerify(
       c.env,
