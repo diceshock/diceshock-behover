@@ -27,7 +27,9 @@ function setQrCookie(c: Context<HonoCtxEnv>, qrId: string, token: string) {
     httpOnly: true,
     sameSite: "Lax",
     path: "/api/qr-login",
-    maxAge: QR_TTL,
+    // Slightly longer than the QR itself so a confirmation near the deadline
+    // is not lost while waiting for the next poll.
+    maxAge: QR_TTL + 30,
     secure: isSecure(c),
   });
 }
@@ -56,10 +58,11 @@ qrLoginRoutes.post("/create", async (c) => {
   const qrId = nanoid(24);
   const kvKey = `${KV_PREFIX}${qrId}`;
   const creatorToken = crypto.randomUUID();
+  const expiresAt = Date.now() + QR_TTL * 1000;
 
   await c.env.KV.put(
     kvKey,
-    JSON.stringify({ status: "pending", creatorToken }),
+    JSON.stringify({ status: "pending", creatorToken, expiresAt }),
     {
       expirationTtl: QR_TTL,
     },
@@ -88,10 +91,17 @@ qrLoginRoutes.post("/confirm", async (c) => {
   const data = JSON.parse(raw) as {
     status: string;
     creatorToken?: string;
+    expiresAt?: number;
   };
   if (data.status !== "pending") {
     return c.json({ message: "二维码已被使用" }, 409);
   }
+
+  // Keep the original absolute expiry: re-writing the KV entry must not
+  // extend the login window beyond the QR's original lifetime.
+  const expiresAt = data.expiresAt ?? Date.now() + QR_TTL * 1000;
+  const remainingMs = expiresAt - Date.now();
+  if (remainingMs <= 0) return c.json({ message: "二维码已过期" }, 410);
 
   // Verify user has a dash-eligible role
   const tdb = db(c.env.DB);
@@ -109,10 +119,11 @@ qrLoginRoutes.post("/confirm", async (c) => {
     JSON.stringify({
       status: "confirmed",
       creatorToken: data.creatorToken,
+      expiresAt,
       userId: user.id,
       confirmToken,
     }),
-    { expirationTtl: QR_TTL },
+    { expirationTtl: Math.max(1, Math.ceil(remainingMs / 1000)) },
   );
 
   return c.json({ ok: true, role: user.role });
@@ -132,11 +143,14 @@ qrLoginRoutes.get("/status", async (c) => {
   const data = JSON.parse(raw) as {
     status: string;
     creatorToken?: string;
+    expiresAt?: number;
     userId?: string;
     confirmToken?: string;
   };
   if (!qrCookieMatches(c, qrId, data))
     return c.json({ message: "登录凭证无效" }, 403);
+  if (data.expiresAt && data.expiresAt <= Date.now())
+    return c.json({ status: "expired" });
 
   if (data.status === "pending") return c.json({ status: "pending" });
 
@@ -167,11 +181,14 @@ qrLoginRoutes.post("/exchange", async (c) => {
   const data = JSON.parse(raw) as {
     status: string;
     creatorToken?: string;
+    expiresAt?: number;
     userId?: string;
     confirmToken?: string;
   };
   if (!qrCookieMatches(c, body.qrId, data))
     return c.json({ message: "登录凭证无效" }, 403);
+  if (data.expiresAt && data.expiresAt <= Date.now())
+    return c.json({ message: "二维码已过期" }, 410);
   if (data.status !== "confirmed" || data.confirmToken !== body.confirmToken) {
     return c.json({ message: "确认凭证无效" }, 403);
   }

@@ -1,4 +1,4 @@
-import { mergeTrpgAccount } from "../services/trpg/mergeAccount";
+import { trpgMergeStatements } from "../services/trpg/mergeAccount";
 /**
  * Account merge system.
  *
@@ -28,14 +28,8 @@ import db, {
   userPreferencesTable,
   users,
 } from "@lib/db";
-import { and, eq, ne, sql } from "drizzle-orm";
-
-const ROLE_PRIORITY: Record<string, number> = {
-  customer: 0,
-  host: 1,
-  staff: 2,
-  admin: 3,
-};
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { rolePriority } from "./rolePriority";
 
 export const ADMIN_PHONES_KV_KEY = "admin_phones";
 
@@ -58,126 +52,353 @@ async function mergeUsersInto(
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
   const d = db(DB);
   const mergedUserIds: string[] = [];
-  let highestRole = "customer";
 
-  // Get target's current role
   const targetUser = await d.query.users.findFirst({
     where: (u, { eq }) => eq(u.id, targetUserId),
-    columns: { role: true },
+    columns: { role: true, disabled: true },
   });
-  if (targetUser?.role) {
-    highestRole = targetUser.role;
+  if (!targetUser || targetUser.disabled)
+    throw new Error("目标账号已停用，不能参与账号合并");
+  let highestRole: string = targetUser.role ?? "customer";
+
+  if (sourceUserIds.length === 0) return { mergedUserIds: [], highestRole };
+
+  const sourceUsers = await d
+    .select({
+      id: users.id,
+      role: users.role,
+      disabled: users.disabled,
+    })
+    .from(users)
+    .where(inArray(users.id, sourceUserIds));
+  if (sourceUsers.length !== sourceUserIds.length)
+    throw new Error("待合并账号不存在");
+  if (sourceUsers.some((user) => user.disabled))
+    throw new Error("停用账号不能参与账号合并");
+  for (const source of sourceUsers) {
+    if (rolePriority(source.role) > rolePriority(highestRole))
+      highestRole = source.role;
   }
 
-  if (sourceUserIds.length === 0) {
-    return { mergedUserIds: [], highestRole };
-  }
-
-  // Get target's info and business card for field merging
   const targetInfo = await d.query.userInfoTable.findFirst({
     where: (ui, { eq }) => eq(ui.id, targetUserId),
   });
   const targetCard = await d.query.userBusinessCardTable.findFirst({
     where: (bc, { eq }) => eq(bc.id, targetUserId),
   });
-
-  // Check if target already has mahjong registration
   const targetMahjong = await d.query.mahjongRegistrationsTable.findFirst({
     where: (mr, { eq }) => eq(mr.user_id, targetUserId),
+    columns: { user_id: true },
   });
+  const targetCredential = await d.query.userCredentialsTable.findFirst({
+    where: (cred, { eq }) => eq(cred.user_id, targetUserId),
+    columns: { user_id: true },
+  });
+  const targetAccounts = await d
+    .select({
+      provider: accounts.provider,
+      providerAccountId: accounts.providerAccountId,
+    })
+    .from(accounts)
+    .where(eq(accounts.userId, targetUserId));
+  const targetActiveIds = new Set(
+    (
+      await d
+        .select({ active_id: activeRegistrationsTable.active_id })
+        .from(activeRegistrationsTable)
+        .where(eq(activeRegistrationsTable.user_id, targetUserId))
+    ).map((row) => row.active_id),
+  );
 
-  // Track cumulative points for multi-source merges
-  let runningPoints = targetInfo?.points ?? 0;
+  const sourceInfos = await d
+    .select()
+    .from(userInfoTable)
+    .where(inArray(userInfoTable.id, sourceUserIds));
+  const sourceCards = await d
+    .select()
+    .from(userBusinessCardTable)
+    .where(inArray(userBusinessCardTable.id, sourceUserIds));
+  const sourceMahjong = await d
+    .select({ user_id: mahjongRegistrationsTable.user_id })
+    .from(mahjongRegistrationsTable)
+    .where(inArray(mahjongRegistrationsTable.user_id, sourceUserIds));
+  const sourceAccounts = await d
+    .select({
+      userId: accounts.userId,
+      provider: accounts.provider,
+      providerAccountId: accounts.providerAccountId,
+    })
+    .from(accounts)
+    .where(inArray(accounts.userId, sourceUserIds));
+  const sourceCredentials = await d
+    .select({ user_id: userCredentialsTable.user_id })
+    .from(userCredentialsTable)
+    .where(inArray(userCredentialsTable.user_id, sourceUserIds));
+  const sourceActiveRegs = await d
+    .select({
+      id: activeRegistrationsTable.id,
+      user_id: activeRegistrationsTable.user_id,
+      active_id: activeRegistrationsTable.active_id,
+    })
+    .from(activeRegistrationsTable)
+    .where(inArray(activeRegistrationsTable.user_id, sourceUserIds));
+
+  const info = targetInfo ? { ...targetInfo } : null;
+  let card = targetCard ? { ...targetCard } : null;
+  let hasMahjong = Boolean(targetMahjong);
+  let hasCredential = Boolean(targetCredential);
+  let infoChanged = false;
+  let runningPoints = info?.points ?? 0;
+  const targetAccountKeys = new Set(
+    targetAccounts.map((a) => `${a.provider}:${a.providerAccountId}`),
+  );
+
+  // Every write is collected first and executed in one D1 batch, so a failure
+  // cannot leave a half-migrated account (the previous implementation awaited
+  // each statement separately).
+  type BatchStatement = Parameters<typeof d.batch>[0][number];
+  const statements: BatchStatement[] = [];
+  const push = (statement: BatchStatement) => statements.push(statement);
 
   for (const sourceUserId of sourceUserIds) {
     console.log("[mergeUsersInto] merging", sourceUserId, "→", targetUserId);
-    // Get source user role
-    const sourceUser = await d.query.users.findFirst({
-      where: (u, { eq }) => eq(u.id, sourceUserId),
-      columns: { role: true },
-    });
-    if (sourceUser?.role) {
-      if (
-        (ROLE_PRIORITY[sourceUser.role] ?? 0) >
-        (ROLE_PRIORITY[highestRole] ?? 0)
-      ) {
-        highestRole = sourceUser.role;
+
+    // a. Move accounts → targetUserId (handle PK conflicts)
+    for (const account of sourceAccounts.filter(
+      (a) => a.userId === sourceUserId,
+    )) {
+      const key = `${account.provider}:${account.providerAccountId}`;
+      if (targetAccountKeys.has(key)) {
+        push(
+          d
+            .delete(accounts)
+            .where(
+              and(
+                eq(accounts.userId, sourceUserId),
+                eq(accounts.provider, account.provider),
+                eq(accounts.providerAccountId, account.providerAccountId),
+              ),
+            ),
+        );
+      } else {
+        targetAccountKeys.add(key);
+      }
+    }
+    push(
+      d
+        .update(accounts)
+        .set({ userId: targetUserId })
+        .where(eq(accounts.userId, sourceUserId)),
+    );
+
+    // b. Move table_occupancy
+    push(
+      d
+        .update(tableOccupancyTable)
+        .set({ user_id: targetUserId })
+        .where(eq(tableOccupancyTable.user_id, sourceUserId)),
+    );
+
+    // c. Move membership plans
+    push(
+      d
+        .update(userMembershipPlansTable)
+        .set({ user_id: targetUserId })
+        .where(eq(userMembershipPlansTable.user_id, sourceUserId)),
+    );
+
+    // d. Move mahjong registration; later sources are dropped when the target
+    // already has one (user_id is unique).
+    if (sourceMahjong.some((row) => row.user_id === sourceUserId)) {
+      if (hasMahjong) {
+        push(
+          d
+            .delete(mahjongRegistrationsTable)
+            .where(eq(mahjongRegistrationsTable.user_id, sourceUserId)),
+        );
+      } else {
+        push(
+          d
+            .update(mahjongRegistrationsTable)
+            .set({ user_id: targetUserId })
+            .where(eq(mahjongRegistrationsTable.user_id, sourceUserId)),
+        );
+        hasMahjong = true;
       }
     }
 
-    // a. Move accounts → targetUserId (handle PK conflicts)
-    // PK is (provider, providerAccountId), so delete source duplicates first
-    const targetAccounts = await d
-      .select({
-        provider: accounts.provider,
-        providerAccountId: accounts.providerAccountId,
-      })
-      .from(accounts)
-      .where(eq(accounts.userId, targetUserId));
-
-    const sourceAccts = await d
-      .select({
-        provider: accounts.provider,
-        providerAccountId: accounts.providerAccountId,
-      })
-      .from(accounts)
-      .where(eq(accounts.userId, sourceUserId));
-
-    // Find conflicting accounts (same provider+providerAccountId on both users)
-    const targetKeys = new Set(
-      targetAccounts.map((a) => `${a.provider}:${a.providerAccountId}`),
-    );
-    const conflicting = sourceAccts.filter((a) =>
-      targetKeys.has(`${a.provider}:${a.providerAccountId}`),
-    );
-
-    // Delete source accounts that would conflict (target already has them)
-    for (const c of conflicting) {
-      await d
-        .delete(accounts)
-        .where(
-          and(
-            eq(accounts.userId, sourceUserId),
-            eq(accounts.provider, c.provider),
-            eq(accounts.providerAccountId, c.providerAccountId),
-          ),
+    // e. Merge business card (fill missing; move once, then merge fields)
+    const sourceCard = sourceCards.find((row) => row.id === sourceUserId);
+    if (sourceCard) {
+      if (card) {
+        const cardUpdates: {
+          wechat?: string | null;
+          qq?: string | null;
+          custom_content?: string | null;
+        } = {};
+        if (!card.wechat && sourceCard.wechat) {
+          cardUpdates.wechat = sourceCard.wechat;
+          card.wechat = sourceCard.wechat;
+        }
+        if (!card.qq && sourceCard.qq) {
+          cardUpdates.qq = sourceCard.qq;
+          card.qq = sourceCard.qq;
+        }
+        if (!card.custom_content && sourceCard.custom_content) {
+          cardUpdates.custom_content = sourceCard.custom_content;
+          card.custom_content = sourceCard.custom_content;
+        }
+        if (Object.keys(cardUpdates).length > 0)
+          push(
+            d
+              .update(userBusinessCardTable)
+              .set(cardUpdates)
+              .where(eq(userBusinessCardTable.id, targetUserId)),
+          );
+        push(
+          d
+            .delete(userBusinessCardTable)
+            .where(eq(userBusinessCardTable.id, sourceUserId)),
         );
+      } else {
+        push(
+          d
+            .update(userBusinessCardTable)
+            .set({ id: targetUserId })
+            .where(eq(userBusinessCardTable.id, sourceUserId)),
+        );
+        card = { ...sourceCard, id: targetUserId };
+      }
     }
-    if (conflicting.length > 0) {
-      console.log("[mergeUsersInto] resolved PK conflicts:", conflicting);
+
+    // f. Move TRPG registrations, host sessions, access and tokens.
+    for (const statement of trpgMergeStatements(
+      d,
+      sourceUserId,
+      targetUserId,
+    )) {
+      push(statement as BatchStatement);
     }
 
-    // Now safely move remaining source accounts to target
-    await d
-      .update(accounts)
-      .set({ userId: targetUserId })
-      .where(eq(accounts.userId, sourceUserId));
+    // g. Move player-organized actives and their registrations.
+    for (const registration of sourceActiveRegs.filter(
+      (row) => row.user_id === sourceUserId,
+    )) {
+      if (targetActiveIds.has(registration.active_id)) {
+        push(
+          d
+            .delete(activeRegistrationsTable)
+            .where(eq(activeRegistrationsTable.id, registration.id)),
+        );
+      } else {
+        push(
+          d
+            .update(activeRegistrationsTable)
+            .set({ user_id: targetUserId })
+            .where(eq(activeRegistrationsTable.id, registration.id)),
+        );
+        targetActiveIds.add(registration.active_id);
+      }
+    }
+    push(
+      d
+        .update(activesTable)
+        .set({ creator_id: targetUserId })
+        .where(eq(activesTable.creator_id, sourceUserId)),
+    );
 
-    // b. Move table_occupancy
-    await d
-      .update(tableOccupancyTable)
-      .set({ user_id: targetUserId })
-      .where(eq(tableOccupancyTable.user_id, sourceUserId));
-
-    // c. Move membership plans
-    await d
-      .update(userMembershipPlansTable)
-      .set({ user_id: targetUserId })
-      .where(eq(userMembershipPlansTable.user_id, sourceUserId));
-
-    // d. Move mahjong registration (if target doesn't have one)
-    if (!targetMahjong) {
-      await d
-        .update(mahjongRegistrationsTable)
+    // h. Keep in-app notifications.
+    push(
+      d
+        .update(userNotificationsTable)
         .set({ user_id: targetUserId })
-        .where(eq(mahjongRegistrationsTable.user_id, sourceUserId));
-    } else {
-      await d
-        .delete(mahjongRegistrationsTable)
-        .where(eq(mahjongRegistrationsTable.user_id, sourceUserId));
+        .where(eq(userNotificationsTable.user_id, sourceUserId)),
+    );
+
+    // i. Password credentials: keep the target's if both exist.
+    if (sourceCredentials.some((row) => row.user_id === sourceUserId)) {
+      if (hasCredential) {
+        push(
+          d
+            .delete(userCredentialsTable)
+            .where(eq(userCredentialsTable.user_id, sourceUserId)),
+        );
+      } else {
+        push(
+          d
+            .update(userCredentialsTable)
+            .set({ user_id: targetUserId })
+            .where(eq(userCredentialsTable.user_id, sourceUserId)),
+        );
+        hasCredential = true;
+      }
     }
 
-    // f. Move badges (table may not exist in some environments)
+    // j. Merge user_info fields (fill missing on target, sum points).
+    const sourceInfo = sourceInfos.find((row) => row.id === sourceUserId);
+    if (info && sourceInfo) {
+      if (!info.nickname && sourceInfo.nickname) {
+        info.nickname = sourceInfo.nickname;
+        infoChanged = true;
+      }
+      if (!info.avatar_url && sourceInfo.avatar_url) {
+        info.avatar_url = sourceInfo.avatar_url;
+        infoChanged = true;
+      }
+      if (!info.preferred_store_id && sourceInfo.preferred_store_id) {
+        info.preferred_store_id = sourceInfo.preferred_store_id;
+        infoChanged = true;
+      }
+      if (!info.preferred_locale && sourceInfo.preferred_locale) {
+        info.preferred_locale = sourceInfo.preferred_locale;
+        infoChanged = true;
+      }
+      if (sourceInfo.points && sourceInfo.points > 0) {
+        runningPoints += sourceInfo.points;
+        info.points = runningPoints;
+        infoChanged = true;
+      }
+    }
+
+    // k. Disable the source account and remove its profile. The old JWT is
+    // rejected by currentAccount() and the middleware will not recreate it.
+    push(
+      d
+        .update(users)
+        .set({ name: "[merged]", role: "customer", disabled: true })
+        .where(eq(users.id, sourceUserId)),
+    );
+    push(d.delete(userInfoTable).where(eq(userInfoTable.id, sourceUserId)));
+
+    mergedUserIds.push(sourceUserId);
+  }
+
+  if (info && infoChanged)
+    push(
+      d
+        .update(userInfoTable)
+        .set({
+          nickname: info.nickname,
+          avatar_url: info.avatar_url,
+          preferred_store_id: info.preferred_store_id,
+          preferred_locale: info.preferred_locale,
+          points: runningPoints,
+        })
+        .where(eq(userInfoTable.id, targetUserId)),
+    );
+  if (highestRole !== targetUser.role)
+    push(
+      d
+        .update(users)
+        .set({ role: highestRole as UserRole })
+        .where(eq(users.id, targetUserId)),
+    );
+
+  await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
+
+  // Nice-to-have tables are merged after the critical transaction; they may be
+  // absent in older environments and must not abort the account move.
+  for (const sourceUserId of sourceUserIds) {
     try {
       await d
         .update(userBadgesTable)
@@ -186,8 +407,6 @@ async function mergeUsersInto(
     } catch {
       // user_badges table may not be migrated yet
     }
-
-    // g. Move preferences (table may not exist in some environments)
     try {
       await d
         .update(userPreferencesTable)
@@ -196,127 +415,6 @@ async function mergeUsersInto(
     } catch {
       // user_preferences table may not be migrated yet
     }
-
-    // h. Merge user_info fields (fill missing on target)
-    if (targetInfo) {
-      const sourceInfo = await d.query.userInfoTable.findFirst({
-        where: (ui, { eq }) => eq(ui.id, sourceUserId),
-      });
-      if (sourceInfo) {
-        const updates: Record<string, string | number | null> = {};
-        if (!targetInfo.nickname && sourceInfo.nickname)
-          updates.nickname = sourceInfo.nickname;
-        if (!targetInfo.avatar_url && sourceInfo.avatar_url)
-          updates.avatar_url = sourceInfo.avatar_url;
-        if (!targetInfo.preferred_store_id && sourceInfo.preferred_store_id)
-          updates.preferred_store_id = sourceInfo.preferred_store_id;
-        if (!targetInfo.preferred_locale && sourceInfo.preferred_locale)
-          updates.preferred_locale = sourceInfo.preferred_locale;
-        // Points: sum them using running total for multi-source correctness
-        if (sourceInfo.points && sourceInfo.points > 0) {
-          runningPoints += sourceInfo.points;
-          updates.points = runningPoints;
-        }
-        if (Object.keys(updates).length > 0) {
-          await d
-            .update(userInfoTable)
-            .set(updates)
-            .where(eq(userInfoTable.id, targetUserId));
-        }
-      }
-    }
-
-    // i. Merge business card (fill missing)
-    if (!targetCard) {
-      const sourceCard = await d.query.userBusinessCardTable.findFirst({
-        where: (bc, { eq }) => eq(bc.id, sourceUserId),
-      });
-      if (sourceCard) {
-        await d
-          .update(userBusinessCardTable)
-          .set({ id: targetUserId })
-          .where(eq(userBusinessCardTable.id, sourceUserId));
-      }
-    } else {
-      const sourceCard = await d.query.userBusinessCardTable.findFirst({
-        where: (bc, { eq }) => eq(bc.id, sourceUserId),
-      });
-      if (sourceCard) {
-        const cardUpdates: Record<string, string | null> = {};
-        if (!targetCard.wechat && sourceCard.wechat)
-          cardUpdates.wechat = sourceCard.wechat;
-        if (!targetCard.qq && sourceCard.qq) cardUpdates.qq = sourceCard.qq;
-        if (!targetCard.custom_content && sourceCard.custom_content)
-          cardUpdates.custom_content = sourceCard.custom_content;
-        if (Object.keys(cardUpdates).length > 0) {
-          await d
-            .update(userBusinessCardTable)
-            .set(cardUpdates)
-            .where(eq(userBusinessCardTable.id, targetUserId));
-        }
-        await d
-          .delete(userBusinessCardTable)
-          .where(eq(userBusinessCardTable.id, sourceUserId));
-      }
-    }
-
-    await mergeTrpgAccount(d, sourceUserId, targetUserId);
-
-    // k. Move player-organized actives and their registrations. The unique
-    // (active_id, user_id) index means a shared registration must be resolved
-    // before the user_id update.
-    await d.delete(activeRegistrationsTable).where(
-      and(
-        eq(activeRegistrationsTable.user_id, sourceUserId),
-        sql`EXISTS (
-            SELECT 1 FROM active_registrations other
-            WHERE other.user_id = ${targetUserId}
-              AND other.active_id = ${activeRegistrationsTable.active_id}
-          )`,
-      ),
-    );
-    await d
-      .update(activeRegistrationsTable)
-      .set({ user_id: targetUserId })
-      .where(eq(activeRegistrationsTable.user_id, sourceUserId));
-    await d
-      .update(activesTable)
-      .set({ creator_id: targetUserId })
-      .where(eq(activesTable.creator_id, sourceUserId));
-
-    // l. Keep in-app notifications with the surviving account.
-    await d
-      .update(userNotificationsTable)
-      .set({ user_id: targetUserId })
-      .where(eq(userNotificationsTable.user_id, sourceUserId));
-
-    // m. Password credentials: keep the target's if both exist, otherwise
-    // move the source's so a merged account can still use account/password.
-    const targetCredential = await d.query.userCredentialsTable.findFirst({
-      where: (cred, { eq }) => eq(cred.user_id, targetUserId),
-      columns: { user_id: true },
-    });
-    if (targetCredential) {
-      await d
-        .delete(userCredentialsTable)
-        .where(eq(userCredentialsTable.user_id, sourceUserId));
-    } else {
-      await d
-        .update(userCredentialsTable)
-        .set({ user_id: targetUserId })
-        .where(eq(userCredentialsTable.user_id, sourceUserId));
-    }
-
-    // n. Disable source user
-    await d
-      .update(users)
-      .set({ name: "[merged]", role: "customer" })
-      .where(eq(users.id, sourceUserId));
-
-    // Clean up source user_info
-    await d.delete(userInfoTable).where(eq(userInfoTable.id, sourceUserId));
-
-    mergedUserIds.push(sourceUserId);
   }
 
   return { mergedUserIds, highestRole };
@@ -339,12 +437,26 @@ export async function mergeUserInto(
   if (targetUserId === sourceUserId)
     return { merged: false, mergedUserIds: [], role: "customer" };
 
+  const d = db(DB);
+  const [target, source] = await Promise.all([
+    d.query.users.findFirst({
+      where: (u, { eq }) => eq(u.id, targetUserId),
+      columns: { disabled: true },
+    }),
+    d.query.users.findFirst({
+      where: (u, { eq }) => eq(u.id, sourceUserId),
+      columns: { disabled: true },
+    }),
+  ]);
+  if (!target || target.disabled || !source || source.disabled)
+    throw new Error("停用账号不能参与账号合并");
+
   const { mergedUserIds, highestRole } = await mergeUsersInto(
     DB,
     targetUserId,
     [sourceUserId],
   );
-  await db(DB)
+  await d
     .update(users)
     .set({ role: highestRole as UserRole })
     .where(eq(users.id, targetUserId));
@@ -368,23 +480,31 @@ export async function mergeByPhone(
 ): Promise<MergeResult> {
   const d = db(DB);
 
-  // Find all other users with the same phone
+  // Find all other enabled users with the same phone. Disabled accounts must
+  // never be merged in: their highest role would otherwise be inherited.
   const sourceInfos = await d
     .select({ id: userInfoTable.id })
     .from(userInfoTable)
+    .innerJoin(users, eq(users.id, userInfoTable.id))
     .where(
-      and(eq(userInfoTable.phone, phone), ne(userInfoTable.id, targetUserId)),
+      and(
+        eq(userInfoTable.phone, phone),
+        sql`${userInfoTable.id} <> ${targetUserId}`,
+        eq(users.disabled, false),
+      ),
     );
 
   // Also find via account table (SMS provider)
   const sourceAccounts = await d
     .select({ userId: accounts.userId })
     .from(accounts)
+    .innerJoin(users, eq(users.id, accounts.userId))
     .where(
       and(
         eq(accounts.provider, "SMS"),
         eq(accounts.providerAccountId, phone),
-        ne(accounts.userId, targetUserId),
+        sql`${accounts.userId} <> ${targetUserId}`,
+        eq(users.disabled, false),
       ),
     );
 
@@ -486,8 +606,18 @@ export async function mergeByUnionid(
   //   - If that original user != target → merge
 
   const sourceUserIds = [...sourceUserIdSet];
+  const enabledSourceUsers =
+    sourceUserIds.length > 0
+      ? await d
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(inArray(users.id, sourceUserIds), eq(users.disabled, false)),
+          )
+      : [];
+  const enabledSourceUserIds = enabledSourceUsers.map((user) => user.id);
 
-  if (sourceUserIds.length === 0) {
+  if (enabledSourceUserIds.length === 0) {
     // Nothing to merge — just ensure KV points to target
     await KV.put(`unionid:${unionid}`, targetUserId, {
       expirationTtl: 86400 * 365,
@@ -505,14 +635,14 @@ export async function mergeByUnionid(
 
   console.log("[mergeByUnionid] merging", {
     targetUserId: targetUserId.slice(-8),
-    sourceUserIds: sourceUserIds.map((id) => id.slice(-8)),
+    sourceUserIds: enabledSourceUserIds.map((id) => id.slice(-8)),
     unionid: unionid.slice(0, 8),
   });
 
   const { mergedUserIds, highestRole } = await mergeUsersInto(
     DB,
     targetUserId,
-    sourceUserIds,
+    enabledSourceUserIds,
   );
 
   // After unionid merge, check if target has a phone → resolve admin role

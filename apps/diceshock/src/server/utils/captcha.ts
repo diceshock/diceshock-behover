@@ -101,19 +101,22 @@ async function callVerifyCaptcha(
  * @param env Worker 环境变量（含 ALIBABA_CLOUD_ACCESS_KEY_ID/SECRET）
  * @param captchaVerifyParam 前端验证码 SDK 返回的 captchaVerifyParam
  * @param sceneId 阿里云验证码场景 ID
+ * @param options failClosed: 登录强制验证码时，凭据缺失或远端异常一律拒绝
  */
 export async function verifyCaptchaToken(
   env: Record<string, unknown>,
   captchaVerifyParam: string,
   sceneId: string,
+  options: { failClosed?: boolean } = {},
 ): Promise<boolean> {
+  const failClosed = options.failClosed === true;
   const accessKeyId = env.ALIBABA_CLOUD_ACCESS_KEY_ID as string | undefined;
   const accessKeySecret = env.ALIBABA_CLOUD_ACCESS_KEY_SECRET as
     | string
     | undefined;
 
-  // 未配置凭据时放行，避免阻塞登录
-  if (!accessKeyId || !accessKeySecret) return true;
+  // 未配置凭据时，按调用方策略放行或拒绝
+  if (!accessKeyId || !accessKeySecret) return !failClosed;
   if (!captchaVerifyParam) return false;
 
   try {
@@ -125,7 +128,7 @@ export async function verifyCaptchaToken(
     );
   } catch (err) {
     console.error("[captcha] verify failed", err);
-    // 校验服务异常时放行，避免阻塞用户
-    return true;
+    // 登录强制验证码时必须拒绝；其他调用方保持原有放行策略
+    return !failClosed;
   }
 }

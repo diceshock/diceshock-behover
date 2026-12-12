@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import { customAlphabet } from "nanoid/non-secure";
 import { subject, verifiedPhone } from "../providers/wechatMiniapp";
 import { mergeByPhone, mergeUserInto } from "../utils/phoneMerge";
+import { rolePriority } from "../utils/rolePriority";
 
 type Env = Pick<
   Cloudflare.Env,
@@ -16,13 +17,6 @@ const tokenPrefix = "dsmini_";
 const storedPrefix = "ds-miniapp:";
 const guestSuffix = customAlphabet("0123456789", 4);
 const genGuestNickname = () => `游客${guestSuffix()}`;
-const ROLE_RANK: Record<string, number> = {
-  admin: 5,
-  staff: 4,
-  host: 3,
-  member: 2,
-  customer: 1,
-};
 
 type PhoneMember = {
   id: string;
@@ -38,7 +32,7 @@ type PhoneMember = {
 function pickPhoneMember(members: PhoneMember[]): PhoneMember {
   return [...members].sort(
     (a, b) =>
-      (ROLE_RANK[b.role] ?? 0) - (ROLE_RANK[a.role] ?? 0) ||
+      rolePriority(b.role) - rolePriority(a.role) ||
       (b.points ?? 0) - (a.points ?? 0) ||
       (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0),
   )[0];
@@ -136,34 +130,27 @@ export async function miniappVerify(
   if (linked?.disabled)
     throw new HTTPException(403, { message: "账号已停用，请联系店员" });
 
+  // Any disabled account sharing the phone blocks the merge: otherwise a
+  // normal customer could inherit a disabled admin/staff role during merge.
   const phoneMembers = await d
     .select({
       id: users.id,
       role: users.role,
+      disabled: users.disabled,
       points: userInfoTable.points,
       createdAt: userInfoTable.create_at,
     })
     .from(userInfoTable)
     .innerJoin(users, eq(users.id, userInfoTable.id))
-    .where(and(eq(userInfoTable.phone, phone), eq(users.disabled, false)))
+    .where(eq(userInfoTable.phone, phone))
     .all();
-
-  // A phone that only belongs to disabled accounts must not be reused.
-  const disabledPhone =
-    phoneMembers.length === 0
-      ? await d
-          .select({ id: userInfoTable.id })
-          .from(userInfoTable)
-          .innerJoin(users, eq(users.id, userInfoTable.id))
-          .where(and(eq(userInfoTable.phone, phone), eq(users.disabled, true)))
-          .get()
-      : undefined;
-  if (disabledPhone)
+  if (phoneMembers.some((member) => member.disabled))
     throw new HTTPException(403, { message: "账号已停用，请联系店员" });
+  const enabledPhoneMembers = phoneMembers.filter((member) => !member.disabled);
 
   let targetId: string;
-  if (phoneMembers.length > 0) {
-    targetId = pickPhoneMember(phoneMembers).id;
+  if (enabledPhoneMembers.length > 0) {
+    targetId = pickPhoneMember(enabledPhoneMembers).id;
     if (linked && linked.id !== targetId)
       await mergeUserInto(env.DB, targetId, linked.id);
     await mergeByPhone(env.DB, env.KV, targetId, phone);
