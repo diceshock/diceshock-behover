@@ -9,12 +9,12 @@ import { and, eq, like, sql } from "drizzle-orm";
 
 // D1 batch is transactional: preserve the strongest registration before moving
 // identity references, and revoke source tokens as part of the same transaction.
-export async function mergeTrpgAccount(
+export function trpgMergeStatements(
   db: Database,
   source: string,
   target: string,
 ) {
-  await db.batch([
+  return [
     db
       .update(registrations)
       .set({ status: "withdrawn", reason: "账号合并去重" })
@@ -62,5 +62,17 @@ export async function mergeTrpgAccount(
           like(authSessions.sessionToken, "ds-miniapp:%"),
         ),
       ),
-  ]);
+  ];
+}
+
+export async function mergeTrpgAccount(
+  db: Database,
+  source: string,
+  target: string,
+) {
+  await db.batch(
+    trpgMergeStatements(db, source, target) as unknown as Parameters<
+      typeof db.batch
+    >[0],
+  );
 }

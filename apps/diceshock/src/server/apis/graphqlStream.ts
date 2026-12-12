@@ -1,5 +1,4 @@
 import { getAuthUser } from "@hono/auth-js";
-import db from "@lib/db";
 import {
   type ArgumentNode,
   type DocumentNode,
@@ -11,20 +10,12 @@ import {
 import type { Context } from "hono";
 import type { HonoCtxEnv } from "@/shared/types";
 import type { PubSubDO } from "../durableObjects/PubSubDO";
-import { hasRole, type Role } from "./wechat/graphql/permissions";
+import { currentAccount } from "../utils/currentUser";
 
 type SubscriptionArgs = Record<string, unknown>;
 type EnvWithPubSub = Cloudflare.Env & {
   PUBSUB: DurableObjectNamespace<PubSubDO>;
 };
-
-function resolveRole(authUser: Awaited<ReturnType<typeof getAuthUser>>): Role {
-  if (!authUser) return "public";
-  const tokenRole = authUser.token?.role as string;
-  if (tokenRole === "admin" || tokenRole === "staff") return tokenRole;
-  if (authUser.token?.sub) return "authenticated";
-  return "public";
-}
 
 function parseVariables(value: string | null): Record<string, unknown> {
   if (!value) return {};
@@ -129,15 +120,9 @@ export async function graphqlStreamHandler(
   c: Context<HonoCtxEnv>,
 ): Promise<Response> {
   const authUser = await getAuthUser(c);
-  const role = resolveRole(authUser);
-  const userId = authUser?.token?.sub;
-  const account = userId
-    ? await db(c.env.DB).query.users.findFirst({
-        where: (u, { eq }) => eq(u.id, userId),
-        columns: { disabled: true },
-      })
-    : null;
-  if (!hasRole(role, "authenticated") || !account || account.disabled) {
+  // Re-read the role from the database so a demotion/ban applies immediately.
+  const account = await currentAccount(c.env.DB, authUser);
+  if (!account) {
     return c.text("Unauthorized", 401, {
       "Access-Control-Allow-Origin": "*",
     });

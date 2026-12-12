@@ -2,7 +2,10 @@ import dbFactory, { accounts, sessions, userInfoTable, users } from "@lib/db";
 import { and, eq, gt } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { nanoid } from "nanoid";
+import { customAlphabet } from "nanoid/non-secure";
 import { subject, verifiedPhone } from "../providers/wechatMiniapp";
+import { mergeByPhone, mergeUserInto } from "../utils/phoneMerge";
+import { rolePriority } from "../utils/rolePriority";
 
 type Env = Pick<
   Cloudflare.Env,
@@ -12,6 +15,29 @@ type Account = { id: string; nickname: string; phone: string | null };
 
 const tokenPrefix = "dsmini_";
 const storedPrefix = "ds-miniapp:";
+const guestSuffix = customAlphabet("0123456789", 4);
+const genGuestNickname = () => `游客${guestSuffix()}`;
+
+type PhoneMember = {
+  id: string;
+  role: string;
+  points: number | null;
+  createdAt: Date | null;
+};
+
+/**
+ * Pick the account that survives a phone merge: strongest role, then most
+ * points, then the oldest account.
+ */
+function pickPhoneMember(members: PhoneMember[]): PhoneMember {
+  return [...members].sort(
+    (a, b) =>
+      rolePriority(b.role) - rolePriority(a.role) ||
+      (b.points ?? 0) - (a.points ?? 0) ||
+      (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0),
+  )[0];
+}
+
 const bearer = (authorization?: string) =>
   authorization?.match(/^Bearer (dsmini_[\da-f-]{72})$/i)?.[1];
 
@@ -79,39 +105,132 @@ export async function miniappVerify(
   env: Env,
   code: string,
   phoneCode: string,
-  nickname: string,
+  nickname?: string,
 ) {
   const [{ provider, openid }, phone] = await Promise.all([
     subject(env, code),
     verifiedPhone(env, phoneCode),
   ]);
-  const now = Date.now();
-  const userId = crypto.randomUUID();
-  const db = env.DB;
-  await db.batch([
-    db
-      .prepare(`INSERT INTO "user"(id,name,role,disabled)
-      SELECT ?,?,'customer',0 WHERE NOT EXISTS(SELECT 1 FROM user_info WHERE phone=?)
-        AND NOT EXISTS(SELECT 1 FROM account WHERE provider=? AND providerAccountId=?)`)
-      .bind(userId, nickname, phone, provider, openid),
-    db
-      .prepare(`INSERT INTO user_info(id,uid,nickname,phone,points,create_at)
-      SELECT id,?,?,?,0,? FROM "user" WHERE id=?`)
-      .bind(nanoid(), nickname, phone, now, userId),
-    db
-      .prepare(`INSERT INTO account("userId",type,provider,"providerAccountId")
-      SELECT i.id,'oauth',?,? FROM user_info i JOIN "user" u ON u.id=i.id
-      WHERE i.phone=? AND u.disabled=0 AND (SELECT count(*) FROM user_info WHERE phone=?)=1
-      ON CONFLICT(provider,providerAccountId) DO NOTHING`)
-      .bind(provider, openid, phone, phone),
-  ]);
-  const account = await lookupAccount(db, provider, openid);
-  if (!account || account.phone !== phone) {
-    throw new HTTPException(409, {
-      message: "手机号与现有会员资料需要核对，请联系店员",
-    });
+  const d = dbFactory(env.DB);
+
+  // The WeChat identity may already be bound to another account (for example
+  // a guest created before the member record existed). The verified phone is
+  // the identity that wins; the old account is merged instead of rejected.
+  const linked = await d
+    .select({ id: users.id, role: users.role, disabled: users.disabled })
+    .from(accounts)
+    .innerJoin(users, eq(users.id, accounts.userId))
+    .where(
+      and(
+        eq(accounts.provider, provider),
+        eq(accounts.providerAccountId, openid),
+      ),
+    )
+    .get();
+  if (linked?.disabled)
+    throw new HTTPException(403, { message: "账号已停用，请联系店员" });
+
+  // Any disabled account sharing the phone blocks the merge: otherwise a
+  // normal customer could inherit a disabled admin/staff role during merge.
+  const phoneMembers = await d
+    .select({
+      id: users.id,
+      role: users.role,
+      disabled: users.disabled,
+      points: userInfoTable.points,
+      createdAt: userInfoTable.create_at,
+    })
+    .from(userInfoTable)
+    .innerJoin(users, eq(users.id, userInfoTable.id))
+    .where(eq(userInfoTable.phone, phone))
+    .all();
+  if (phoneMembers.some((member) => member.disabled))
+    throw new HTTPException(403, { message: "账号已停用，请联系店员" });
+  const enabledPhoneMembers = phoneMembers.filter((member) => !member.disabled);
+
+  let targetId: string;
+  if (enabledPhoneMembers.length > 0) {
+    targetId = pickPhoneMember(enabledPhoneMembers).id;
+    if (linked && linked.id !== targetId)
+      await mergeUserInto(env.DB, targetId, linked.id);
+    await mergeByPhone(env.DB, env.KV, targetId, phone);
+  } else if (linked) {
+    targetId = linked.id;
+    await d
+      .update(userInfoTable)
+      .set({ phone })
+      .where(eq(userInfoTable.id, targetId));
+    await mergeByPhone(env.DB, env.KV, targetId, phone);
+  } else {
+    targetId = crypto.randomUUID();
+    const guest = nickname?.trim() || genGuestNickname();
+    // Keep the guest account, its profile and the WeChat link atomic.
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO "user"(id,name,role,disabled) VALUES (?,?, 'customer',0)`,
+      ).bind(targetId, guest),
+      env.DB.prepare(
+        `INSERT INTO user_info(id,uid,nickname,phone,points,create_at)
+         VALUES (?,?,?,?,0,?)`,
+      ).bind(targetId, nanoid(), guest, phone, Date.now()),
+      env.DB.prepare(
+        `INSERT INTO account("userId",type,provider,"providerAccountId")
+         VALUES (?, 'oauth', ?, ?)`,
+      ).bind(targetId, provider, openid),
+    ]);
+    await mergeByPhone(env.DB, env.KV, targetId, phone);
   }
-  return issueSession(db, account);
+
+  // Merge helpers move accounts, but bind the openid defensively in case the
+  // identity was not linked yet (first login for an existing member).
+  const bound = await d
+    .select({ userId: accounts.userId })
+    .from(accounts)
+    .where(
+      and(
+        eq(accounts.provider, provider),
+        eq(accounts.providerAccountId, openid),
+      ),
+    )
+    .get();
+  if (!bound) {
+    await d.insert(accounts).values({
+      userId: targetId,
+      type: "oauth",
+      provider,
+      providerAccountId: openid,
+    });
+  } else if (bound.userId !== targetId) {
+    await d
+      .update(accounts)
+      .set({ userId: targetId })
+      .where(
+        and(
+          eq(accounts.provider, provider),
+          eq(accounts.providerAccountId, openid),
+        ),
+      );
+  }
+
+  const info = await d.query.userInfoTable.findFirst({
+    where: (ui, { eq }) => eq(ui.id, targetId),
+    columns: { nickname: true },
+  });
+  if (!info) throw new HTTPException(409, { message: "登录失败，请重试" });
+  let finalNickname = info.nickname?.trim();
+  if (!finalNickname) {
+    finalNickname = genGuestNickname();
+    await d
+      .update(userInfoTable)
+      .set({ nickname: finalNickname })
+      .where(eq(userInfoTable.id, targetId));
+  }
+
+  return issueSession(env.DB, {
+    id: targetId,
+    nickname: finalNickname,
+    phone,
+  });
 }
 
 export async function miniappAccount(db: Env["DB"], authorization?: string) {

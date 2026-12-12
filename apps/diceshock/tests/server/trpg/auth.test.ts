@@ -5,7 +5,11 @@ import {
   miniappLogout,
   miniappVerify,
 } from "@/server/services/miniappAuth";
+import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { createDatabase } from "./database";
+
+const APP_ID = "wx2dea4e74c1ecc1c5";
+const MINIAPP_PROVIDER = `wechat-miniapp:${APP_ID}`;
 
 let fixture: ReturnType<typeof createDatabase>;
 let env: Parameters<typeof miniappLogin>[0];
@@ -20,30 +24,34 @@ beforeEach(() => {
       get: vi.fn().mockResolvedValue("wechat-token"),
       put: vi.fn(),
     } as unknown as KVNamespace,
-    DS_WECHAT_MINI_APP_ID: "wx2dea4e74c1ecc1c5",
+    DS_WECHAT_MINI_APP_ID: APP_ID,
     DS_WECHAT_MINI_APP_SECRET: "test-secret",
   };
+  mockPhone("13800000000");
+});
+afterEach(() => {
+  fixture.sqlite.close();
+  vi.unstubAllGlobals();
+});
+
+function mockPhone(phone: string) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: URL) =>
       Response.json(
         url.pathname.includes("jscode2session")
           ? { openid: "openid-1" }
-          : {
-              phone_info: { purePhoneNumber: "13800000000", countryCode: "86" },
-            },
+          : { phone_info: { purePhoneNumber: phone, countryCode: "86" } },
       ),
     ),
   );
-});
-afterEach(() => {
-  fixture.sqlite.close();
-  vi.unstubAllGlobals();
-});
+}
+
 describe("miniapp identity", () => {
   it("links a verified phone to an existing member and stores only the token hash", async () => {
-    const result = await miniappVerify(env, "code", "phone-code", "Player");
+    const result = await miniappVerify(env, "code", "phone-code");
     expect(result.profile.id).toBe("p1");
+    expect(result.profile.nickname).toBe("P1");
     const persisted = fixture.sqlite
       .prepare("SELECT sessionToken FROM session")
       .get()?.sessionToken;
@@ -58,8 +66,250 @@ describe("miniapp identity", () => {
       miniappAccount(env.DB, `Bearer ${result.accessToken}`),
     ).rejects.toThrow("重新登录");
   });
-  it("rejects expired sessions and disabled members", async () => {
+
+  it("creates a guest nickname and default avatar on a first phone login", async () => {
+    mockPhone("13900000000");
+    const result = await miniappVerify(env, "code", "phone-code");
+    expect(result.profile.nickname).toMatch(/^游客\d{4}$/);
+    const info = fixture.sqlite
+      .prepare("SELECT nickname, avatar_url, phone, points FROM user_info WHERE id = ?")
+      .get(result.profile.id) as {
+      nickname: string;
+      avatar_url: string | null;
+      phone: string;
+      points: number;
+    };
+    expect(info.nickname).toBe(result.profile.nickname);
+    expect(info.avatar_url).toBeNull();
+    expect(info.phone).toBe("13900000000");
+    expect(info.points).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT userId FROM account WHERE providerAccountId='openid-1'")
+        .get()?.userId,
+    ).toBe(result.profile.id);
+  });
+
+  it("still accepts the nickname from older clients for a brand-new account", async () => {
+    mockPhone("13700000000");
     const result = await miniappVerify(env, "code", "phone-code", "Player");
+    expect(result.profile.nickname).toBe("Player");
+  });
+
+  it("logs into the member that owns the phone and merges an older bound account", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL, points=5, nickname='Guest' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');
+       INSERT INTO actives(id,creator_id) VALUES ('created-by-p2','p2'),('shared','p1');
+       INSERT INTO active_registrations(id,active_id,user_id,is_watching,create_at)
+       VALUES ('reg-created','created-by-p2','p2',0,0),
+              ('reg-shared-p2','shared','p2',0,0),
+              ('reg-shared-p1','shared','p1',0,0);
+       INSERT INTO user_notifications(id,user_id,type,title,create_at)
+       VALUES ('notif-p2','p2','ACTIVE_JOIN','x',0);
+       INSERT INTO user_credentials(user_id,password_hash,salt,iterations,created_at,updated_at)
+       VALUES ('p2','hash','salt',1,0,0);`,
+    );
+    const result = await miniappVerify(env, "code", "phone-code");
+    expect(result.profile.id).toBe("p1");
+    expect(result.profile.nickname).toBe("P1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT userId FROM account WHERE providerAccountId='openid-1'")
+        .get()?.userId,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p1'")
+        .get()?.points,
+    ).toBe(5);
+    expect(
+      fixture.sqlite.prepare("SELECT id FROM user_info WHERE id='p2'").get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite.prepare("SELECT name FROM user WHERE id='p2'").get()?.name,
+    ).toBe("[merged]");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+    // Player-organized actives follow the surviving account, including the
+    // unique registration conflict on 'shared'.
+    expect(
+      fixture.sqlite
+        .prepare("SELECT creator_id FROM actives WHERE id='created-by-p2'")
+        .get()?.creator_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM active_registrations WHERE id='reg-created'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM active_registrations WHERE id='reg-shared-p1'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT id FROM active_registrations WHERE id='reg-shared-p2'")
+        .get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_notifications WHERE id='notif-p2'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p1'")
+        .get()?.user_id,
+    ).toBe("p1");
+  });
+
+  it("merges duplicate phone accounts into the strongest member", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', points=3 WHERE id='p1';
+       UPDATE user_info SET phone='13800000000', points=10 WHERE id='p2';
+       UPDATE user SET role='staff' WHERE id='p2';`,
+    );
+    const result = await miniappVerify(env, "code", "phone-code");
+    expect(result.profile.id).toBe("p2");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p2'")
+        .get()?.points,
+    ).toBe(13);
+    expect(
+      fixture.sqlite.prepare("SELECT id FROM user_info WHERE id='p1'").get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p2'").get()?.role,
+    ).toBe("staff");
+  });
+
+  it("rejects a phone that only belongs to a disabled account", async () => {
+    fixture.sqlite.exec("UPDATE user SET disabled=1 WHERE id='p1'");
+    await expect(miniappVerify(env, "code", "phone-code")).rejects.toThrow(
+      "停用",
+    );
+  });
+
+  it("rejects a phone shared with a disabled admin account", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user SET role='admin', disabled=1 WHERE id='p2';
+       UPDATE user_info SET phone='13800000000', points=99 WHERE id='p2';`,
+    );
+    await expect(miniappVerify(env, "code", "phone-code")).rejects.toThrow(
+      "停用",
+    );
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p1'").get()?.role,
+    ).toBe("customer");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+    expect(
+      fixture.sqlite.prepare("SELECT id FROM user_info WHERE id='p2'").get(),
+    ).toBeTruthy();
+  });
+
+  it("merges three accounts without mahjong or business-card conflicts", async () => {
+    fixture.sqlite.exec(
+      `INSERT INTO "user"(id,name,role) VALUES ('p3','P3','customer');
+       INSERT INTO user_info(id,uid,nickname,phone,points)
+       VALUES ('p3','p3','P3','13800000000',0);
+       UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO mahjong_registrations(id,user_id,phone,registered_at)
+       VALUES ('mr-p2','p2','13800000000',0),('mr-p3','p3','13800000000',0);
+       INSERT INTO user_business_card(id,wechat,create_at,update_at)
+       VALUES ('p2','wx-p2',0,0),('p3','wx-p3',0,0);`,
+    );
+    const result = await mergeByPhone(
+      env.DB,
+      env.KV,
+      "p1",
+      "13800000000",
+    );
+    expect(result.merged).toBe(true);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM mahjong_registrations WHERE user_id='p1'")
+        .get()?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_business_card WHERE id='p1'")
+        .get()?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT wechat FROM user_business_card WHERE id='p1'")
+        .get()?.wechat,
+    ).toBe("wx-p2");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user WHERE id IN ('p2','p3') AND disabled=1")
+        .get()?.n,
+    ).toBe(2);
+  });
+
+  it("rolls back the entire merge when a late statement fails", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL, points=5 WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');
+       INSERT INTO actives(id,creator_id) VALUES ('active-p2','p2');
+       INSERT INTO user_notifications(id,user_id,type,title,create_at)
+       VALUES ('notif-p2','p2','x','x',0);
+       CREATE TRIGGER fail_merge BEFORE UPDATE ON user_notifications
+       WHEN NEW.user_id='p1' BEGIN SELECT RAISE(ABORT, 'merge fail'); END;`,
+    );
+    await expect(miniappVerify(env, "code", "phone-code")).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT userId FROM account WHERE providerAccountId='openid-1'")
+        .get()?.userId,
+    ).toBe("p2");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite.prepare("SELECT id FROM user_info WHERE id='p2'").get(),
+    ).toBeTruthy();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT creator_id FROM actives WHERE id='active-p2'")
+        .get()?.creator_id,
+    ).toBe("p2");
+  });
+
+  it("inherits the member role from an SMS-only account", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p2';
+       UPDATE user SET role='member' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p1'").get()?.role,
+    ).toBe("member");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+  });
+
+  it("rejects expired sessions and disabled members", async () => {
+    const result = await miniappVerify(env, "code", "phone-code");
     fixture.sqlite.exec("UPDATE session SET expires=0");
     await expect(
       miniappAccount(env.DB, `Bearer ${result.accessToken}`),
@@ -71,18 +321,7 @@ describe("miniapp identity", () => {
       miniappAccount(env.DB, `Bearer ${result.accessToken}`),
     ).rejects.toThrow();
   });
-  it("does not reassign a bound WeChat identity to a different verified phone", async () => {
-    await miniappVerify(env, "code", "phone-code", "Player");
-    fixture.sqlite.exec(
-      "UPDATE user_info SET phone='13900000000' WHERE id='p1'; UPDATE user_info SET phone='13800000000' WHERE id='p2'",
-    );
-    await expect(
-      miniappVerify(env, "code", "phone-code", "Player"),
-    ).rejects.toThrow("核对");
-    expect(
-      fixture.sqlite.prepare("SELECT userId FROM account").get()?.userId,
-    ).toBe("p1");
-  });
+
   it("requires configuration and handles WeChat failure without issuing a session", async () => {
     await expect(
       miniappLogin({ ...env, DS_WECHAT_MINI_APP_SECRET: "" }, "code"),

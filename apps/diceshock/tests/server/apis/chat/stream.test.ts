@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   createChatTools: vi.fn(),
   storeFindFirst: vi.fn(),
   userInfoFindFirst: vi.fn(),
+  userFindFirst: vi.fn(),
 }));
 
 vi.mock("@hono/auth-js", () => ({
@@ -28,7 +29,7 @@ vi.mock("@/server/apis/chat/tools", () => ({
 }));
 
 vi.mock("drizzle-orm", () => ({
-  eq: vi.fn(() => ({ kind: "where" })),
+  eq: vi.fn((_field: unknown, value: unknown) => ({ kind: "where", value })),
 }));
 
 vi.mock("@lib/db", () => ({
@@ -36,6 +37,7 @@ vi.mock("@lib/db", () => ({
     query: {
       storesTable: { findFirst: mocks.storeFindFirst },
       userInfoTable: { findFirst: mocks.userInfoFindFirst },
+      users: { findFirst: mocks.userFindFirst },
     },
   })),
   drizzle: {
@@ -90,11 +92,30 @@ function postBody(body: unknown) {
   };
 }
 
+type FindFirstOptions = {
+  where?: (
+    fields: { id: string },
+    ops: { eq: (field: unknown, value: unknown) => { value: unknown } },
+  ) => { value?: unknown } | undefined;
+};
+
 describe("Chat Stream - production AI SDK endpoint", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetChatRateLimits();
     mocks.getAuthUser.mockResolvedValue(staffAuth());
+    mocks.userFindFirst.mockImplementation(async (options: FindFirstOptions) => {
+      const where = options?.where?.(
+        { id: "id" },
+        { eq: (_field, value) => ({ value }) },
+      );
+      const id = typeof where?.value === "string" ? where.value : "";
+      return {
+        id,
+        role: id === "customer-1" ? "customer" : "staff",
+        disabled: false,
+      };
+    });
     mocks.createDeepSeek.mockReturnValue((modelId: string) => ({ modelId }));
     mocks.createChatTools.mockReturnValue({
       generate_totp: {
