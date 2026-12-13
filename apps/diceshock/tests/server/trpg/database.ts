@@ -18,6 +18,7 @@ export function createDatabase() {
  CREATE TABLE active_registrations (id TEXT PRIMARY KEY,active_id TEXT NOT NULL,user_id TEXT NOT NULL,is_watching INTEGER,create_at INTEGER,UNIQUE(active_id,user_id));
  CREATE TABLE user_notifications (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,type TEXT,title TEXT,body TEXT,link TEXT,read_at INTEGER,create_at INTEGER);
  CREATE TABLE user_credentials (user_id TEXT PRIMARY KEY,password_hash TEXT,algorithm TEXT,salt TEXT,iterations INTEGER,created_at INTEGER,updated_at INTEGER);
+ CREATE TABLE qr_login_sessions (id TEXT PRIMARY KEY,creator_token TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',user_id TEXT,confirm_token TEXT,expires_at INTEGER NOT NULL,create_at INTEGER NOT NULL);
  CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER);
  CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,PRIMARY KEY(provider,providerAccountId));
  `);
@@ -64,19 +65,33 @@ export function createDatabase() {
       };
     }
   }
+  let batchQueue: Promise<unknown> = Promise.resolve();
+  const runBatch = async (statements: Statement[]) => {
+    sqlite.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      sqlite.exec("COMMIT");
+      return results;
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  };
   const d1 = {
     prepare: (query: string) => new Statement(query),
-    batch: async (statements: Statement[]) => {
-      sqlite.exec("BEGIN");
-      try {
-        const results = [];
-        for (const statement of statements) results.push(await statement.run());
-        sqlite.exec("COMMIT");
-        return results;
-      } catch (error) {
-        sqlite.exec("ROLLBACK");
-        throw error;
-      }
+    // D1 serializes write batches; emulate that so concurrency tests do not
+    // accidentally nest BEGIN/COMMIT in node:sqlite.
+    batch: (statements: Statement[]) => {
+      const next = batchQueue.then(
+        () => runBatch(statements),
+        () => runBatch(statements),
+      );
+      batchQueue = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
     },
   } as unknown as Parameters<typeof dbFactory>[0];
   sqlite.exec(`INSERT INTO stores(id,code,name,is_active) VALUES ('a','a','Store A',1),('b','b','Store B',1);

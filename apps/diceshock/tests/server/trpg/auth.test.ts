@@ -218,6 +218,95 @@ describe("miniapp identity", () => {
     ).toBeTruthy();
   });
 
+  it("does not merge a bound WeChat account with a different phone", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');`,
+    );
+    await expect(miniappVerify(env, "code", "phone-code")).rejects.toThrow(
+      "其他手机号",
+    );
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p2'")
+        .get()?.phone,
+    ).toBe("13900000000");
+  });
+
+  it("keeps a player seat when the target was only watching", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO actives(id,creator_id) VALUES ('watch-active','p1');
+       INSERT INTO active_registrations(id,active_id,user_id,is_watching)
+       VALUES ('reg-p1','watch-active','p1',1),('reg-p2','watch-active','p2',0);`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT is_watching FROM active_registrations WHERE active_id='watch-active' AND user_id='p1'",
+        )
+        .get()?.is_watching,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM active_registrations WHERE active_id='watch-active'",
+        )
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("does not double points when the same merge is retried", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p1'")
+        .get()?.points,
+    ).toBe(7);
+
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p1'")
+        .get()?.points,
+    ).toBe(7);
+  });
+
+  it("serializes concurrent merges of the same phone", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
+    );
+    await Promise.all([
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ]);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p1'")
+        .get()?.points,
+    ).toBe(7);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13800000000'")
+        .get()?.n,
+    ).toBe(1);
+  });
+
   it("merges three accounts without mahjong or business-card conflicts", async () => {
     fixture.sqlite.exec(
       `INSERT INTO "user"(id,name,role) VALUES ('p3','P3','customer');
@@ -260,7 +349,10 @@ describe("miniapp identity", () => {
 
   it("rolls back the entire merge when a late statement fails", async () => {
     fixture.sqlite.exec(
-      `UPDATE user_info SET phone=NULL, points=5 WHERE id='p2';
+      `INSERT INTO "user"(id,name,role) VALUES ('p3','P3','customer');
+       INSERT INTO user_info(id,uid,nickname,phone,points)
+       VALUES ('p3','p3','P3','13800000000',0);
+       UPDATE user_info SET phone=NULL, points=5 WHERE id='p2';
        INSERT INTO account(userId,type,provider,providerAccountId)
        VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');
        INSERT INTO actives(id,creator_id) VALUES ('active-p2','p2');
@@ -288,6 +380,16 @@ describe("miniapp identity", () => {
         .prepare("SELECT creator_id FROM actives WHERE id='active-p2'")
         .get()?.creator_id,
     ).toBe("p2");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p3'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p3'")
+        .get()?.phone,
+    ).toBe("13800000000");
   });
 
   it("inherits the member role from an SMS-only account", async () => {

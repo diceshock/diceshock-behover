@@ -10,8 +10,16 @@ import { miniappAccount } from "../services/miniappAuth";
 export const qrLoginRoutes = new Hono<HonoCtxEnv>();
 
 const QR_TTL = 300; // seconds
-const KV_PREFIX = "qr-login:";
 const COOKIE_PREFIX = "ds_qr_";
+
+type QrRow = {
+  id: string;
+  creator_token: string;
+  status: "pending" | "confirmed" | "consumed";
+  user_id: string | null;
+  confirm_token: string | null;
+  expires_at: number;
+};
 
 /**
  * Each QR is bound to the browser that created it. Without this cookie the
@@ -27,20 +35,25 @@ function setQrCookie(c: Context<HonoCtxEnv>, qrId: string, token: string) {
     httpOnly: true,
     sameSite: "Lax",
     path: "/api/qr-login",
-    // Slightly longer than the QR itself so a confirmation near the deadline
-    // is not lost while waiting for the next poll.
     maxAge: QR_TTL + 30,
     secure: isSecure(c),
   });
 }
 
+const selectQr =
+  "SELECT id, creator_token, status, user_id, confirm_token, expires_at FROM qr_login_sessions WHERE id = ?";
+
+async function loadQr(c: Context<HonoCtxEnv>, qrId: string) {
+  return c.env.DB.prepare(selectQr).bind(qrId).first<QrRow>();
+}
+
 function qrCookieMatches(
   c: Context<HonoCtxEnv>,
   qrId: string,
-  data: { creatorToken?: string },
+  row: QrRow,
 ): boolean {
   const cookie = getCookie(c, qrCookieName(qrId));
-  return Boolean(cookie && data.creatorToken && cookie === data.creatorToken);
+  return Boolean(cookie && row.creator_token && cookie === row.creator_token);
 }
 
 qrLoginRoutes.use("*", async (c, next) => {
@@ -56,17 +69,23 @@ qrLoginRoutes.onError((error, c) => {
 // ─── POST /create — Web client creates a QR session ─────────────
 qrLoginRoutes.post("/create", async (c) => {
   const qrId = nanoid(24);
-  const kvKey = `${KV_PREFIX}${qrId}`;
   const creatorToken = crypto.randomUUID();
-  const expiresAt = Date.now() + QR_TTL * 1000;
+  const now = Date.now();
+  const expiresAt = now + QR_TTL * 1000;
 
-  await c.env.KV.put(
-    kvKey,
-    JSON.stringify({ status: "pending", creatorToken, expiresAt }),
-    {
-      expirationTtl: QR_TTL,
-    },
-  );
+  await c.env.DB.prepare(
+    `INSERT INTO qr_login_sessions
+       (id, creator_token, status, expires_at, create_at)
+     VALUES (?, ?, 'pending', ?, ?)`,
+  )
+    .bind(qrId, creatorToken, expiresAt, now)
+    .run();
+
+  // Opportunistic cleanup; the table is tiny and each row is short-lived.
+  await c.env.DB.prepare("DELETE FROM qr_login_sessions WHERE expires_at < ?")
+    .bind(now - 86400000)
+    .run();
+
   setQrCookie(c, qrId, creatorToken);
 
   return c.json({
@@ -84,28 +103,11 @@ qrLoginRoutes.post("/confirm", async (c) => {
   const body = await c.req.json<{ qrId: string }>().catch(() => null);
   if (!body?.qrId) return c.json({ message: "参数无效" }, 400);
 
-  const kvKey = `${KV_PREFIX}${body.qrId}`;
-  const raw = await c.env.KV.get(kvKey);
-  if (!raw) return c.json({ message: "二维码已过期" }, 410);
+  const now = Date.now();
+  const qrId = body.qrId;
 
-  const data = JSON.parse(raw) as {
-    status: string;
-    creatorToken?: string;
-    expiresAt?: number;
-  };
-  if (data.status !== "pending") {
-    return c.json({ message: "二维码已被使用" }, 409);
-  }
-
-  // Keep the original absolute expiry: re-writing the KV entry must not
-  // extend the login window beyond the QR's original lifetime.
-  const expiresAt = data.expiresAt ?? Date.now() + QR_TTL * 1000;
-  const remainingMs = expiresAt - Date.now();
-  if (remainingMs <= 0) return c.json({ message: "二维码已过期" }, 410);
-
-  // Verify user has a dash-eligible role
-  const tdb = db(c.env.DB);
-  const user = await tdb.query.users.findFirst({
+  // Verify user has a dash-eligible role before claiming the QR.
+  const user = await db(c.env.DB).query.users.findFirst({
     where: (u, { eq }) => eq(u.id, account.id),
     columns: { id: true, role: true, name: true },
   });
@@ -114,17 +116,21 @@ qrLoginRoutes.post("/confirm", async (c) => {
   }
 
   const confirmToken = crypto.randomUUID();
-  await c.env.KV.put(
-    kvKey,
-    JSON.stringify({
-      status: "confirmed",
-      creatorToken: data.creatorToken,
-      expiresAt,
-      userId: user.id,
-      confirmToken,
-    }),
-    { expirationTtl: Math.max(1, Math.ceil(remainingMs / 1000)) },
-  );
+  const confirmed = await c.env.DB.prepare(
+    `UPDATE qr_login_sessions
+        SET status = 'confirmed', user_id = ?, confirm_token = ?
+      WHERE id = ? AND status = 'pending' AND expires_at > ?
+      RETURNING id`,
+  )
+    .bind(user.id, confirmToken, qrId, now)
+    .all<{ id: string }>();
+
+  if ((confirmed.results?.length ?? 0) === 0) {
+    const row = await loadQr(c, qrId);
+    if (!row || row.expires_at <= now)
+      return c.json({ message: "二维码已过期" }, 410);
+    return c.json({ message: "二维码已被使用" }, 409);
+  }
 
   return c.json({ ok: true, role: user.role });
 });
@@ -136,33 +142,23 @@ qrLoginRoutes.get("/status", async (c) => {
   if (!getCookie(c, qrCookieName(qrId)))
     return c.json({ message: "请在同一浏览器完成扫码登录" }, 403);
 
-  const kvKey = `${KV_PREFIX}${qrId}`;
-  const raw = await c.env.KV.get(kvKey);
-  if (!raw) return c.json({ status: "expired" });
-
-  const data = JSON.parse(raw) as {
-    status: string;
-    creatorToken?: string;
-    expiresAt?: number;
-    userId?: string;
-    confirmToken?: string;
-  };
-  if (!qrCookieMatches(c, qrId, data))
+  const row = await loadQr(c, qrId);
+  if (!row) return c.json({ status: "expired" });
+  if (!qrCookieMatches(c, qrId, row))
     return c.json({ message: "登录凭证无效" }, 403);
-  if (data.expiresAt && data.expiresAt <= Date.now())
-    return c.json({ status: "expired" });
+  if (row.expires_at <= Date.now()) return c.json({ status: "expired" });
 
-  if (data.status === "pending") return c.json({ status: "pending" });
+  if (row.status === "pending") return c.json({ status: "pending" });
 
-  if (data.status === "confirmed") {
+  if (row.status === "confirmed") {
     return c.json({
       status: "confirmed",
-      userId: data.userId,
-      confirmToken: data.confirmToken,
+      userId: row.user_id,
+      confirmToken: row.confirm_token,
     });
   }
 
-  return c.json({ status: data.status });
+  return c.json({ status: "expired" });
 });
 
 // ─── POST /exchange — Web client exchanges confirmToken for session ──
@@ -174,42 +170,44 @@ qrLoginRoutes.post("/exchange", async (c) => {
     return c.json({ message: "参数无效" }, 400);
   }
 
-  const kvKey = `${KV_PREFIX}${body.qrId}`;
-  const raw = await c.env.KV.get(kvKey);
-  if (!raw) return c.json({ message: "二维码已过期" }, 410);
-
-  const data = JSON.parse(raw) as {
-    status: string;
-    creatorToken?: string;
-    expiresAt?: number;
-    userId?: string;
-    confirmToken?: string;
-  };
-  if (!qrCookieMatches(c, body.qrId, data))
+  const row = await loadQr(c, body.qrId);
+  if (!row) return c.json({ message: "二维码已过期" }, 410);
+  if (!qrCookieMatches(c, body.qrId, row))
     return c.json({ message: "登录凭证无效" }, 403);
-  if (data.expiresAt && data.expiresAt <= Date.now())
+  if (row.expires_at <= Date.now())
     return c.json({ message: "二维码已过期" }, 410);
-  if (data.status !== "confirmed" || data.confirmToken !== body.confirmToken) {
+
+  // Atomic one-time consumption: only the request that flips the row wins.
+  const now = Date.now();
+  const consumed = await c.env.DB.prepare(
+    `UPDATE qr_login_sessions
+        SET status = 'consumed'
+      WHERE id = ? AND status = 'confirmed' AND confirm_token = ? AND expires_at > ?
+      RETURNING user_id`,
+  )
+    .bind(body.qrId, body.confirmToken, now)
+    .all<{ user_id: string }>();
+
+  const consumedRow = consumed.results?.[0];
+  if (!consumedRow) {
+    const current = await loadQr(c, body.qrId);
+    if (!current || current.expires_at <= now)
+      return c.json({ message: "二维码已过期" }, 410);
     return c.json({ message: "确认凭证无效" }, 403);
   }
 
-  // One-time consumption: delete the KV key and the browser binding.
-  await c.env.KV.delete(kvKey);
-  deleteCookie(c, qrCookieName(body.qrId), { path: "/api/qr-login" });
-
-  // Verify user is still valid
-  const tdb = db(c.env.DB);
-  const user = await tdb.query.users.findFirst({
-    where: (u, { eq }) => eq(u.id, data.userId as string),
+  const user = await db(c.env.DB).query.users.findFirst({
+    where: (u, { eq }) => eq(u.id, consumedRow.user_id),
     columns: { id: true, name: true, role: true, disabled: true },
   });
   if (!user || user.disabled || !DASH_ROLES.has(user.role)) {
     return c.json({ message: "当前账号无后台权限" }, 403);
   }
 
+  deleteCookie(c, qrCookieName(body.qrId), { path: "/api/qr-login" });
+
   // Derive cookie name consistent with Auth.js defaultCookies()
-  const protocol = new URL(c.req.url).protocol;
-  const useSecure = protocol === "https:";
+  const useSecure = isSecure(c);
   const cookieName = useSecure
     ? "__Secure-authjs.session-token"
     : "authjs.session-token";
@@ -234,7 +232,6 @@ qrLoginRoutes.post("/exchange", async (c) => {
     maxAge: 30 * 24 * 60 * 60,
   });
 
-  // Set the session cookie
   setCookie(c, cookieName, jwtToken, {
     httpOnly: true,
     sameSite: "Lax",

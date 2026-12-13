@@ -9,8 +9,6 @@ let fixture: ReturnType<typeof createDatabase>;
 let app: Hono<HonoCtxEnv>;
 let env: HonoCtxEnv["Bindings"];
 let miniappToken: string;
-let kvStore: Map<string, string>;
-let kvPutOptions: Map<string, { expirationTtl?: number }>;
 
 function cookiePair(response: Response): string {
   const raw = response.headers.get("set-cookie");
@@ -27,24 +25,8 @@ beforeEach(() => {
     .prepare("INSERT INTO session(sessionToken,userId,expires) VALUES (?,?,?)")
     .run(`ds-miniapp:${hash}`, "p1", Date.now() + 86400000);
 
-  kvStore = new Map();
-  kvPutOptions = new Map();
   env = {
     DB: fixture.d1,
-    KV: {
-      get: async (key: string) => kvStore.get(key) ?? null,
-      put: async (
-        key: string,
-        value: string,
-        options?: { expirationTtl?: number },
-      ) => {
-        kvStore.set(key, value);
-        kvPutOptions.set(key, options ?? {});
-      },
-      delete: async (key: string) => {
-        kvStore.delete(key);
-      },
-    },
     AUTH_SECRET: "test-secret",
   } as unknown as HonoCtxEnv["Bindings"];
   app = new Hono<HonoCtxEnv>();
@@ -73,29 +55,44 @@ async function status(qrId: string, cookie?: string) {
   );
 }
 
-describe("QR login browser binding", () => {
+async function confirm(qrId: string) {
+  return app.request(
+    "/api/qr-login/confirm",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${miniappToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ qrId }),
+    },
+    env,
+  );
+}
+
+async function exchange(qrId: string, confirmToken: string, cookie?: string) {
+  return app.request(
+    "/api/qr-login/exchange",
+    {
+      method: "POST",
+      headers: {
+        ...(cookie ? { Cookie: cookie } : {}),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ qrId, confirmToken }),
+    },
+    env,
+  );
+}
+
+describe("QR login", () => {
   it("does not disclose or exchange a QR without the creating browser cookie", async () => {
     const { qrId, cookie } = await createQr();
 
     expect((await status(qrId)).status).toBe(403);
+    expect((await confirm(qrId)).status).toBe(200);
 
-    const confirm = await app.request(
-      "/api/qr-login/confirm",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${miniappToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ qrId }),
-      },
-      env,
-    );
-    expect(confirm.status).toBe(200);
-
-    // A different browser that only knows the qrId still gets nothing.
     expect((await status(qrId)).status).toBe(403);
-
     const confirmed = await status(qrId, cookie);
     expect(confirmed.status).toBe(200);
     const payload = (await confirmed.json()) as {
@@ -105,50 +102,25 @@ describe("QR login browser binding", () => {
     expect(payload.status).toBe("confirmed");
     expect(payload.confirmToken).toBeTruthy();
 
-    const exchange = await app.request(
-      "/api/qr-login/exchange",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ qrId, confirmToken: payload.confirmToken }),
-      },
-      env,
-    );
-    expect(exchange.status).toBe(403);
+    expect(
+      (await exchange(qrId, payload.confirmToken as string)).status,
+    ).toBe(403);
   });
 
   it("exchanges once for the creating browser and consumes the QR", async () => {
     const { qrId, cookie } = await createQr();
-    await app.request(
-      "/api/qr-login/confirm",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${miniappToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ qrId }),
-      },
-      env,
-    );
+    await confirm(qrId);
     const payload = (await (await status(qrId, cookie)).json()) as {
       confirmToken?: string;
     };
 
-    const exchange = await app.request(
-      "/api/qr-login/exchange",
-      {
-        method: "POST",
-        headers: {
-          Cookie: cookie,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ qrId, confirmToken: payload.confirmToken }),
-      },
-      env,
+    const response = await exchange(
+      qrId,
+      payload.confirmToken as string,
+      cookie,
     );
-    expect(exchange.status).toBe(200);
-    expect(await exchange.json()).toEqual({ ok: true });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
 
     const after = await status(qrId, cookie);
     expect(await after.json()).toEqual({ status: "expired" });
@@ -160,40 +132,36 @@ describe("QR login browser binding", () => {
     expect((await status(second.qrId, first.cookie)).status).toBe(403);
   });
 
-  it("keeps the original absolute expiry when confirming near the deadline", async () => {
+  it("expires at the original absolute deadline", async () => {
     const base = Date.now();
     vi.useFakeTimers();
     vi.setSystemTime(base);
     const { qrId, cookie } = await createQr();
-    const pending = JSON.parse(
-      kvStore.get(`qr-login:${qrId}`) ?? "{}",
-    ) as { expiresAt?: number };
-    expect(pending.expiresAt).toBe(base + 300_000);
 
-    vi.setSystemTime(base + 250_000);
-    const confirm = await app.request(
-      "/api/qr-login/confirm",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${miniappToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ qrId }),
-      },
-      env,
-    );
-    expect(confirm.status).toBe(200);
+    vi.setSystemTime(base + 301_000);
+    expect(await (await status(qrId, cookie)).json()).toEqual({
+      status: "expired",
+    });
+    expect((await confirm(qrId)).status).toBe(410);
+  });
 
-    const confirmed = JSON.parse(
-      kvStore.get(`qr-login:${qrId}`) ?? "{}",
-    ) as { expiresAt?: number };
-    expect(confirmed.expiresAt).toBe(pending.expiresAt);
-    const ttl = kvPutOptions.get(`qr-login:${qrId}`)?.expirationTtl ?? 0;
-    expect(ttl).toBeGreaterThan(0);
-    expect(ttl).toBeLessThanOrEqual(50);
+  it("consumes a confirmed QR atomically under concurrent exchanges", async () => {
+    const { qrId, cookie } = await createQr();
+    await confirm(qrId);
+    const payload = (await (await status(qrId, cookie)).json()) as {
+      confirmToken?: string;
+    };
 
-    // The browser cookie is still valid right after confirmation.
-    expect((await status(qrId, cookie)).status).toBe(200);
+    const results = await Promise.all([
+      exchange(qrId, payload.confirmToken as string, cookie),
+      exchange(qrId, payload.confirmToken as string, cookie),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
+  });
+
+  it("lets only one of two concurrent confirmations win", async () => {
+    const { qrId } = await createQr();
+    const results = await Promise.all([confirm(qrId), confirm(qrId)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
   });
 });

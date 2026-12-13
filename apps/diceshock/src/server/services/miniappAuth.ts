@@ -4,7 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { nanoid } from "nanoid";
 import { customAlphabet } from "nanoid/non-secure";
 import { subject, verifiedPhone } from "../providers/wechatMiniapp";
-import { mergeByPhone, mergeUserInto } from "../utils/phoneMerge";
+import { mergeByPhone } from "../utils/phoneMerge";
 import { rolePriority } from "../utils/rolePriority";
 
 type Env = Pick<
@@ -114,12 +114,19 @@ export async function miniappVerify(
   const d = dbFactory(env.DB);
 
   // The WeChat identity may already be bound to another account (for example
-  // a guest created before the member record existed). The verified phone is
-  // the identity that wins; the old account is merged instead of rejected.
+  // a guest created before the member record existed). A bound account with a
+  // different phone must not silently absorb the verified phone's assets;
+  // only unbound guests or the same phone may merge automatically.
   const linked = await d
-    .select({ id: users.id, role: users.role, disabled: users.disabled })
+    .select({
+      id: users.id,
+      role: users.role,
+      disabled: users.disabled,
+      phone: userInfoTable.phone,
+    })
     .from(accounts)
     .innerJoin(users, eq(users.id, accounts.userId))
+    .innerJoin(userInfoTable, eq(userInfoTable.id, users.id))
     .where(
       and(
         eq(accounts.provider, provider),
@@ -129,6 +136,10 @@ export async function miniappVerify(
     .get();
   if (linked?.disabled)
     throw new HTTPException(403, { message: "账号已停用，请联系店员" });
+  if (linked?.phone && linked.phone !== phone)
+    throw new HTTPException(409, {
+      message: "该微信已绑定其他手机号，请先在后台换绑或联系店员",
+    });
 
   // Any disabled account sharing the phone blocks the merge: otherwise a
   // normal customer could inherit a disabled admin/staff role during merge.
@@ -149,18 +160,20 @@ export async function miniappVerify(
   const enabledPhoneMembers = phoneMembers.filter((member) => !member.disabled);
 
   let targetId: string;
+  let extraSourceUserIds: string[] = [];
+  let claimPhone: string | undefined;
+
   if (enabledPhoneMembers.length > 0) {
     targetId = pickPhoneMember(enabledPhoneMembers).id;
-    if (linked && linked.id !== targetId)
-      await mergeUserInto(env.DB, targetId, linked.id);
-    await mergeByPhone(env.DB, env.KV, targetId, phone);
+    extraSourceUserIds = enabledPhoneMembers
+      .map((member) => member.id)
+      .filter((id) => id !== targetId);
+    if (linked && linked.id !== targetId) extraSourceUserIds.push(linked.id);
   } else if (linked) {
     targetId = linked.id;
-    await d
-      .update(userInfoTable)
-      .set({ phone })
-      .where(eq(userInfoTable.id, targetId));
-    await mergeByPhone(env.DB, env.KV, targetId, phone);
+    // An unbound WeChat guest can claim the verified phone. Different bound
+    // phones were rejected above and must go through manual re-binding.
+    claimPhone = phone;
   } else {
     targetId = crypto.randomUUID();
     const guest = nickname?.trim() || genGuestNickname();
@@ -178,39 +191,23 @@ export async function miniappVerify(
          VALUES (?, 'oauth', ?, ?)`,
       ).bind(targetId, provider, openid),
     ]);
-    await mergeByPhone(env.DB, env.KV, targetId, phone);
   }
 
-  // Merge helpers move accounts, but bind the openid defensively in case the
-  // identity was not linked yet (first login for an existing member).
-  const bound = await d
-    .select({ userId: accounts.userId })
-    .from(accounts)
-    .where(
-      and(
-        eq(accounts.provider, provider),
-        eq(accounts.providerAccountId, openid),
-      ),
-    )
+  // One merge plan for the linked WeChat account, every other phone member,
+  // role resolution, phone claim and openid binding — committed atomically.
+  await mergeByPhone(env.DB, env.KV, targetId, phone, {
+    extraSourceUserIds: [...new Set(extraSourceUserIds)],
+    bindAccount: { provider, openid },
+    claimPhone,
+  });
+
+  const targetUser = await d
+    .select({ disabled: users.disabled })
+    .from(users)
+    .where(eq(users.id, targetId))
     .get();
-  if (!bound) {
-    await d.insert(accounts).values({
-      userId: targetId,
-      type: "oauth",
-      provider,
-      providerAccountId: openid,
-    });
-  } else if (bound.userId !== targetId) {
-    await d
-      .update(accounts)
-      .set({ userId: targetId })
-      .where(
-        and(
-          eq(accounts.provider, provider),
-          eq(accounts.providerAccountId, openid),
-        ),
-      );
-  }
+  if (!targetUser || targetUser.disabled)
+    throw new HTTPException(403, { message: "账号已停用，请联系店员" });
 
   const info = await d.query.userInfoTable.findFirst({
     where: (ui, { eq }) => eq(ui.id, targetId),
