@@ -69,7 +69,13 @@ export function createDatabase() {
     }
   }
   let batchQueue: Promise<unknown> = Promise.resolve();
+  let beforeBatch: (() => void | Promise<void>) | null = null;
   const runBatch = async (statements: Statement[]) => {
+    if (beforeBatch) {
+      const hook = beforeBatch;
+      beforeBatch = null;
+      await hook();
+    }
     sqlite.exec("BEGIN");
     try {
       const results = [];
@@ -102,5 +108,13 @@ export function createDatabase() {
  INSERT INTO "user"(id,name,role) VALUES ('admin','Admin','admin'),('staff','Staff','staff'),('host','Host','customer'),('p1','P1','customer'),('p2','P2','customer'),('outsider','Outsider','customer');
  INSERT INTO user_info(id,uid,nickname,phone,points) SELECT id,id,name,'13800000000',0 FROM "user";
  INSERT INTO trpg_access(user_id,store_id,staff,host) VALUES ('staff','a',1,0),('host','a',0,1),('host','b',0,1);`);
-  return { db: dbFactory(d1), d1, sqlite };
+  return {
+    db: dbFactory(d1),
+    d1,
+    sqlite,
+    /** Test-only hook: runs once immediately before the next D1 batch. */
+    setBeforeBatch: (hook: () => void | Promise<void>) => {
+      beforeBatch = hook;
+    },
+  };
 }

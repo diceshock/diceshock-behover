@@ -423,6 +423,188 @@ describe("miniapp identity", () => {
     ).toBe("13900000000");
   });
 
+  it("rejects a source whose phone changed after the plan was built", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user_info SET phone='13900000000' WHERE id='p2'",
+      );
+    });
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT points FROM user_info WHERE id='p1'")
+        .get()?.points,
+    ).toBe(0);
+  });
+
+  it("rejects an SMS source whose credential disappeared after the plan", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "DELETE FROM account WHERE provider='SMS' AND providerAccountId='13800000000'",
+      );
+    });
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
+  it("rejects an unbound WeChat guest that claims another phone mid-plan", async () => {
+    fixture.sqlite.exec("UPDATE user_info SET phone=NULL WHERE id='p2'");
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user_info SET phone='13900000000' WHERE id='p2'",
+      );
+    });
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+        unboundSourceUserIds: ["p2"],
+      }),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
+  it("rolls back a failed first registration so normal login cannot bypass it", async () => {
+    mockPhone("13900000000");
+    fixture.sqlite.exec(
+      `CREATE TRIGGER fail_assert BEFORE INSERT ON account_merge_assertions
+       BEGIN SELECT RAISE(ABORT, 'boom'); END;`,
+    );
+    await expect(miniappVerify(env, "code", "phone-code")).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13900000000'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM account WHERE providerAccountId='openid-1'")
+        .get()?.n,
+    ).toBe(0);
+    const login = await miniappLogin(env, "code");
+    expect(login.accessToken).toBeNull();
+    expect(login.profile).toBeNull();
+  });
+
+  it("commits only one concurrent first registration for a phone", async () => {
+    mockPhone("13700000000");
+    const results = await Promise.allSettled([
+      miniappVerify(env, "code", "phone-code"),
+      miniappVerify(env, "code", "phone-code"),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      1,
+    );
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13700000000'")
+        .get()?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM account WHERE providerAccountId='openid-1'")
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("does not issue a normal-login session when the linked merge fails", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','oauth','${MINIAPP_PROVIDER}','openid-1');
+       CREATE TRIGGER fail_assert BEFORE INSERT ON account_merge_assertions
+       BEGIN SELECT RAISE(ABORT, 'boom'); END;`,
+    );
+    const login = await miniappLogin(env, "code");
+    expect(login.accessToken).toBeNull();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
+  it("creates a missing target profile inside the SMS merge transaction", async () => {
+    fixture.sqlite.exec(
+      `DELETE FROM user_info WHERE id='p1';
+       UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    const info = fixture.sqlite
+      .prepare("SELECT phone, points FROM user_info WHERE id='p1'")
+      .get();
+    expect(info?.phone).toBe("13800000000");
+    expect(info?.points).toBe(7);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+  });
+
+  it("claims the verified phone on an existing profile created before the merge", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p1';
+       UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    const info = fixture.sqlite
+      .prepare("SELECT phone, points FROM user_info WHERE id='p1'")
+      .get();
+    expect(info?.phone).toBe("13800000000");
+    expect(info?.points).toBe(7);
+  });
+
+  it("preserves a card field edited after the plan and moves late registrations", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO user_business_card(id,wechat,create_at,update_at)
+       VALUES ('p1','old',0,0),('p2','source',0,0);
+       INSERT INTO actives(id,creator_id) VALUES ('late-active','p2');`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        `UPDATE user_business_card SET wechat='new' WHERE id='p1';
+         INSERT INTO active_registrations(id,active_id,user_id,is_watching)
+         VALUES ('late-reg','late-active','p2',0);`,
+      );
+    });
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT wechat FROM user_business_card WHERE id='p1'")
+        .get()?.wechat,
+    ).toBe("new");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM active_registrations WHERE id='late-reg'")
+        .get()?.user_id,
+    ).toBe("p1");
+  });
+
   it("merges three accounts without mahjong or business-card conflicts", async () => {
     fixture.sqlite.exec(
       `INSERT INTO "user"(id,name,role) VALUES ('p3','P3','customer');

@@ -96,8 +96,17 @@ async function issueSession(db: Env["DB"], account: Account) {
 export async function miniappLogin(env: Env, code: string) {
   const { provider, openid } = await subject(env, code);
   const account = await lookupAccount(env.DB, provider, openid);
-  return account?.phone
-    ? issueSession(env.DB, account)
+  if (!account?.phone) return { accessToken: null, profile: null };
+  try {
+    // A phone-verified account must not issue a session while a pending merge
+    // is unresolved. The merge is idempotent when there is nothing to do.
+    await mergeByPhone(env.DB, env.KV, account.id, account.phone);
+  } catch {
+    return { accessToken: null, profile: null };
+  }
+  const fresh = await lookupAccount(env.DB, provider, openid);
+  return fresh?.phone
+    ? issueSession(env.DB, fresh)
     : { accessToken: null, profile: null };
 }
 
@@ -169,14 +178,19 @@ export async function miniappVerify(
 
   let targetId: string;
   let extraSourceUserIds: string[] = [];
+  const unboundSourceUserIds: string[] = [];
   let claimPhone: string | undefined;
+  let createTarget: { name: string; uid: string; now: Date } | undefined;
 
   if (enabledPhoneMembers.length > 0) {
     targetId = pickPhoneMember(enabledPhoneMembers).id;
     extraSourceUserIds = enabledPhoneMembers
       .map((member) => member.id)
       .filter((id) => id !== targetId);
-    if (linked && linked.id !== targetId) extraSourceUserIds.push(linked.id);
+    if (linked && linked.id !== targetId) {
+      if (linked.phone === phone) extraSourceUserIds.push(linked.id);
+      else unboundSourceUserIds.push(linked.id);
+    }
   } else if (linked) {
     targetId = linked.id;
     // An unbound WeChat guest can claim the verified phone. Different bound
@@ -185,20 +199,9 @@ export async function miniappVerify(
   } else {
     targetId = crypto.randomUUID();
     const guest = nickname?.trim() || genGuestNickname();
-    // Keep the guest account, its profile and the WeChat link atomic.
-    await env.DB.batch([
-      env.DB.prepare(
-        `INSERT INTO "user"(id,name,role,disabled) VALUES (?,?, 'customer',0)`,
-      ).bind(targetId, guest),
-      env.DB.prepare(
-        `INSERT INTO user_info(id,uid,nickname,phone,points,create_at)
-         VALUES (?,?,?,?,0,?)`,
-      ).bind(targetId, nanoid(), guest, phone, Date.now()),
-      env.DB.prepare(
-        `INSERT INTO account("userId",type,provider,"providerAccountId")
-         VALUES (?, 'oauth', ?, ?)`,
-      ).bind(targetId, provider, openid),
-    ]);
+    // The user, profile and WeChat link are created in the same transaction
+    // as the merge plan below, so a failed merge leaves no usable account.
+    createTarget = { name: guest, uid: nanoid(), now: new Date() };
   }
 
   // One merge plan for the linked WeChat account, every other phone member,
@@ -206,8 +209,10 @@ export async function miniappVerify(
   try {
     await mergeByPhone(env.DB, env.KV, targetId, phone, {
       extraSourceUserIds: [...new Set(extraSourceUserIds)],
+      unboundSourceUserIds: [...new Set(unboundSourceUserIds)],
       bindAccount: { provider, openid },
       claimPhone,
+      createTarget,
     });
   } catch (error) {
     // A transaction assertion failed (target/source already changed, the

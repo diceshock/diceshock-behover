@@ -30,6 +30,7 @@ import db, {
 } from "@lib/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
+import { nanoid } from "nanoid";
 import { rolePriority } from "./rolePriority";
 
 export const ADMIN_PHONES_KV_KEY = "admin_phones";
@@ -65,6 +66,10 @@ async function mergeUsersInto(
     claimPhone?: string;
     /** Verified phone that the surviving profile must end up with. */
     expectedPhone?: string;
+    /** Relationship that made each source eligible for this merge. */
+    sourceEligibility?: Record<string, "phone" | "sms" | "unbound" | "wechat">;
+    /** Create the surviving user/profile and bind the openid in this batch. */
+    createTarget?: { name: string; uid: string; now: Date };
   } = {},
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
   const d = db(DB);
@@ -72,11 +77,16 @@ async function mergeUsersInto(
 
   const targetUser = await d.query.users.findFirst({
     where: (u, { eq }) => eq(u.id, targetUserId),
-    columns: { role: true, disabled: true },
+    columns: { role: true, disabled: true, name: true },
   });
-  if (!targetUser || targetUser.disabled)
+  const creatingTarget = !targetUser && Boolean(options.createTarget);
+  if (targetUser?.disabled || (!targetUser && !creatingTarget))
     throw new Error("目标账号已停用，不能参与账号合并");
-  let highestRole: string = targetUser.role ?? "customer";
+  const targetInfo = await d.query.userInfoTable.findFirst({
+    where: (ui, { eq }) => eq(ui.id, targetUserId),
+    columns: { id: true, phone: true },
+  });
+  let highestRole: string = targetUser?.role ?? "customer";
 
   if (sourceUserIds.length > 0) {
     const sourceUsers = await d
@@ -116,24 +126,6 @@ async function mergeUsersInto(
     })
     .from(accounts)
     .where(eq(accounts.userId, targetUserId));
-  const targetActiveRegistrations = new Map<
-    string,
-    { id: string; isWatching: boolean }
-  >(
-    (
-      await d
-        .select({
-          id: activeRegistrationsTable.id,
-          active_id: activeRegistrationsTable.active_id,
-          is_watching: activeRegistrationsTable.is_watching,
-        })
-        .from(activeRegistrationsTable)
-        .where(eq(activeRegistrationsTable.user_id, targetUserId))
-    ).map((row) => [
-      row.active_id,
-      { id: row.id, isWatching: Boolean(row.is_watching) },
-    ]),
-  );
 
   const sourceCards = await d
     .select()
@@ -155,17 +147,8 @@ async function mergeUsersInto(
     .select({ user_id: userCredentialsTable.user_id })
     .from(userCredentialsTable)
     .where(inArray(userCredentialsTable.user_id, sourceUserIds));
-  const sourceActiveRegs = await d
-    .select({
-      id: activeRegistrationsTable.id,
-      user_id: activeRegistrationsTable.user_id,
-      active_id: activeRegistrationsTable.active_id,
-      is_watching: activeRegistrationsTable.is_watching,
-    })
-    .from(activeRegistrationsTable)
-    .where(inArray(activeRegistrationsTable.user_id, sourceUserIds));
 
-  let card = targetCard ? { ...targetCard } : null;
+  let hasCard = Boolean(targetCard);
   let hasMahjong = Boolean(targetMahjong);
   let hasCredential = Boolean(targetCredential);
   const targetAccountKeys = new Set(
@@ -178,6 +161,50 @@ async function mergeUsersInto(
   type BatchStatement = Parameters<typeof d.batch>[0][number];
   const statements: BatchStatement[] = [];
   const push = (statement: BatchStatement) => statements.push(statement);
+
+  // New miniapp accounts and the legacy SMS-login profile are created inside
+  // this same transaction. A failed merge therefore leaves no half-created
+  // user/account behind that a later normal login could use to bypass it.
+  if (creatingTarget && options.createTarget) {
+    push(
+      d
+        .insert(users)
+        .values({
+          id: targetUserId,
+          name: options.createTarget.name,
+          role: "customer",
+          disabled: false,
+        })
+        .onConflictDoNothing(),
+    );
+    push(
+      d
+        .insert(userInfoTable)
+        .values({
+          id: targetUserId,
+          uid: options.createTarget.uid,
+          nickname: options.createTarget.name,
+          phone: options.expectedPhone ?? null,
+          points: 0,
+          create_at: options.createTarget.now,
+        })
+        .onConflictDoNothing(),
+    );
+  } else if (targetUser && !targetInfo && options.expectedPhone) {
+    push(
+      d
+        .insert(userInfoTable)
+        .values({
+          id: targetUserId,
+          uid: nanoid(),
+          nickname: targetUser.name?.trim() || "用户",
+          phone: options.expectedPhone,
+          points: 0,
+          create_at: new Date(),
+        })
+        .onConflictDoNothing(),
+    );
+  }
 
   // Transaction assertions: any failed prerequisite inserts 0 into a table
   // guarded by CHECK(ok=1), which aborts and rolls back the entire D1 batch.
@@ -195,6 +222,56 @@ async function mergeUsersInto(
         sql`, `,
       )}) AND disabled = 0) = ${sourceUserIds.length}`,
     );
+  }
+  if (creatingTarget && options.expectedPhone) {
+    preConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM user_info
+        WHERE phone = ${options.expectedPhone} AND id <> ${targetUserId}
+      )`,
+    );
+  }
+  if (
+    !options.expectedPhone &&
+    Object.values(options.sourceEligibility ?? {}).some(
+      (basis) => basis !== "wechat",
+    )
+  )
+    throw new Error("缺少已验证手机号，无法校验合并资格");
+  for (const [sourceId, basis] of Object.entries(
+    options.sourceEligibility ?? {},
+  )) {
+    if (basis === "phone") {
+      preConditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM user_info
+          WHERE id = ${sourceId} AND phone = ${options.expectedPhone}
+        )`,
+      );
+    } else if (basis === "sms") {
+      preConditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM account
+          WHERE userId = ${sourceId} AND provider = 'SMS'
+            AND providerAccountId = ${options.expectedPhone}
+        )`,
+      );
+    } else if (basis === "unbound") {
+      preConditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM user_info
+          WHERE id = ${sourceId}
+            AND (phone IS NULL OR phone = '' OR phone = ${options.expectedPhone})
+        )`,
+      );
+    } else if (basis === "wechat") {
+      preConditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM account
+          WHERE userId = ${sourceId} AND provider LIKE 'wechat-%'
+        )`,
+      );
+    }
   }
   if (options.bindAccount) {
     preConditions.push(
@@ -271,11 +348,18 @@ async function mergeUsersInto(
     );
   }
 
-  if (options.claimPhone) {
+  // Claim the verified phone when the target profile was created without it
+  // (the legacy SMS JWT callback can run before userInjMiddleware fills it).
+  const claimPhone =
+    options.claimPhone ??
+    (!targetInfo?.phone && options.expectedPhone
+      ? options.expectedPhone
+      : undefined);
+  if (claimPhone) {
     push(
       d
         .update(userInfoTable)
-        .set({ phone: options.claimPhone })
+        .set({ phone: claimPhone })
         .where(
           and(
             eq(userInfoTable.id, targetUserId),
@@ -373,34 +457,30 @@ async function mergeUsersInto(
       }
     }
 
-    // e. Merge business card (fill missing; move once, then merge fields)
+    // e. Merge business card. Fill target fields only when they are still
+    // empty at execution time, so a concurrent edit is not overwritten.
     const sourceCard = sourceCards.find((row) => row.id === sourceUserId);
     if (sourceCard) {
-      if (card) {
-        const cardUpdates: {
-          wechat?: string | null;
-          qq?: string | null;
-          custom_content?: string | null;
-        } = {};
-        if (!card.wechat && sourceCard.wechat) {
-          cardUpdates.wechat = sourceCard.wechat;
-          card.wechat = sourceCard.wechat;
-        }
-        if (!card.qq && sourceCard.qq) {
-          cardUpdates.qq = sourceCard.qq;
-          card.qq = sourceCard.qq;
-        }
-        if (!card.custom_content && sourceCard.custom_content) {
-          cardUpdates.custom_content = sourceCard.custom_content;
-          card.custom_content = sourceCard.custom_content;
-        }
-        if (Object.keys(cardUpdates).length > 0)
-          push(
-            d
-              .update(userBusinessCardTable)
-              .set(cardUpdates)
-              .where(eq(userBusinessCardTable.id, targetUserId)),
-          );
+      if (hasCard) {
+        push(
+          d
+            .update(userBusinessCardTable)
+            .set({
+              wechat: sql`coalesce(
+                nullif(${userBusinessCardTable.wechat}, ''),
+                (SELECT src.wechat FROM user_business_card src WHERE src.id = ${sourceUserId})
+              )`,
+              qq: sql`coalesce(
+                nullif(${userBusinessCardTable.qq}, ''),
+                (SELECT src.qq FROM user_business_card src WHERE src.id = ${sourceUserId})
+              )`,
+              custom_content: sql`coalesce(
+                nullif(${userBusinessCardTable.custom_content}, ''),
+                (SELECT src.custom_content FROM user_business_card src WHERE src.id = ${sourceUserId})
+              )`,
+            })
+            .where(eq(userBusinessCardTable.id, targetUserId)),
+        );
         push(
           d
             .delete(userBusinessCardTable)
@@ -417,7 +497,7 @@ async function mergeUsersInto(
               and(eq(userBusinessCardTable.id, sourceUserId), sourceEnabled),
             ),
         );
-        card = { ...sourceCard, id: targetUserId };
+        hasCard = true;
       }
     }
 
@@ -433,51 +513,49 @@ async function mergeUsersInto(
       push(statement as BatchStatement);
     }
 
-    // g. Move player-organized actives and their registrations. When both
-    // sides have a row for the same active, keep the player seat if either
-    // registration is a real signup (not just watching).
-    for (const registration of sourceActiveRegs.filter(
-      (row) => row.user_id === sourceUserId,
-    )) {
-      const existing = targetActiveRegistrations.get(registration.active_id);
-      if (existing) {
-        if (existing.isWatching && !registration.is_watching) {
-          push(
-            d
-              .update(activeRegistrationsTable)
-              .set({ is_watching: false })
-              .where(eq(activeRegistrationsTable.id, existing.id)),
-          );
-          existing.isWatching = false;
-        }
-        push(
-          d
-            .delete(activeRegistrationsTable)
-            .where(
-              and(
-                eq(activeRegistrationsTable.id, registration.id),
-                sourceEnabled,
-              ),
-            ),
-        );
-      } else {
-        push(
-          d
-            .update(activeRegistrationsTable)
-            .set({ user_id: targetUserId })
-            .where(
-              and(
-                eq(activeRegistrationsTable.id, registration.id),
-                sourceEnabled,
-              ),
-            ),
-        );
-        targetActiveRegistrations.set(registration.active_id, {
-          id: registration.id,
-          isWatching: Boolean(registration.is_watching),
-        });
-      }
-    }
+    // g. Move player-organized actives and registrations with set-based SQL:
+    // promote a watching target when the source has a real signup, drop only
+    // rows that collide with the current target set, then move the rest. This
+    // reads the live rows at execution time instead of a plan-time snapshot.
+    push(
+      d
+        .update(activeRegistrationsTable)
+        .set({ is_watching: false })
+        .where(
+          and(
+            eq(activeRegistrationsTable.user_id, targetUserId),
+            eq(activeRegistrationsTable.is_watching, true),
+            sourceEnabled,
+            sql`${activeRegistrationsTable.active_id} IN (
+              SELECT active_id FROM active_registrations
+              WHERE user_id = ${sourceUserId} AND is_watching = 0
+            )`,
+          ),
+        ),
+    );
+    push(
+      d.delete(activeRegistrationsTable).where(
+        and(
+          eq(activeRegistrationsTable.user_id, sourceUserId),
+          sourceEnabled,
+          sql`${activeRegistrationsTable.active_id} IN (
+              SELECT active_id FROM active_registrations
+              WHERE user_id = ${targetUserId}
+            )`,
+        ),
+      ),
+    );
+    push(
+      d
+        .update(activeRegistrationsTable)
+        .set({ user_id: targetUserId })
+        .where(
+          and(
+            eq(activeRegistrationsTable.user_id, sourceUserId),
+            sourceEnabled,
+          ),
+        ),
+    );
     push(
       d
         .update(activesTable)
@@ -711,8 +789,11 @@ export async function mergeByPhone(
   phone: string,
   options: {
     extraSourceUserIds?: string[];
+    /** Sources that were eligible as WeChat guests with no bound phone yet. */
+    unboundSourceUserIds?: string[];
     bindAccount?: { provider: string; openid: string };
     claimPhone?: string;
+    createTarget?: { name: string; uid: string; now: Date };
   } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
@@ -745,13 +826,24 @@ export async function mergeByPhone(
       ),
     );
 
+  const unboundSourceIds = new Set(options.unboundSourceUserIds ?? []);
   const candidateIds = [
     ...new Set([
       ...sourceInfos.map((s) => s.id),
       ...sourceAccounts.map((s) => s.userId),
       ...(options.extraSourceUserIds ?? []),
+      ...unboundSourceIds,
     ]),
   ].filter((id) => id !== targetUserId);
+
+  const eligibility: Record<string, "phone" | "sms" | "unbound" | "wechat"> =
+    {};
+  for (const source of sourceInfos) eligibility[source.id] = "phone";
+  for (const source of sourceAccounts)
+    if (!eligibility[source.userId]) eligibility[source.userId] = "sms";
+  for (const id of candidateIds)
+    if (!eligibility[id])
+      eligibility[id] = unboundSourceIds.has(id) ? "unbound" : "phone";
 
   const enabledSources =
     candidateIds.length > 0
@@ -763,6 +855,9 @@ export async function mergeByPhone(
           )
       : [];
   const sourceUserIds = enabledSources.map((user) => user.id);
+  const sourceEligibility = Object.fromEntries(
+    sourceUserIds.map((id) => [id, eligibility[id] ?? "phone"]),
+  );
 
   const highestRole = await highestRoleFor(DB, targetUserId, sourceUserIds);
   const finalRole = await resolveAdminRole(KV, phone, highestRole);
@@ -780,6 +875,8 @@ export async function mergeByPhone(
       bindAccount: options.bindAccount,
       claimPhone: options.claimPhone,
       expectedPhone: phone,
+      sourceEligibility,
+      createTarget: options.createTarget,
     },
   );
 
@@ -893,7 +990,12 @@ export async function mergeByUnionid(
     DB,
     targetUserId,
     enabledSourceUserIds,
-    { finalRole: roleOverride },
+    {
+      finalRole: roleOverride,
+      sourceEligibility: Object.fromEntries(
+        enabledSourceUserIds.map((id) => [id, "wechat" as const]),
+      ),
+    },
   );
 
   // Update KV to point unionid → target
