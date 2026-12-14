@@ -29,9 +29,18 @@ import db, {
   users,
 } from "@lib/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { rolePriority } from "./rolePriority";
 
 export const ADMIN_PHONES_KV_KEY = "admin_phones";
+
+/**
+ * A failed transaction assertion inserts ok=0, which violates this CHECK and
+ * aborts the entire D1 batch (rolling back every earlier write).
+ */
+const accountMergeAssertions = sqliteTable("account_merge_assertions", {
+  ok: integer("ok").notNull(),
+});
 
 export interface MergeResult {
   merged: boolean;
@@ -54,6 +63,8 @@ async function mergeUsersInto(
     finalRole?: string;
     bindAccount?: { provider: string; openid: string };
     claimPhone?: string;
+    /** Verified phone that the surviving profile must end up with. */
+    expectedPhone?: string;
   } = {},
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
   const d = db(DB);
@@ -87,9 +98,6 @@ async function mergeUsersInto(
   }
   if (options.finalRole) highestRole = options.finalRole;
 
-  const targetInfo = await d.query.userInfoTable.findFirst({
-    where: (ui, { eq }) => eq(ui.id, targetUserId),
-  });
   const targetCard = await d.query.userBusinessCardTable.findFirst({
     where: (bc, { eq }) => eq(bc.id, targetUserId),
   });
@@ -127,10 +135,6 @@ async function mergeUsersInto(
     ]),
   );
 
-  const sourceInfos = await d
-    .select()
-    .from(userInfoTable)
-    .where(inArray(userInfoTable.id, sourceUserIds));
   const sourceCards = await d
     .select()
     .from(userBusinessCardTable)
@@ -161,11 +165,9 @@ async function mergeUsersInto(
     .from(activeRegistrationsTable)
     .where(inArray(activeRegistrationsTable.user_id, sourceUserIds));
 
-  const info = targetInfo ? { ...targetInfo } : null;
   let card = targetCard ? { ...targetCard } : null;
   let hasMahjong = Boolean(targetMahjong);
   let hasCredential = Boolean(targetCredential);
-  let infoChanged = false;
   const targetAccountKeys = new Set(
     targetAccounts.map((a) => `${a.provider}:${a.providerAccountId}`),
   );
@@ -176,6 +178,45 @@ async function mergeUsersInto(
   type BatchStatement = Parameters<typeof d.batch>[0][number];
   const statements: BatchStatement[] = [];
   const push = (statement: BatchStatement) => statements.push(statement);
+
+  // Transaction assertions: any failed prerequisite inserts 0 into a table
+  // guarded by CHECK(ok=1), which aborts and rolls back the entire D1 batch.
+  // This covers every write below, including TRPG permission moves that do
+  // not carry their own sourceEnabled predicate.
+  const ownershipIds = [targetUserId, ...sourceUserIds];
+  const preConditions = [
+    sql`EXISTS (SELECT 1 FROM "user" WHERE id = ${targetUserId} AND disabled = 0)`,
+    sql`EXISTS (SELECT 1 FROM user_info WHERE id = ${targetUserId})`,
+  ];
+  if (sourceUserIds.length > 0) {
+    preConditions.push(
+      sql`(SELECT count(*) FROM "user" WHERE id IN (${sql.join(
+        sourceUserIds.map((id) => sql`${id}`),
+        sql`, `,
+      )}) AND disabled = 0) = ${sourceUserIds.length}`,
+    );
+  }
+  if (options.bindAccount) {
+    preConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM account
+        WHERE provider = ${options.bindAccount.provider}
+          AND providerAccountId = ${options.bindAccount.openid}
+          AND userId NOT IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      )`,
+    );
+  }
+  push(
+    d.insert(accountMergeAssertions).values({
+      ok: sql`CASE WHEN (${sql.join(
+        preConditions,
+        sql` AND `,
+      )}) THEN 1 ELSE 0 END`,
+    }),
+  );
 
   // Resolve the strongest role from the database at execution time (not from
   // the pre-read snapshot), unless an external admin-phone override is given.
@@ -380,7 +421,10 @@ async function mergeUsersInto(
       }
     }
 
-    // f. Move TRPG registrations, host sessions, access and tokens.
+    // f. Move TRPG registrations, host sessions, access and tokens. These
+    // statements rely on the batch-wide pre-assertion above (target/source
+    // still enabled); D1 serializes the batch, so no writer can disable the
+    // source between the assertion and this privilege move.
     for (const statement of trpgMergeStatements(
       d,
       sourceUserId,
@@ -480,48 +524,61 @@ async function mergeUsersInto(
       }
     }
 
-    // j. Merge user_info fields (fill missing on target). Points are moved
-    // with an additive SQL expression below so concurrent point changes are
-    // not overwritten by a snapshot.
-    const sourceInfo = sourceInfos.find((row) => row.id === sourceUserId);
-    if (info && sourceInfo) {
-      if (!info.nickname && sourceInfo.nickname) {
-        info.nickname = sourceInfo.nickname;
-        infoChanged = true;
-      }
-      if (!info.avatar_url && sourceInfo.avatar_url) {
-        info.avatar_url = sourceInfo.avatar_url;
-        infoChanged = true;
-      }
-      if (!info.preferred_store_id && sourceInfo.preferred_store_id) {
-        info.preferred_store_id = sourceInfo.preferred_store_id;
-        infoChanged = true;
-      }
-      if (!info.preferred_locale && sourceInfo.preferred_locale) {
-        info.preferred_locale = sourceInfo.preferred_locale;
-        infoChanged = true;
-      }
-    }
-    if (info) {
-      push(
-        d
-          .update(userInfoTable)
-          .set({
-            points: sql`coalesce(${userInfoTable.points}, 0) + coalesce((
-              SELECT coalesce(src.points, 0)
-              FROM user_info src
-              WHERE src.id = ${sourceUserId}
-                AND EXISTS (
-                  SELECT 1 FROM "user" su
-                  WHERE su.id = ${sourceUserId} AND su.disabled = 0
-                )
-            ), 0)`,
-          })
-          .where(eq(userInfoTable.id, targetUserId)),
-      );
-    }
+    // j. Fill missing profile fields with SQL-time emptiness checks. This
+    // never overwrites a value that another request changed after the plan was
+    // read, and points are added rather than replaced.
+    push(
+      d
+        .update(userInfoTable)
+        .set({
+          nickname: sql`coalesce(
+            nullif(${userInfoTable.nickname}, ''),
+            (SELECT nullif(src.nickname, '') FROM user_info src WHERE src.id = ${sourceUserId}),
+            ${userInfoTable.nickname}
+          )`,
+          avatar_url: sql`coalesce(
+            ${userInfoTable.avatar_url},
+            (SELECT src.avatar_url FROM user_info src WHERE src.id = ${sourceUserId})
+          )`,
+          preferred_store_id: sql`coalesce(
+            ${userInfoTable.preferred_store_id},
+            (SELECT src.preferred_store_id FROM user_info src WHERE src.id = ${sourceUserId})
+          )`,
+          preferred_locale: sql`coalesce(
+            ${userInfoTable.preferred_locale},
+            (SELECT src.preferred_locale FROM user_info src WHERE src.id = ${sourceUserId})
+          )`,
+          points: sql`coalesce(${userInfoTable.points}, 0) + coalesce((
+            SELECT coalesce(src.points, 0)
+            FROM user_info src
+            WHERE src.id = ${sourceUserId}
+              AND EXISTS (
+                SELECT 1 FROM "user" su
+                WHERE su.id = ${sourceUserId} AND su.disabled = 0
+              )
+          ), 0)`,
+        })
+        .where(and(eq(userInfoTable.id, targetUserId), sourceEnabled)),
+    );
 
-    // k. Remove the source profile first, then disable the source account.
+    // k. Badges and preferences have their own id PKs, so moving user_id is
+    // safe and can be part of the same atomic transaction.
+    push(
+      d
+        .update(userBadgesTable)
+        .set({ user_id: targetUserId })
+        .where(and(eq(userBadgesTable.user_id, sourceUserId), sourceEnabled)),
+    );
+    push(
+      d
+        .update(userPreferencesTable)
+        .set({ user_id: targetUserId })
+        .where(
+          and(eq(userPreferencesTable.user_id, sourceUserId), sourceEnabled),
+        ),
+    );
+
+    // l. Remove the source profile first, then disable the source account.
     // The old JWT is rejected by currentAccount() and the middleware will not
     // recreate the profile.
     push(
@@ -539,44 +596,38 @@ async function mergeUsersInto(
     mergedUserIds.push(sourceUserId);
   }
 
-  if (info && infoChanged)
-    push(
-      d
-        .update(userInfoTable)
-        .set({
-          nickname: info.nickname,
-          avatar_url: info.avatar_url,
-          preferred_store_id: info.preferred_store_id,
-          preferred_locale: info.preferred_locale,
-        })
-        .where(eq(userInfoTable.id, targetUserId)),
+  // Postcondition: the surviving identity must be enabled, own the verified
+  // phone and own the bound openid. A zero-row conditional UPDATE/UPSERT now
+  // fails the batch instead of silently issuing a session for the wrong user.
+  const postConditions = [
+    sql`EXISTS (SELECT 1 FROM "user" WHERE id = ${targetUserId} AND disabled = 0)`,
+  ];
+  if (options.expectedPhone) {
+    postConditions.push(
+      sql`(SELECT phone FROM user_info WHERE id = ${targetUserId}) = ${options.expectedPhone}`,
     );
-
-  if (statements.length === 0)
-    return { mergedUserIds: [], highestRole: targetUser.role ?? "customer" };
+  }
+  if (options.bindAccount) {
+    postConditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM account
+        WHERE provider = ${options.bindAccount.provider}
+          AND providerAccountId = ${options.bindAccount.openid}
+          AND userId = ${targetUserId}
+      )`,
+    );
+  }
+  push(
+    d.insert(accountMergeAssertions).values({
+      ok: sql`CASE WHEN (${sql.join(
+        postConditions,
+        sql` AND `,
+      )}) THEN 1 ELSE 0 END`,
+    }),
+  );
+  push(d.delete(accountMergeAssertions));
 
   await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
-
-  // Nice-to-have tables are merged after the critical transaction; they may be
-  // absent in older environments and must not abort the account move.
-  for (const sourceUserId of sourceUserIds) {
-    try {
-      await d
-        .update(userBadgesTable)
-        .set({ user_id: targetUserId })
-        .where(eq(userBadgesTable.user_id, sourceUserId));
-    } catch {
-      // user_badges table may not be migrated yet
-    }
-    try {
-      await d
-        .update(userPreferencesTable)
-        .set({ user_id: targetUserId })
-        .where(eq(userPreferencesTable.user_id, sourceUserId));
-    } catch {
-      // user_preferences table may not be migrated yet
-    }
-  }
 
   return { mergedUserIds, highestRole };
 }
@@ -728,6 +779,7 @@ export async function mergeByPhone(
       finalRole: roleOverride,
       bindAccount: options.bindAccount,
       claimPhone: options.claimPhone,
+      expectedPhone: phone,
     },
   );
 

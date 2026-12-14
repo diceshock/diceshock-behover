@@ -143,9 +143,12 @@ export async function miniappVerify(
 
   // Any disabled account sharing the phone blocks the merge: otherwise a
   // normal customer could inherit a disabled admin/staff role during merge.
+  // Accounts already marked as a merged source ([merged] customer) are the
+  // expected result of a concurrent merge and must not lock the phone.
   const phoneMembers = await d
     .select({
       id: users.id,
+      name: users.name,
       role: users.role,
       disabled: users.disabled,
       points: userInfoTable.points,
@@ -155,7 +158,12 @@ export async function miniappVerify(
     .innerJoin(users, eq(users.id, userInfoTable.id))
     .where(eq(userInfoTable.phone, phone))
     .all();
-  if (phoneMembers.some((member) => member.disabled))
+  const blockingDisabled = phoneMembers.some(
+    (member) =>
+      member.disabled &&
+      !(member.name === "[merged]" && member.role === "customer"),
+  );
+  if (blockingDisabled)
     throw new HTTPException(403, { message: "账号已停用，请联系店员" });
   const enabledPhoneMembers = phoneMembers.filter((member) => !member.disabled);
 
@@ -195,11 +203,30 @@ export async function miniappVerify(
 
   // One merge plan for the linked WeChat account, every other phone member,
   // role resolution, phone claim and openid binding — committed atomically.
-  await mergeByPhone(env.DB, env.KV, targetId, phone, {
-    extraSourceUserIds: [...new Set(extraSourceUserIds)],
-    bindAccount: { provider, openid },
-    claimPhone,
-  });
+  try {
+    await mergeByPhone(env.DB, env.KV, targetId, phone, {
+      extraSourceUserIds: [...new Set(extraSourceUserIds)],
+      bindAccount: { provider, openid },
+      claimPhone,
+    });
+  } catch (error) {
+    // A transaction assertion failed (target/source already changed, the
+    // openid was claimed by someone else, or the phone claim lost a race).
+    // The whole batch rolled back; the next login re-reads and rebuilds the
+    // plan instead of issuing a session for a half-merged identity.
+    if (
+      String(error).includes("account_merge_assertions") ||
+      String(error).includes("CHECK constraint failed") ||
+      String(error).includes("目标账号已停用") ||
+      String(error).includes("停用账号不能参与") ||
+      String(error).includes("待合并账号不存在")
+    ) {
+      throw new HTTPException(409, {
+        message: "登录状态已变化，请重试",
+      });
+    }
+    throw error;
+  }
 
   const targetUser = await d
     .select({ disabled: users.disabled })
@@ -208,6 +235,31 @@ export async function miniappVerify(
     .get();
   if (!targetUser || targetUser.disabled)
     throw new HTTPException(403, { message: "账号已停用，请联系店员" });
+
+  // The batch already asserted this; re-read before issuing a token so a
+  // stale plan can never bind a different openid/phone to the session.
+  const [boundAccount, finalInfo] = await Promise.all([
+    d
+      .select({ userId: accounts.userId })
+      .from(accounts)
+      .where(
+        and(
+          eq(accounts.provider, provider),
+          eq(accounts.providerAccountId, openid),
+        ),
+      )
+      .get(),
+    d.query.userInfoTable.findFirst({
+      where: (ui, { eq }) => eq(ui.id, targetId),
+      columns: { phone: true },
+    }),
+  ]);
+  if (
+    !boundAccount ||
+    boundAccount.userId !== targetId ||
+    finalInfo?.phone !== phone
+  )
+    throw new HTTPException(409, { message: "登录状态已变化，请重试" });
 
   const info = await d.query.userInfoTable.findFirst({
     where: (ui, { eq }) => eq(ui.id, targetId),

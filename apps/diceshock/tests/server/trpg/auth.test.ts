@@ -286,10 +286,13 @@ describe("miniapp identity", () => {
     fixture.sqlite.exec(
       `UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
     );
-    await Promise.all([
+    const results = await Promise.allSettled([
       mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
       mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
     ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      1,
+    );
     expect(
       fixture.sqlite
         .prepare("SELECT points FROM user_info WHERE id='p1'")
@@ -305,6 +308,119 @@ describe("miniapp identity", () => {
         .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13800000000'")
         .get()?.n,
     ).toBe(1);
+
+    // A retry after the losing request reloads the plan and succeeds.
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+  });
+
+  it("does not let reverse concurrent merges disable both accounts", async () => {
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone='13800000000' WHERE id='p2'",
+    );
+    const results = await Promise.allSettled([
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+      mergeByPhone(env.DB, env.KV, "p2", "13800000000"),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      1,
+    );
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM user WHERE id IN ('p1','p2') AND disabled=0",
+        )
+        .get()?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM user WHERE id IN ('p1','p2') AND disabled=1 AND name='[merged]'",
+        )
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("prevents one unbound openid from being claimed by two accounts", async () => {
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone=NULL WHERE id IN ('p1','p2')",
+    );
+    const account = { provider: MINIAPP_PROVIDER, openid: "openid-claim" };
+    const results = await Promise.allSettled([
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+        bindAccount: account,
+        claimPhone: "13800000000",
+      }),
+      mergeByPhone(env.DB, env.KV, "p2", "13900000000", {
+        bindAccount: account,
+        claimPhone: "13900000000",
+      }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      1,
+    );
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM account WHERE provider=? AND providerAccountId=?",
+        )
+        .get(account.provider, account.openid)?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM user_info WHERE id IN ('p1','p2') AND phone IS NOT NULL",
+        )
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("preserves target profile fields and moves badges/preferences atomically", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', nickname='Target', avatar_url=NULL WHERE id='p1';
+       UPDATE user_info SET phone='13800000000', nickname='Source', avatar_url='avatar-source',
+         preferred_store_id='a', preferred_locale='ja' WHERE id='p2';
+       INSERT INTO user_badges(id,user_id,badge_type,badge_rank,category,period_label,title,awarded_at)
+       VALUES ('badge1','p2','daily_top3',1,'tournament','2026-12','Badge',0);
+       INSERT INTO user_preferences(id,user_id,raw_text,rrule,categories,player_count,enabled)
+       VALUES ('pref1','p2','raw','FREQ=DAILY','[]',4,1);`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    const info = fixture.sqlite
+      .prepare(
+        "SELECT nickname,avatar_url,preferred_store_id,preferred_locale FROM user_info WHERE id='p1'",
+      )
+      .get();
+    expect(info?.nickname).toBe("Target");
+    expect(info?.avatar_url).toBe("avatar-source");
+    expect(info?.preferred_store_id).toBe("a");
+    expect(info?.preferred_locale).toBe("ja");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_badges WHERE id='badge1'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_preferences WHERE id='pref1'")
+        .get()?.user_id,
+    ).toBe("p1");
+  });
+
+  it("aborts the batch when the phone claim cannot set the verified number", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p1';
+       UPDATE user_info SET phone=NULL WHERE id='p2';`,
+    );
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+        claimPhone: "13800000000",
+      }),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get()?.phone,
+    ).toBe("13900000000");
   });
 
   it("merges three accounts without mahjong or business-card conflicts", async () => {
