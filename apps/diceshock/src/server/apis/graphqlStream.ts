@@ -116,6 +116,92 @@ function withCors(response: Response): Response {
   });
 }
 
+/**
+ * Channel authorization shared with the normal Subscription resolvers.
+ * Roles are re-read at connection time; the SSE connection is additionally
+ * capped (below) so role changes are re-evaluated on reconnect.
+ */
+export async function authorizeSubscriptionChannel(
+  DB: D1Database,
+  account: { id: string; role: string },
+  fieldName: string,
+  args: SubscriptionArgs,
+): Promise<boolean> {
+  if (fieldName === "notificationReceived") {
+    return String(args.userId) === account.id;
+  }
+  if (fieldName !== "orderStatusChanged") return true;
+  if (account.role !== "admin" && account.role !== "staff") return false;
+
+  const orderId = tryGetArgumentValue(args, ["orderId"]);
+  const tableId = tryGetArgumentValue(args, ["tableId"]);
+  const storeId = tryGetArgumentValue(args, ["storeId"]);
+  if (orderId) {
+    const row = await DB.prepare(
+      `SELECT o.table_id AS tableId, t.store_id AS storeId
+       FROM table_occupancy o JOIN tables t ON t.id = o.table_id
+       WHERE o.id = ?`,
+    )
+      .bind(orderId)
+      .first<{ tableId: string; storeId: string }>();
+    if (!row) return false;
+    if (tableId && tableId !== row.tableId) return false;
+    if (storeId && storeId !== row.storeId) return false;
+    return true;
+  }
+  if (tableId) {
+    const row = await DB.prepare(
+      "SELECT store_id AS storeId FROM tables WHERE id = ?",
+    )
+      .bind(tableId)
+      .first<{ storeId: string }>();
+    if (!row) return false;
+    if (storeId && storeId !== row.storeId) return false;
+  }
+  return true;
+}
+
+// SSE connections are intentionally short-lived: the client reconnects and
+// re-runs authorization, so a demotion/ban takes effect within this window.
+const MAX_SSE_CONNECTION_MS = 5 * 60 * 1000;
+
+function withConnectionLifetime(response: Response): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const timer = setTimeout(() => {
+        controller.close();
+        void reader.cancel().catch(() => {});
+      }, MAX_SSE_CONNECTION_MS);
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          controller.enqueue(value);
+        }
+      } catch {
+        // Client disconnected or the lifetime timer closed the stream.
+      } finally {
+        clearTimeout(timer);
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      }
+    },
+    cancel() {
+      void reader.cancel().catch(() => {});
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 export async function graphqlStreamHandler(
   c: Context<HonoCtxEnv>,
 ): Promise<Response> {
@@ -136,13 +222,15 @@ export async function graphqlStreamHandler(
   }
 
   let channel: string;
+  let fieldName: string;
+  let args: SubscriptionArgs;
   try {
     const variables = parseVariables(c.req.query("variables") ?? null);
     const document = parse(query);
-    channel = channelForSubscription(
-      getFirstSubscriptionField(document),
-      variables,
-    );
+    const field = getFirstSubscriptionField(document);
+    fieldName = field.name.value;
+    args = readArgs(field.arguments, variables);
+    channel = channelForSubscription(field, variables);
   } catch (error) {
     return c.json(
       {
@@ -155,11 +243,19 @@ export async function graphqlStreamHandler(
     );
   }
 
+  if (
+    !(await authorizeSubscriptionChannel(c.env.DB, account, fieldName, args))
+  ) {
+    return c.json({ errors: ["Forbidden subscription channel"] }, 403, {
+      "Access-Control-Allow-Origin": "*",
+    });
+  }
+
   const env = c.env as EnvWithPubSub;
   const id = env.PUBSUB.idFromName(channel);
   const stub = env.PUBSUB.get(id);
   const response = await stub.fetch("https://internal/subscribe");
-  return withCors(response);
+  return withCors(withConnectionLifetime(response));
 }
 
 export default graphqlStreamHandler;

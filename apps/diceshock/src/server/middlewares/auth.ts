@@ -753,15 +753,8 @@ export const userInjMiddleware = FACTORY.createMiddleware(async (c, next) => {
     return next();
   }
 
-  // 如果 token 中有 phone，且与数据库中的不同，则更新
-  if (phone && userInfoRaw.phone !== phone) {
-    const tdb = db(c.env.DB);
-    await tdb
-      .update(userInfoTable)
-      .set({ phone })
-      .where(drizzle.eq(userInfoTable.id, id));
-    userInfoRaw.phone = phone;
-  }
+  // The JWT phone claim is historical. Never let an old session overwrite the
+  // authoritative phone in user_info after an account has been rebound.
 
   // 如果用户昵称是自动生成的，且 OAuth 登录带来了真实昵称，则更新
   const oauthName = authUser.user?.name || authUser.token?.name;
@@ -782,7 +775,7 @@ export const userInjMiddleware = FACTORY.createMiddleware(async (c, next) => {
 
   injectCrossDataToCtx(c, {
     UserInfo: {
-      phone: userInfoRaw.phone || phone,
+      phone: userInfoRaw.phone,
       uid: userInfoRaw.uid,
       nickname: userInfoRaw.nickname,
       meta: userInfoRaw.meta ?? null,

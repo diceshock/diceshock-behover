@@ -1,4 +1,5 @@
 import { trpgMergeStatements } from "../services/trpg/mergeAccount";
+
 /**
  * Account merge system.
  *
@@ -12,6 +13,7 @@ import { trpgMergeStatements } from "../services/trpg/mergeAccount";
  * KV key: `admin_phones` — JSON string[] of admin phone numbers
  */
 
+import type { AdapterAccountType } from "@auth/core/adapters";
 import db, {
   accounts,
   activeRegistrationsTable,
@@ -70,8 +72,16 @@ async function mergeUsersInto(
     sourceEligibility?: Record<string, "phone" | "sms" | "unbound" | "wechat">;
     /** Create the surviving user/profile and bind the openid in this batch. */
     createTarget?: { name: string; uid: string; now: Date };
+    /** Web SMS verification: overwrite the target's previous phone atomically. */
+    rebindPhone?: boolean;
+    /** Web SMS verification: leave exactly one SMS credential for the phone. */
+    manageSmsAccount?: boolean;
   } = {},
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
+  // Retention policy: chat transcripts, preference push logs and admin search
+  // history are audit/history records. They are intentionally not migrated and
+  // remain attached to the disabled source id; only live assets and identity
+  // bindings move to the surviving account.
   const d = db(DB);
   const mergedUserIds: string[] = [];
 
@@ -87,6 +97,7 @@ async function mergeUsersInto(
     columns: { id: true, phone: true },
   });
   let highestRole: string = targetUser?.role ?? "customer";
+  const sourceRoles: string[] = [];
 
   if (sourceUserIds.length > 0) {
     const sourceUsers = await d
@@ -102,23 +113,26 @@ async function mergeUsersInto(
     if (sourceUsers.some((user) => user.disabled))
       throw new Error("停用账号不能参与账号合并");
     for (const source of sourceUsers) {
+      sourceRoles.push(source.role);
       if (rolePriority(source.role) > rolePriority(highestRole))
         highestRole = source.role;
     }
   }
   if (options.finalRole) highestRole = options.finalRole;
 
-  const targetCard = await d.query.userBusinessCardTable.findFirst({
-    where: (bc, { eq }) => eq(bc.id, targetUserId),
-  });
-  const targetMahjong = await d.query.mahjongRegistrationsTable.findFirst({
-    where: (mr, { eq }) => eq(mr.user_id, targetUserId),
-    columns: { user_id: true },
-  });
-  const targetCredential = await d.query.userCredentialsTable.findFirst({
-    where: (cred, { eq }) => eq(cred.user_id, targetUserId),
-    columns: { user_id: true },
-  });
+  // Automatic phone/WeChat merge must not involve admin/staff identities at
+  // all: neither raising a customer nor absorbing credentials into a
+  // privileged target. Only the explicit admin-phone list may do so.
+  if (!options.finalRole && sourceUserIds.length > 0) {
+    const targetRole = targetUser?.role ?? "customer";
+    const targetPrivileged = targetRole === "admin" || targetRole === "staff";
+    const sourcePrivileged = sourceRoles.some(
+      (role) => role === "admin" || role === "staff",
+    );
+    if (targetPrivileged || sourcePrivileged)
+      throw new Error("高权限账号合并需管理员确认");
+  }
+
   const targetAccounts = await d
     .select({
       provider: accounts.provider,
@@ -127,14 +141,6 @@ async function mergeUsersInto(
     .from(accounts)
     .where(eq(accounts.userId, targetUserId));
 
-  const sourceCards = await d
-    .select()
-    .from(userBusinessCardTable)
-    .where(inArray(userBusinessCardTable.id, sourceUserIds));
-  const sourceMahjong = await d
-    .select({ user_id: mahjongRegistrationsTable.user_id })
-    .from(mahjongRegistrationsTable)
-    .where(inArray(mahjongRegistrationsTable.user_id, sourceUserIds));
   const sourceAccounts = await d
     .select({
       userId: accounts.userId,
@@ -143,14 +149,7 @@ async function mergeUsersInto(
     })
     .from(accounts)
     .where(inArray(accounts.userId, sourceUserIds));
-  const sourceCredentials = await d
-    .select({ user_id: userCredentialsTable.user_id })
-    .from(userCredentialsTable)
-    .where(inArray(userCredentialsTable.user_id, sourceUserIds));
 
-  let hasCard = Boolean(targetCard);
-  let hasMahjong = Boolean(targetMahjong);
-  let hasCredential = Boolean(targetCredential);
   const targetAccountKeys = new Set(
     targetAccounts.map((a) => `${a.provider}:${a.providerAccountId}`),
   );
@@ -222,6 +221,19 @@ async function mergeUsersInto(
         sql`, `,
       )}) AND disabled = 0) = ${sourceUserIds.length}`,
     );
+    if (!options.finalRole) {
+      preConditions.push(
+        sql`NOT EXISTS (
+          SELECT 1 FROM "user" u
+          WHERE u.id IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+            AND u.disabled = 0
+            AND u.role IN ('admin', 'staff')
+        )`,
+      );
+    }
   }
   if (creatingTarget && options.expectedPhone) {
     preConditions.push(
@@ -254,6 +266,10 @@ async function mergeUsersInto(
           SELECT 1 FROM account
           WHERE userId = ${sourceId} AND provider = 'SMS'
             AND providerAccountId = ${options.expectedPhone}
+        ) AND EXISTS (
+          SELECT 1 FROM user_info
+          WHERE id = ${sourceId}
+            AND (phone IS NULL OR phone = '' OR phone = ${options.expectedPhone})
         )`,
       );
     } else if (basis === "unbound") {
@@ -369,6 +385,16 @@ async function mergeUsersInto(
     );
   }
 
+  if (options.rebindPhone) {
+    if (!options.expectedPhone) throw new Error("缺少已验证手机号，无法换绑");
+    push(
+      d
+        .update(userInfoTable)
+        .set({ phone: options.expectedPhone })
+        .where(eq(userInfoTable.id, targetUserId)),
+    );
+  }
+
   for (const sourceUserId of sourceUserIds) {
     console.log("[mergeUsersInto] merging", sourceUserId, "→", targetUserId);
     const sourceEnabled = sql`EXISTS (
@@ -427,79 +453,81 @@ async function mergeUsersInto(
         ),
     );
 
-    // d. Move mahjong registration; later sources are dropped when the target
-    // already has one (user_id is unique).
-    if (sourceMahjong.some((row) => row.user_id === sourceUserId)) {
-      if (hasMahjong) {
-        push(
-          d
-            .delete(mahjongRegistrationsTable)
-            .where(
-              and(
-                eq(mahjongRegistrationsTable.user_id, sourceUserId),
-                sourceEnabled,
-              ),
-            ),
-        );
-      } else {
-        push(
-          d
-            .update(mahjongRegistrationsTable)
-            .set({ user_id: targetUserId })
-            .where(
-              and(
-                eq(mahjongRegistrationsTable.user_id, sourceUserId),
-                sourceEnabled,
-              ),
-            ),
-        );
-        hasMahjong = true;
-      }
-    }
+    // d. Move mahjong registration with execution-time existence checks
+    // (user_id is unique): delete if the target has one, otherwise move.
+    push(
+      d.delete(mahjongRegistrationsTable).where(
+        and(
+          eq(mahjongRegistrationsTable.user_id, sourceUserId),
+          sourceEnabled,
+          sql`EXISTS (
+              SELECT 1 FROM mahjong_registrations t WHERE t.user_id = ${targetUserId}
+            )`,
+        ),
+      ),
+    );
+    push(
+      d
+        .update(mahjongRegistrationsTable)
+        .set({ user_id: targetUserId })
+        .where(
+          and(
+            eq(mahjongRegistrationsTable.user_id, sourceUserId),
+            sourceEnabled,
+            sql`NOT EXISTS (
+              SELECT 1 FROM mahjong_registrations t WHERE t.user_id = ${targetUserId}
+            )`,
+          ),
+        ),
+    );
 
-    // e. Merge business card. Fill target fields only when they are still
-    // empty at execution time, so a concurrent edit is not overwritten.
-    const sourceCard = sourceCards.find((row) => row.id === sourceUserId);
-    if (sourceCard) {
-      if (hasCard) {
-        push(
-          d
-            .update(userBusinessCardTable)
-            .set({
-              wechat: sql`coalesce(
-                nullif(${userBusinessCardTable.wechat}, ''),
-                (SELECT src.wechat FROM user_business_card src WHERE src.id = ${sourceUserId})
-              )`,
-              qq: sql`coalesce(
-                nullif(${userBusinessCardTable.qq}, ''),
-                (SELECT src.qq FROM user_business_card src WHERE src.id = ${sourceUserId})
-              )`,
-              custom_content: sql`coalesce(
-                nullif(${userBusinessCardTable.custom_content}, ''),
-                (SELECT src.custom_content FROM user_business_card src WHERE src.id = ${sourceUserId})
-              )`,
-            })
-            .where(eq(userBusinessCardTable.id, targetUserId)),
-        );
-        push(
-          d
-            .delete(userBusinessCardTable)
-            .where(
-              and(eq(userBusinessCardTable.id, sourceUserId), sourceEnabled),
-            ),
-        );
-      } else {
-        push(
-          d
-            .update(userBusinessCardTable)
-            .set({ id: targetUserId })
-            .where(
-              and(eq(userBusinessCardTable.id, sourceUserId), sourceEnabled),
-            ),
-        );
-        hasCard = true;
-      }
-    }
+    // e. Merge business card with execution-time existence/emptiness checks:
+    // move when the target has none, otherwise fill only empty target fields.
+    push(
+      d
+        .update(userBusinessCardTable)
+        .set({ id: targetUserId })
+        .where(
+          and(
+            eq(userBusinessCardTable.id, sourceUserId),
+            sourceEnabled,
+            sql`NOT EXISTS (
+              SELECT 1 FROM user_business_card t WHERE t.id = ${targetUserId}
+            )`,
+          ),
+        ),
+    );
+    push(
+      d
+        .update(userBusinessCardTable)
+        .set({
+          wechat: sql`coalesce(
+            nullif(${userBusinessCardTable.wechat}, ''),
+            (SELECT src.wechat FROM user_business_card src WHERE src.id = ${sourceUserId})
+          )`,
+          qq: sql`coalesce(
+            nullif(${userBusinessCardTable.qq}, ''),
+            (SELECT src.qq FROM user_business_card src WHERE src.id = ${sourceUserId})
+          )`,
+          custom_content: sql`coalesce(
+            nullif(${userBusinessCardTable.custom_content}, ''),
+            (SELECT src.custom_content FROM user_business_card src WHERE src.id = ${sourceUserId})
+          )`,
+        })
+        .where(
+          and(
+            eq(userBusinessCardTable.id, targetUserId),
+            sql`EXISTS (
+              SELECT 1 FROM user_business_card src WHERE src.id = ${sourceUserId}
+            )`,
+          ),
+        ),
+    );
+    push(
+      d
+        .delete(userBusinessCardTable)
+        .where(and(eq(userBusinessCardTable.id, sourceUserId), sourceEnabled)),
+    );
 
     // f. Move TRPG registrations, host sessions, access and tokens. These
     // statements rely on the batch-wide pre-assertion above (target/source
@@ -573,34 +601,17 @@ async function mergeUsersInto(
         ),
     );
 
-    // i. Password credentials: keep the target's if both exist.
-    if (sourceCredentials.some((row) => row.user_id === sourceUserId)) {
-      if (hasCredential) {
-        push(
-          d
-            .delete(userCredentialsTable)
-            .where(
-              and(
-                eq(userCredentialsTable.user_id, sourceUserId),
-                sourceEnabled,
-              ),
-            ),
-        );
-      } else {
-        push(
-          d
-            .update(userCredentialsTable)
-            .set({ user_id: targetUserId })
-            .where(
-              and(
-                eq(userCredentialsTable.user_id, sourceUserId),
-                sourceEnabled,
-              ),
-            ),
-        );
-        hasCredential = true;
-      }
-    }
+    // i. Password credentials are never carried across identities: a source
+    // password must not become a way into the surviving account. The target
+    // keeps its own credential; source credentials are removed so a password
+    // reset is required if the surviving account had none.
+    push(
+      d
+        .delete(userCredentialsTable)
+        .where(
+          and(eq(userCredentialsTable.user_id, sourceUserId), sourceEnabled),
+        ),
+    );
 
     // j. Fill missing profile fields with SQL-time emptiness checks. This
     // never overwrites a value that another request changed after the plan was
@@ -674,6 +685,33 @@ async function mergeUsersInto(
     mergedUserIds.push(sourceUserId);
   }
 
+  if (options.manageSmsAccount) {
+    if (!options.expectedPhone)
+      throw new Error("缺少已验证手机号，无法管理 SMS 凭据");
+    push(
+      d
+        .delete(accounts)
+        .where(
+          and(
+            eq(accounts.userId, targetUserId),
+            eq(accounts.provider, "SMS"),
+            sql`${accounts.providerAccountId} <> ${options.expectedPhone}`,
+          ),
+        ),
+    );
+    push(
+      d
+        .insert(accounts)
+        .values({
+          userId: targetUserId,
+          type: "credentials" as AdapterAccountType,
+          provider: "SMS",
+          providerAccountId: options.expectedPhone,
+        })
+        .onConflictDoNothing(),
+    );
+  }
+
   // Postcondition: the surviving identity must be enabled, own the verified
   // phone and own the bound openid. A zero-row conditional UPDATE/UPSERT now
   // fails the batch instead of silently issuing a session for the wrong user.
@@ -691,6 +729,15 @@ async function mergeUsersInto(
         SELECT 1 FROM account
         WHERE provider = ${options.bindAccount.provider}
           AND providerAccountId = ${options.bindAccount.openid}
+          AND userId = ${targetUserId}
+      )`,
+    );
+  }
+  if (options.manageSmsAccount) {
+    postConditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM account
+        WHERE provider = 'SMS' AND providerAccountId = ${options.expectedPhone}
           AND userId = ${targetUserId}
       )`,
     );
@@ -794,6 +841,8 @@ export async function mergeByPhone(
     bindAccount?: { provider: string; openid: string };
     claimPhone?: string;
     createTarget?: { name: string; uid: string; now: Date };
+    rebindPhone?: boolean;
+    manageSmsAccount?: boolean;
   } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
@@ -812,17 +861,20 @@ export async function mergeByPhone(
       ),
     );
 
-  // Also find via account table (SMS provider)
+  // Also find via account table (SMS provider). A stale SMS credential whose
+  // owner now has a different bound phone must never pull that account in.
   const sourceAccounts = await d
     .select({ userId: accounts.userId })
     .from(accounts)
     .innerJoin(users, eq(users.id, accounts.userId))
+    .innerJoin(userInfoTable, eq(userInfoTable.id, accounts.userId))
     .where(
       and(
         eq(accounts.provider, "SMS"),
         eq(accounts.providerAccountId, phone),
         sql`${accounts.userId} <> ${targetUserId}`,
         eq(users.disabled, false),
+        sql`(${userInfoTable.phone} IS NULL OR ${userInfoTable.phone} = '' OR ${userInfoTable.phone} = ${phone})`,
       ),
     );
 
@@ -860,11 +912,12 @@ export async function mergeByPhone(
   );
 
   const highestRole = await highestRoleFor(DB, targetUserId, sourceUserIds);
+  const adminByPhone =
+    (await resolveAdminRole(KV, phone, "customer")) === "admin";
   const finalRole = await resolveAdminRole(KV, phone, highestRole);
-  // Only an external admin-phone promotion needs an absolute override; all
-  // other roles are resolved from the live database inside the batch.
-  const roleOverride =
-    finalRole === "admin" && highestRole !== "admin" ? "admin" : undefined;
+  // Only the explicit admin-phone list may override the privilege policy;
+  // role inheritance from a source account cannot (see mergeUsersInto).
+  const roleOverride = adminByPhone ? "admin" : undefined;
 
   const { mergedUserIds } = await mergeUsersInto(
     DB,
@@ -877,6 +930,8 @@ export async function mergeByPhone(
       expectedPhone: phone,
       sourceEligibility,
       createTarget: options.createTarget,
+      rebindPhone: options.rebindPhone,
+      manageSmsAccount: options.manageSmsAccount,
     },
   );
 
@@ -984,7 +1039,10 @@ export async function mergeByUnionid(
     ? await resolveAdminRole(KV, targetInfo.phone, highestRole)
     : highestRole;
   const roleOverride =
-    finalRole === "admin" && highestRole !== "admin" ? "admin" : undefined;
+    targetInfo?.phone &&
+    (await resolveAdminRole(KV, targetInfo.phone, "customer")) === "admin"
+      ? "admin"
+      : undefined;
 
   const { mergedUserIds } = await mergeUsersInto(
     DB,

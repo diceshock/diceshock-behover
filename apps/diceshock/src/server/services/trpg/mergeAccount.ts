@@ -3,7 +3,9 @@ import {
   sessions as authSessions,
   trpgRegistrations as registrations,
   trpgAccess,
+  trpgMail,
   trpgSessions,
+  trpgVouchers,
 } from "@lib/db";
 import { and, eq, like, sql } from "drizzle-orm";
 
@@ -54,6 +56,45 @@ export function trpgMergeStatements(
         },
       }),
     db.delete(trpgAccess).where(eq(trpgAccess.userId, source)),
+    // Vouchers are paid assets and mail history must remain visible after the
+    // source profile is removed. Resolve (user_id, request_id) unique
+    // conflicts by re-keying only the conflicting source row, never deleting it.
+    db
+      .update(trpgVouchers)
+      .set({
+        requestId: sql`${trpgVouchers.requestId} || ':merged:' || ${trpgVouchers.id}`,
+      })
+      .where(
+        and(
+          eq(trpgVouchers.userId, source),
+          sql`EXISTS (
+            SELECT 1 FROM trpg_vouchers t
+            WHERE t.user_id = ${target} AND t.request_id = ${trpgVouchers.requestId}
+          )`,
+        ),
+      ),
+    db
+      .update(trpgVouchers)
+      .set({ userId: target })
+      .where(eq(trpgVouchers.userId, source)),
+    db
+      .update(trpgMail)
+      .set({
+        requestId: sql`${trpgMail.requestId} || ':merged:' || ${trpgMail.id}`,
+      })
+      .where(
+        and(
+          eq(trpgMail.userId, source),
+          sql`EXISTS (
+            SELECT 1 FROM trpg_mail t
+            WHERE t.user_id = ${target} AND t.request_id = ${trpgMail.requestId}
+          )`,
+        ),
+      ),
+    db
+      .update(trpgMail)
+      .set({ userId: target })
+      .where(eq(trpgMail.userId, source)),
     db
       .delete(authSessions)
       .where(

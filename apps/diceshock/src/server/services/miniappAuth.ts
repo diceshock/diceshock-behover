@@ -1,5 +1,5 @@
 import dbFactory, { accounts, sessions, userInfoTable, users } from "@lib/db";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { nanoid } from "nanoid";
 import { customAlphabet } from "nanoid/non-secure";
@@ -97,6 +97,49 @@ export async function miniappLogin(env: Env, code: string) {
   const { provider, openid } = await subject(env, code);
   const account = await lookupAccount(env.DB, provider, openid);
   if (!account?.phone) return { accessToken: null, profile: null };
+
+  // Fast path: no other phone/SMS holder and no admin-phone promotion. This
+  // avoids opening a merge batch on the common returning-user login.
+  const d = dbFactory(env.DB);
+  const otherPhone = await d
+    .select({ id: users.id })
+    .from(userInfoTable)
+    .innerJoin(users, eq(users.id, userInfoTable.id))
+    .where(
+      and(
+        eq(userInfoTable.phone, account.phone),
+        sql`${users.id} <> ${account.id}`,
+        eq(users.disabled, false),
+      ),
+    )
+    .get();
+  const otherSms = await d
+    .select({ id: accounts.userId })
+    .from(accounts)
+    .innerJoin(users, eq(users.id, accounts.userId))
+    .where(
+      and(
+        eq(accounts.provider, "SMS"),
+        eq(accounts.providerAccountId, account.phone),
+        sql`${accounts.userId} <> ${account.id}`,
+        eq(users.disabled, false),
+      ),
+    )
+    .get();
+  const adminPhonesRaw = await env.KV.get("admin_phones");
+  let adminPhone = false;
+  try {
+    const adminPhones = adminPhonesRaw
+      ? (JSON.parse(adminPhonesRaw) as unknown)
+      : [];
+    adminPhone =
+      Array.isArray(adminPhones) && adminPhones.includes(account.phone);
+  } catch {
+    adminPhone = false;
+  }
+  if (!otherPhone && !otherSms && !adminPhone)
+    return issueSession(env.DB, account);
+
   try {
     // A phone-verified account must not issue a session while a pending merge
     // is unresolved. The merge is idempotent when there is nothing to do.
@@ -215,6 +258,10 @@ export async function miniappVerify(
       createTarget,
     });
   } catch (error) {
+    if (String(error).includes("高权限账号合并"))
+      throw new HTTPException(403, {
+        message: "高权限账号合并需管理员确认",
+      });
     // A transaction assertion failed (target/source already changed, the
     // openid was claimed by someone else, or the phone claim lost a race).
     // The whole batch rolled back; the next login re-reads and rebuilds the

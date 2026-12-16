@@ -165,15 +165,20 @@ describe("miniapp identity", () => {
     expect(
       fixture.sqlite
         .prepare("SELECT user_id FROM user_credentials WHERE user_id='p1'")
-        .get()?.user_id,
-    ).toBe("p1");
+        .get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p2'")
+        .get(),
+    ).toBeUndefined();
   });
 
-  it("merges duplicate phone accounts into the strongest member", async () => {
+  it("merges duplicate phone accounts into the strongest non-privileged member", async () => {
     fixture.sqlite.exec(
       `UPDATE user_info SET phone='13800000000', points=3 WHERE id='p1';
        UPDATE user_info SET phone='13800000000', points=10 WHERE id='p2';
-       UPDATE user SET role='staff' WHERE id='p2';`,
+       UPDATE user SET role='host' WHERE id='p2';`,
     );
     const result = await miniappVerify(env, "code", "phone-code");
     expect(result.profile.id).toBe("p2");
@@ -187,7 +192,7 @@ describe("miniapp identity", () => {
     ).toBeUndefined();
     expect(
       fixture.sqlite.prepare("SELECT role FROM user WHERE id='p2'").get()?.role,
-    ).toBe("staff");
+    ).toBe("host");
   });
 
   it("rejects a phone that only belongs to a disabled account", async () => {
@@ -423,6 +428,56 @@ describe("miniapp identity", () => {
     ).toBe("13900000000");
   });
 
+  it("preserves vouchers and mail on request_id conflicts", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000', points=1000 WHERE id IN ('p1','p2');
+       INSERT INTO trpg_rewards(id,title,points,stock,active,revision,updated_at)
+       VALUES ('r10','r10',10,5,1,1,0),('r20','r20',20,5,1,1,0),('r30','r30',30,5,1,1,0);
+       INSERT INTO trpg_vouchers(id,user_id,reward_id,title,points,request_id,created_at,used_at)
+       VALUES ('v1','p1','r10','Target',10,'req1',100,123),('v2','p2','r20','Source conflict',20,'req1',200,456),('v3','p2','r30','Source unique',30,'req2',300,NULL);
+       INSERT INTO trpg_mail(id,user_id,kind,message,reply,replied_by,created_at,replied_at,request_id)
+       VALUES ('m1','p1','wish','target','ok','admin',100,110,'mreq1'),('m2','p2','wish','source conflict','back','admin',200,210,'mreq1'),('m3','p2','suggestion','source unique',NULL,NULL,300,NULL,'mreq2');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    const vouchers = fixture.sqlite
+      .prepare(
+        "SELECT id,user_id,request_id,used_at FROM trpg_vouchers ORDER BY id",
+      )
+      .all() as Array<{
+      id: string;
+      user_id: string;
+      request_id: string;
+      used_at: number | null;
+    }>;
+    expect(vouchers).toHaveLength(3);
+    expect(vouchers.every((row) => row.user_id === "p1")).toBe(true);
+    expect(vouchers.find((row) => row.id === "v1")?.request_id).toBe("req1");
+    expect(vouchers.find((row) => row.id === "v1")?.used_at).toBe(123);
+    expect(vouchers.find((row) => row.id === "v2")?.request_id).toBe(
+      "req1:merged:v2",
+    );
+    expect(vouchers.find((row) => row.id === "v2")?.used_at).toBe(456);
+    expect(vouchers.find((row) => row.id === "v3")?.request_id).toBe("req2");
+
+    const mail = fixture.sqlite
+      .prepare(
+        "SELECT id,user_id,request_id,reply FROM trpg_mail ORDER BY id",
+      )
+      .all() as Array<{
+      id: string;
+      user_id: string;
+      request_id: string;
+      reply: string | null;
+    }>;
+    expect(mail).toHaveLength(3);
+    expect(mail.every((row) => row.user_id === "p1")).toBe(true);
+    expect(mail.find((row) => row.id === "m2")?.request_id).toBe(
+      "mreq1:merged:m2",
+    );
+    expect(mail.find((row) => row.id === "m2")?.reply).toBe("back");
+    expect(mail.find((row) => row.id === "m3")?.request_id).toBe("mreq2");
+  });
+
   it("rejects a source whose phone changed after the plan was built", async () => {
     fixture.sqlite.exec(
       `UPDATE user_info SET phone='13800000000', points=7 WHERE id='p2';`,
@@ -479,6 +534,46 @@ describe("miniapp identity", () => {
       mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
         unboundSourceUserIds: ["p2"],
       }),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
+  it("does not pull in a stale SMS credential whose owner has another phone", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p2'")
+        .get()?.phone,
+    ).toBe("13900000000");
+  });
+
+  it("rejects an SMS source rebound to a different phone after the plan", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user_info SET phone='13900000000' WHERE id='p2'",
+      );
+    });
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
     ).rejects.toThrow();
     expect(
       fixture.sqlite
@@ -578,6 +673,36 @@ describe("miniapp identity", () => {
     expect(info?.points).toBe(7);
   });
 
+  it("rebinds the phone and SMS credential in one transaction", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p1';
+       UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p1','credentials','SMS','13900000000'),
+              ('p2','credentials','SMS','13800000000');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+      rebindPhone: true,
+      manageSmsAccount: true,
+    });
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get()?.phone,
+    ).toBe("13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+    const sms = fixture.sqlite
+      .prepare(
+        "SELECT providerAccountId FROM account WHERE userId='p1' AND provider='SMS'",
+      )
+      .all() as Array<{ providerAccountId: string }>;
+    expect(sms.map((row) => row.providerAccountId)).toEqual(["13800000000"]);
+  });
+
   it("preserves a card field edited after the plan and moves late registrations", async () => {
     fixture.sqlite.exec(
       `UPDATE user_info SET phone='13800000000' WHERE id='p2';
@@ -603,6 +728,43 @@ describe("miniapp identity", () => {
         .prepare("SELECT user_id FROM active_registrations WHERE id='late-reg'")
         .get()?.user_id,
     ).toBe("p1");
+  });
+
+  it("moves card/mahjong/password rows created after the plan", async () => {
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone='13800000000' WHERE id='p2'",
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        `INSERT INTO user_business_card(id,wechat,create_at,update_at)
+         VALUES ('p2','late-card',0,0);
+         INSERT INTO mahjong_registrations(id,user_id,phone,registered_at)
+         VALUES ('late-mahjong','p2','13800000000',0);
+         INSERT INTO user_credentials(user_id,password_hash,algorithm,salt,iterations,created_at,updated_at)
+         VALUES ('p2','hash','scrypt','salt',1,0,0);`,
+      );
+    });
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT wechat FROM user_business_card WHERE id='p1'")
+        .get()?.wechat,
+    ).toBe("late-card");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM mahjong_registrations WHERE id='late-mahjong'")
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p1'")
+        .get(),
+    ).toBeUndefined();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p2'")
+        .get(),
+    ).toBeUndefined();
   });
 
   it("merges three accounts without mahjong or business-card conflicts", async () => {
@@ -706,6 +868,66 @@ describe("miniapp identity", () => {
         .prepare("SELECT disabled FROM user WHERE id='p2'")
         .get()?.disabled,
     ).toBe(1);
+  });
+
+  it("refuses to auto-promote a customer to staff/admin through a merge", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       UPDATE user SET role='staff' WHERE id='p2';`,
+    );
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow("高权限账号合并");
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p1'").get()?.role,
+    ).toBe("customer");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+
+    fixture.sqlite.exec("UPDATE user SET role='admin' WHERE id='p2'");
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow("高权限账号合并");
+  });
+
+  it("refuses automatic merges involving a privileged target", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       UPDATE user SET role='staff' WHERE id='p1';`,
+    );
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow("高权限账号合并");
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p1'").get()?.role,
+    ).toBe("staff");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
+  it("keeps the target password and removes the source credential", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO user_credentials(user_id,password_hash,algorithm,salt,iterations,created_at,updated_at)
+       VALUES ('p1','target-hash','scrypt','salt',1,0,0),('p2','source-hash','scrypt','salt',1,0,0);`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT password_hash FROM user_credentials WHERE user_id='p1'")
+        .get()?.password_hash,
+    ).toBe("target-hash");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT user_id FROM user_credentials WHERE user_id='p2'")
+        .get(),
+    ).toBeUndefined();
   });
 
   it("rejects expired sessions and disabled members", async () => {
