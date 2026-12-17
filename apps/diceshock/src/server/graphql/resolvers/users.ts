@@ -1109,6 +1109,7 @@ export const usersResolvers = {
         ctx.db,
         ctx.userId!,
         ctx.role,
+        ctx.authVersion,
         input.id,
         nextRole,
       );

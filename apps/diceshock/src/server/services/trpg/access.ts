@@ -175,11 +175,13 @@ export async function updateUserRoleWithAccess(
   db: Database,
   actorId: string,
   actorRole: string,
+  actorVersion: number | undefined,
   id: string,
   nextRole: ManagedRole,
 ) {
   if (actorRole !== "admin" && actorRole !== "staff")
     throw forbidden("没有角色管理权限");
+  if (typeof actorVersion !== "number") throw forbidden("请重新登录");
   const target = await operator(db, id);
   if (
     actorRole !== "admin" &&
@@ -189,10 +191,19 @@ export async function updateUserRoleWithAccess(
       nextRole === "staff")
   )
     throw forbidden("不能管理高级账号");
+  const requiresAdmin =
+    target.role === "admin" ||
+    target.role === "staff" ||
+    nextRole === "admin" ||
+    nextRole === "staff";
+  const actorRoleCondition = requiresAdmin
+    ? sql`a.role = 'admin'`
+    : sql`a.role IN ('admin','staff')`;
 
   const statements = [];
   const grantHost = nextRole === "host";
-  const revokeHost = !grantHost && target.role === "host";
+  // Downgrading to customer/member removes all independent store-host grants.
+  const revokeHost = !grantHost && nextRole !== "staff" && nextRole !== "admin";
   const accessChanged = grantHost
     ? !target.access.every((a) => a.host)
     : revokeHost
@@ -206,7 +217,8 @@ export async function updateUserRoleWithAccess(
       ok: sql`CASE WHEN
         EXISTS (
           SELECT 1 FROM "user" a WHERE a.id = ${actorId}
-            AND a.disabled = 0 AND a.role IN ('admin','staff')
+            AND a.disabled = 0 AND a.auth_version = ${actorVersion}
+            AND ${actorRoleCondition}
         )
         AND EXISTS (
           SELECT 1 FROM "user" t WHERE t.id = ${id}

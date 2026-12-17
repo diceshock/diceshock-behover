@@ -81,12 +81,13 @@ export async function graphqlHandler(
       let role = resolveRole(authUser);
       let userId = resolveUserId(authUser);
       let preferredStoreId = resolvePreferredStoreId(authUser);
+      let authVersion: number | undefined;
 
       if (userId) {
         const currentUserId = userId;
         const account = await db(c.env.DB).query.users.findFirst({
           where: (u, { eq }) => eq(u.id, currentUserId),
-          columns: { role: true, disabled: true },
+          columns: { role: true, disabled: true, auth_version: true },
         });
         if (!account || account.disabled) {
           return c.json({ errors: [{ message: "请重新登录" }] }, 401);
@@ -97,6 +98,7 @@ export async function graphqlHandler(
             : account.role === "staff"
               ? "staff"
               : "authenticated";
+        authVersion = account.auth_version;
       }
 
       const authorization = c.req.header("Authorization");
@@ -106,6 +108,7 @@ export async function graphqlHandler(
           userId = account.id;
           role = "authenticated";
           preferredStoreId = null;
+          authVersion = account.authVersion;
         } catch {
           return c.json(
             {
@@ -172,6 +175,7 @@ export async function graphqlHandler(
         } as GraphQLContext["env"],
         role,
         preferredStoreId,
+        authVersion,
       };
 
       const result = await executeGraphQL(body.query, body.variables, context);

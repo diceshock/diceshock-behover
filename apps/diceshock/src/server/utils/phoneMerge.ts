@@ -108,6 +108,8 @@ async function mergeUsersInto(
     extraStatements?: unknown[];
     /** First cross-channel OAuth login: create the minimal target profile. */
     createMinimalTargetProfile?: boolean;
+    /** Trusted authentication start version; merge may only advance v -> v+1. */
+    expectedAuthVersion?: number;
   } = {},
 ): Promise<{
   mergedUserIds: string[];
@@ -309,6 +311,11 @@ async function mergeUsersInto(
     sql`EXISTS (SELECT 1 FROM "user" WHERE id = ${targetUserId} AND disabled = 0)`,
     sql`EXISTS (SELECT 1 FROM user_info WHERE id = ${targetUserId})`,
   ];
+  if (options.expectedAuthVersion !== undefined) {
+    preConditions.push(
+      sql`(SELECT auth_version FROM "user" WHERE id = ${targetUserId}) = ${options.expectedAuthVersion}`,
+    );
+  }
   if (sourceUserIds.length > 0) {
     preConditions.push(
       sql`(SELECT count(*) FROM "user" WHERE id IN (${sql.join(
@@ -353,15 +360,25 @@ async function mergeUsersInto(
           OR (SELECT phone FROM user_info WHERE id = ${targetUserId}) = '')`,
       );
     }
-    for (const row of sourceProfileRows) {
-      if (row.phone?.trim()) {
+    const sourceProfileMap = new Map(
+      sourceProfileRows.map((row) => [row.id, row]),
+    );
+    for (const sourceId of sourceUserIds) {
+      const row = sourceProfileMap.get(sourceId);
+      if (!row) {
         preConditions.push(
-          sql`(SELECT phone FROM user_info WHERE id = ${row.id}) = ${row.phone.trim()}`,
+          sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${sourceId})`,
+        );
+      } else if (row.phone?.trim()) {
+        preConditions.push(
+          sql`EXISTS (SELECT 1 FROM user_info WHERE id = ${sourceId})
+            AND (SELECT phone FROM user_info WHERE id = ${row.id}) = ${row.phone.trim()}`,
         );
       } else {
         preConditions.push(
-          sql`((SELECT phone FROM user_info WHERE id = ${row.id}) IS NULL
-            OR (SELECT phone FROM user_info WHERE id = ${row.id}) = '')`,
+          sql`EXISTS (SELECT 1 FROM user_info WHERE id = ${sourceId})
+            AND ((SELECT phone FROM user_info WHERE id = ${row.id}) IS NULL
+              OR (SELECT phone FROM user_info WHERE id = ${row.id}) = '')`,
         );
       }
     }
@@ -1195,6 +1212,7 @@ export async function mergeByPhone(
     suppressAdminPromotion?: boolean;
     /** Admin/mahjong phone writes must reject a competing owner, not merge. */
     rejectConflicts?: boolean;
+    expectedAuthVersion?: number;
     extraStatements?: unknown[];
   } = {},
 ): Promise<MergeResult> {
@@ -1293,6 +1311,7 @@ export async function mergeByPhone(
       requireExistingSmsAccount: options.requireExistingSmsAccount,
       profileUpdate: options.profileUpdate,
       extraStatements: options.extraStatements,
+      expectedAuthVersion: options.expectedAuthVersion,
     },
   );
 
@@ -1325,6 +1344,7 @@ export async function mergeByUnionid(
   KV: KVNamespace,
   targetUserId: string,
   unionid: string,
+  options: { expectedAuthVersion?: number } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
 
@@ -1411,6 +1431,7 @@ export async function mergeByUnionid(
       finalRole: roleOverride,
       unionidClaim: unionid,
       createMinimalTargetProfile: true,
+      expectedAuthVersion: options.expectedAuthVersion,
       sourceEligibility: Object.fromEntries(
         enabledSourceUserIds.map((id) => [id, "unionid" as const]),
       ),

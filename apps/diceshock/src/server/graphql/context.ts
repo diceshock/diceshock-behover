@@ -7,5 +7,6 @@ export interface GQLContext extends AuthContext {
   role: Role;
   userId: string | null;
   preferredStoreId: string | null;
+  authVersion?: number;
   env: HonoCtxEnv["Bindings"];
 }

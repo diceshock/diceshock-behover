@@ -82,24 +82,29 @@ export async function resolveSmsExistingLogin(
   });
   if (existingUserInfo?.phone && existingUserInfo.phone !== phone) return null;
 
+  let authVersion = existingUser.auth_version;
   try {
-    await mergeByPhone(env.DB, env.KV, existingUser.id, phone, {
-      manageSmsAccount: true,
-      requireExistingSmsAccount: true,
-    });
+    const mergeResult = await mergeByPhone(
+      env.DB,
+      env.KV,
+      existingUser.id,
+      phone,
+      {
+        manageSmsAccount: true,
+        requireExistingSmsAccount: true,
+        expectedAuthVersion: existingUser.auth_version,
+      },
+    );
+    authVersion = mergeResult.promotedVersion ?? existingUser.auth_version;
   } catch (error) {
     console.error("[sms-login] merge rejected", error);
     return null;
   }
-  const current = await tdb.query.users.findFirst({
-    where: (user, { eq }) => eq(user.id, existingUser.id),
-    columns: { auth_version: true },
-  });
   return {
     id: existingUser.id,
     name: existingUser.name || genNickname(),
     phone,
-    authVersion: current?.auth_version ?? 0,
+    authVersion,
   };
 }
 type ProviderAccountLookup = { provider: string; providerAccountId: string };
@@ -156,22 +161,27 @@ export async function authorizeSmsLogin(
       });
     }
     if (!existingUser || existingUser.disabled) return null;
+    let authVersion = existingUser.auth_version;
     try {
-      await mergeByPhone(env.DB, env.KV, existingUserInfo.id, phone, {
-        manageSmsAccount: true,
-      });
+      const mergeResult = await mergeByPhone(
+        env.DB,
+        env.KV,
+        existingUserInfo.id,
+        phone,
+        {
+          manageSmsAccount: true,
+          expectedAuthVersion: existingUser.auth_version,
+        },
+      );
+      authVersion = mergeResult.promotedVersion ?? existingUser.auth_version;
     } catch {
       return null;
     }
-    const current = await tdb.query.users.findFirst({
-      where: (user, { eq }) => eq(user.id, existingUserInfo.id),
-      columns: { auth_version: true },
-    });
     return {
       id: existingUserInfo.id,
       name: existingUser.name || existingUserInfo.nickname || genNickname(),
       phone,
-      authVersion: current?.auth_version ?? 0,
+      authVersion,
     };
   }
 
@@ -293,7 +303,18 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       user: Parameters<NonNullable<typeof baseAdapter.createUser>>[0],
     ) {
       oauthFlow.createdUser = true;
-      return baseAdapter.createUser!(user);
+      const created = await baseAdapter.createUser!(user);
+      const row = await tdb.query.users.findFirst({
+        where: (u, { eq }) => eq(u.id, created.id),
+        columns: { role: true, auth_version: true },
+      });
+      return {
+        ...created,
+        authVersion: row?.auth_version ?? 0,
+        role: row?.role ?? "customer",
+      } as unknown as Awaited<
+        ReturnType<NonNullable<typeof baseAdapter.createUser>>
+      >;
     },
     async getUserByAccount(
       providerAccount: ProviderAccountLookup,
@@ -304,10 +325,16 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       });
       const result = await baseAdapter.getUserByAccount!(providerAccount);
       if (result) {
-        console.log("[auth:adapter] found user directly", {
-          userId: result.id.slice(-8),
+        const row = await tdb.query.users.findFirst({
+          where: (u, { eq }) => eq(u.id, result.id),
+          columns: { role: true, disabled: true, auth_version: true },
         });
-        return result;
+        if (!row || row.disabled) return null;
+        return {
+          ...result,
+          authVersion: row.auth_version,
+          role: row.role,
+        } as unknown as AdapterAccountUser;
       }
 
       // Query paths are read-only. Cross-provider dedup is handled by the
@@ -479,7 +506,10 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               (!account && tokenVersion !== dbUser.auth_version) ||
               (account &&
                 signInVersion !== null &&
-                signInVersion !== dbUser.auth_version)
+                signInVersion !== dbUser.auth_version) ||
+              (account &&
+                account.type !== "credentials" &&
+                signInVersion === null)
             )
               return null;
             token.authVersion = dbUser.auth_version;
@@ -503,6 +533,12 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                 c.env.KV,
                 token.sub as string,
                 unionid,
+                {
+                  expectedAuthVersion:
+                    typeof token.authVersion === "number"
+                      ? token.authVersion
+                      : undefined,
+                },
               );
               console.log("[auth:jwt] mergeByUnionid RETURNED", {
                 merged: unionidResult.merged,
@@ -534,6 +570,12 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                 c.env.KV,
                 token.sub as string,
                 userInfoForMerge.phone,
+                {
+                  expectedAuthVersion:
+                    typeof token.authVersion === "number"
+                      ? token.authVersion
+                      : undefined,
+                },
               );
               console.log("[auth:jwt] mergeByPhone RETURNED", {
                 merged: phoneResult.merged,
@@ -612,6 +654,10 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               {
                 manageSmsAccount: true,
                 requireExistingSmsAccount: true,
+                expectedAuthVersion:
+                  typeof token.authVersion === "number"
+                    ? token.authVersion
+                    : undefined,
               },
             );
             if (mergeResult.promotedVersion !== undefined)
@@ -651,6 +697,20 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           // Only the exact version produced by this transaction (or the
           // trusted starting version) may be signed into the new JWT.
           token.authVersion = allowedVersion ?? dbUser.auth_version;
+        }
+        if (
+          account &&
+          token.sub &&
+          account.type !== "credentials" &&
+          account.providerAccountId
+        ) {
+          const bound = await c.env.DB.prepare(
+            `SELECT 1 AS ok FROM account
+             WHERE provider = ? AND providerAccountId = ? AND userId = ?`,
+          )
+            .bind(account.provider, account.providerAccountId, token.sub)
+            .first<{ ok: number }>();
+          if (!bound) return null;
         }
 
         if (

@@ -1255,6 +1255,35 @@ describe("miniapp identity", () => {
     ).toMatchObject({ role: "admin", auth_version: 1 });
   });
 
+  it("rejects a merge when an external change advanced the auth version before the batch", async () => {
+    const kvGet = env.KV.get as unknown as {
+      mockImplementation: (
+        fn: (key: string) => Promise<string | null>,
+      ) => void;
+    };
+    kvGet.mockImplementation(async (key) =>
+      key === "admin_phones" ? '["13800000000"]' : "wechat-token",
+    );
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone='13800000000' WHERE id='p1'",
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user SET role='member', auth_version=1 WHERE id='p1'",
+      );
+    });
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+        expectedAuthVersion: 0,
+      }),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT role,auth_version FROM user WHERE id='p1'")
+        .get(),
+    ).toMatchObject({ role: "member", auth_version: 1 });
+  });
+
   it("creates a minimal target profile for first cross-channel UnionID login", async () => {
     fixture.sqlite.exec(
       `DELETE FROM user_info WHERE id='p1';
@@ -1366,6 +1395,34 @@ describe("miniapp identity", () => {
         )
         .get()?.user_id,
     ).toBe("p2");
+  });
+
+  it("rejects a UnionID merge when a source profile is created after the plan", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p1';
+       DELETE FROM user_info WHERE id='p2';
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-missing','p2',0);`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        `INSERT INTO user_info(id,uid,nickname,phone,points)
+         VALUES ('p2','p2','P2','13800000000',0)`,
+      );
+    });
+    await expect(
+      mergeByUnionid(env.DB, env.KV, "p1", "union-missing"),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p2'")
+        .get()?.phone,
+    ).toBe("13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
   });
 
   it("does not overwrite a concurrently created UnionID claim", async () => {
