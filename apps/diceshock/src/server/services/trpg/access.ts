@@ -328,25 +328,12 @@ export async function setAccess(
     .where(and(eq(storesTable.id, input.storeId), eq(storesTable.is_active, 1)))
     .get();
   if (!store) throw forbidden("门店不可用");
-  let nextRole: ManagedRole | undefined;
-  if (input.host) {
-    if (target.role === "customer" || target.role === "member")
-      nextRole = "host";
-  } else if (target.role === "host") {
-    const remaining = await db
-      .select({ id: trpgAccess.userId })
-      .from(trpgAccess)
-      .where(
-        and(
-          eq(trpgAccess.userId, input.id),
-          eq(trpgAccess.host, true),
-          sql`${trpgAccess.storeId} <> ${input.storeId}`,
-        ),
-      )
-      .get();
-    if (!remaining)
-      nextRole = (await fallbackRole(db, input.id)) as ManagedRole;
-  }
+  const fallback = (await fallbackRole(db, input.id)) as ManagedRole;
+  const roleExpression = input.host
+    ? sql`CASE WHEN ${users.role} IN ('customer','member') THEN 'host' ELSE ${users.role} END`
+    : sql`CASE WHEN ${users.role} = 'host' AND NOT EXISTS (
+        SELECT 1 FROM trpg_access WHERE user_id = ${input.id} AND host = 1
+      ) THEN ${fallback} ELSE ${users.role} END`;
   const statements: unknown[] = [
     actorGate(db, actor, target, true),
     db
@@ -361,7 +348,17 @@ export async function setAccess(
         target: [trpgAccess.userId, trpgAccess.storeId],
         set: { staff: input.staff, host: input.host },
       }),
-    ...(await permissionStatements(db, input.id, nextRole)),
+    // Access changed: bump once and revoke sessions. Role is derived inside
+    // the same batch from the post-update host rows, so concurrent removal of
+    // the last two store grants cannot leave a global host role behind.
+    db
+      .update(users)
+      .set({
+        role: roleExpression,
+        auth_version: sql`${users.auth_version} + 1`,
+      })
+      .where(eq(users.id, input.id)),
+    db.delete(sessions).where(eq(sessions.userId, input.id)),
     db.delete(accessGate),
   ];
   await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);

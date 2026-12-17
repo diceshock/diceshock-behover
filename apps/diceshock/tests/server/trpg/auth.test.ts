@@ -10,6 +10,7 @@ import {
   grantAdminRole,
   setUserDisabled,
   setUserRole,
+  updateUserProfileAtomic,
 } from "@/server/services/privilege";
 import {
   IdentityConflictError,
@@ -1282,6 +1283,40 @@ describe("miniapp identity", () => {
         .prepare("SELECT role,auth_version FROM user WHERE id='p1'")
         .get(),
     ).toMatchObject({ role: "member", auth_version: 1 });
+  });
+
+  it("profile edits assert the authenticated actor version in the write batch", async () => {
+    await expect(
+      updateUserProfileAtomic(fixture.db, {
+        actorId: "admin",
+        actorRole: "admin",
+        actorVersion: 1,
+        targetId: "p2",
+        targetRole: "customer",
+        targetVersion: 0,
+        name: "Changed",
+      }),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT name FROM user WHERE id='p2'")
+        .get()?.name,
+    ).toBe("P2");
+    await updateUserProfileAtomic(fixture.db, {
+      actorId: "admin",
+      actorRole: "admin",
+      actorVersion: 0,
+      targetId: "p2",
+      targetRole: "customer",
+      targetVersion: 0,
+      name: "Changed",
+      nickname: "ChangedNick",
+    });
+    expect(
+      fixture.sqlite
+        .prepare("SELECT name FROM user WHERE id='p2'")
+        .get()?.name,
+    ).toBe("Changed");
   });
 
   it("creates a minimal target profile for first cross-channel UnionID login", async () => {

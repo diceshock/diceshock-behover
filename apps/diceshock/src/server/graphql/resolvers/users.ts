@@ -2,12 +2,15 @@ import dbFactory, {
   boardGamesTable,
   drizzle,
   userBusinessCardTable,
-  userInfoTable,
   users,
 } from "@lib/db";
 import { BoardGame } from "@lib/utils";
+import { sql } from "drizzle-orm";
 import { z } from "zod/v4";
-import { setUserDisabled } from "@/server/services/privilege";
+import {
+  setUserDisabled,
+  updateUserProfileAtomic,
+} from "@/server/services/privilege";
 import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { updateUserRoleWithAccess } from "../../services/trpg/access";
 import type { GQLContext } from "../context";
@@ -900,9 +903,9 @@ export const usersResolvers = {
       const tdb = dbFactory(ctx.env.DB);
       const target = await tdb.query.users.findFirst({
         where: (u, { eq }) => eq(u.id, input.id),
-        columns: { role: true },
+        columns: { role: true, disabled: true, auth_version: true },
       });
-      if (!target) throw notFound("User not found");
+      if (!target || target.disabled) throw notFound("User not found");
       if (
         ctx.role !== "admin" &&
         (target.role === "admin" || target.role === "staff")
@@ -924,6 +927,20 @@ export const usersResolvers = {
       if (input.phone) {
         // Admin profile edits must never indirectly trigger the admin-phone
         // whitelist. Granting that role requires addAdminPhone.
+        if (typeof ctx.authVersion !== "number")
+          throw forbidden("Please sign in again");
+        const actorIsAdmin = ctx.role === "admin";
+        const actorCondition = sql`EXISTS (
+          SELECT 1 FROM "user" a WHERE a.id = ${ctx.userId}
+            AND a.disabled = 0 AND a.auth_version = ${ctx.authVersion}
+            AND ${actorIsAdmin ? sql`a.role = 'admin'` : sql`a.role = 'staff'`}
+        )`;
+        const targetCondition = sql`EXISTS (
+          SELECT 1 FROM "user" t WHERE t.id = ${input.id}
+            AND t.disabled = 0 AND t.role = ${target.role}
+            AND t.auth_version = ${target.auth_version}
+            AND (${actorIsAdmin} OR ${target.role !== "admin" && target.role !== "staff"})
+        )`;
         const adminPhonesRaw = await ctx.env.KV.get("admin_phones");
         let adminPhones: string[] = [];
         try {
@@ -942,18 +959,21 @@ export const usersResolvers = {
           suppressAdminPromotion: true,
           rejectConflicts: true,
           profileUpdate: { name: input.name, nickname: input.nickname },
+          extraPreConditions: [actorCondition, targetCondition],
         });
-      } else {
-        if (input.name)
-          await tdb
-            .update(users)
-            .set({ name: input.name })
-            .where(drizzle.eq(users.id, input.id));
-        if (input.nickname)
-          await tdb
-            .update(userInfoTable)
-            .set({ nickname: input.nickname })
-            .where(drizzle.eq(userInfoTable.id, input.id));
+      } else if (input.name || input.nickname) {
+        if (typeof ctx.authVersion !== "number")
+          throw forbidden("Please sign in again");
+        await updateUserProfileAtomic(ctx.db, {
+          actorId: ctx.userId!,
+          actorRole: ctx.role,
+          actorVersion: ctx.authVersion,
+          targetId: input.id,
+          targetRole: target.role,
+          targetVersion: target.auth_version,
+          name: input.name,
+          nickname: input.nickname,
+        });
       }
       const profile = await getUserProfile(ctx, input.id);
       if (!profile) throw notFound("User not found");

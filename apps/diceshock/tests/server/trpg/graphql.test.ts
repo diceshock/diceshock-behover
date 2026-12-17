@@ -20,6 +20,7 @@ function context(id: string | null): GraphQLContext {
     auth: { role: id ? "authenticated" : "public", userId: id },
     role: id ? "authenticated" : "public",
     preferredStoreId: null,
+    authVersion: id ? 0 : undefined,
     env: { DB: fixture.d1 } as GraphQLContext["env"],
   };
 }

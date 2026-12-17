@@ -30,7 +30,7 @@ import db, {
   userPreferencesTable,
   users,
 } from "@lib/db";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { nanoid } from "nanoid";
 import { adminGrantStatements } from "../services/privilege";
@@ -116,6 +116,8 @@ async function mergeUsersInto(
       providerAccountId: string;
       userId: string;
     };
+    /** Caller-supplied authority/target preconditions for admin edits. */
+    extraPreConditions?: SQL[];
   } = {},
 ): Promise<{
   mergedUserIds: string[];
@@ -332,6 +334,8 @@ async function mergeUsersInto(
       )`,
     );
   }
+  if (options.extraPreConditions)
+    preConditions.push(...options.extraPreConditions);
   if (sourceUserIds.length > 0) {
     preConditions.push(
       sql`(SELECT count(*) FROM "user" WHERE id IN (${sql.join(
@@ -1235,6 +1239,7 @@ export async function mergeByPhone(
       userId: string;
     };
     extraStatements?: unknown[];
+    extraPreConditions?: SQL[];
   } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
@@ -1332,6 +1337,7 @@ export async function mergeByPhone(
       requireExistingSmsAccount: options.requireExistingSmsAccount,
       profileUpdate: options.profileUpdate,
       extraStatements: options.extraStatements,
+      extraPreConditions: options.extraPreConditions,
       expectedAuthVersion: options.expectedAuthVersion,
       oauthBinding: options.oauthBinding,
     },

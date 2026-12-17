@@ -259,37 +259,15 @@ export async function handleSubscribe(
 
   let userId: string | null = null;
   if (unionId) {
-    let claim = await env.DB.prepare(
+    const claim = await env.DB.prepare(
       "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
     )
       .bind(unionId)
       .first<{ user_id: string }>();
-    if (!claim) {
-      // Legacy bootstrap only from the DB wechat-open link, never from KV.
-      const openAccount = await tdb
-        .select({ userId: accounts.userId })
-        .from(accounts)
-        .where(
-          drizzle.and(
-            drizzle.eq(accounts.provider, "wechat-open"),
-            drizzle.eq(accounts.providerAccountId, unionId),
-          ),
-        )
-        .limit(1);
-      if (openAccount.length > 0) {
-        await env.DB.prepare(
-          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
-           VALUES (?,?,?)`,
-        )
-          .bind(unionId, openAccount[0].userId, Date.now())
-          .run();
-        claim = await env.DB.prepare(
-          "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
-        )
-          .bind(unionId)
-          .first<{ user_id: string }>();
-      }
-    }
+    // Historical wechat-open accounts store the provider openid in
+    // providerAccountId, not the UnionID. Matching that field against a
+    // unionId is not trustworthy evidence of ownership, so automatic legacy
+    // bootstrap is intentionally disabled. Only an existing D1 claim may bind.
     userId = claim?.user_id ?? null;
   }
 

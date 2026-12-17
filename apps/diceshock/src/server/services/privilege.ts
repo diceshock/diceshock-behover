@@ -3,6 +3,7 @@ import dbFactory, {
   accounts,
   sessions,
   userCredentialsTable,
+  userInfoTable,
   users,
 } from "@lib/db";
 import { and, eq, sql } from "drizzle-orm";
@@ -151,4 +152,63 @@ export async function setUserDisabled(
   const d = dbFactory(DB);
   const statements = statusChangeStatements(d, userId, disabled);
   await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
+}
+
+/**
+ * Non-phone profile edits: actor and target authority are asserted in the same
+ * D1 batch as the name/nickname writes.
+ */
+export async function updateUserProfileAtomic(
+  db: Database,
+  input: {
+    actorId: string;
+    actorRole: string;
+    actorVersion?: number;
+    targetId: string;
+    targetRole: string;
+    targetVersion: number;
+    name?: string;
+    nickname?: string;
+  },
+) {
+  if (typeof input.actorVersion !== "number")
+    throw new Error("缺少认证版本，请重新登录");
+  const actorIsAdmin = input.actorRole === "admin";
+  const actorRoleCondition = actorIsAdmin
+    ? sql`a.role = 'admin'`
+    : sql`a.role = 'staff'`;
+  const targetPrivileged =
+    input.targetRole === "admin" || input.targetRole === "staff";
+  const gateOk = sql`CASE WHEN
+    EXISTS (
+      SELECT 1 FROM "user" a WHERE a.id = ${input.actorId}
+        AND a.disabled = 0 AND a.auth_version = ${input.actorVersion}
+        AND ${actorRoleCondition}
+        AND (${actorIsAdmin} OR ${!targetPrivileged})
+    )
+    AND EXISTS (
+      SELECT 1 FROM "user" t WHERE t.id = ${input.targetId}
+        AND t.disabled = 0 AND t.role = ${input.targetRole}
+        AND t.auth_version = ${input.targetVersion}
+    )
+  THEN 1 ELSE 0 END`;
+  const statements: unknown[] = [
+    db.insert(accountMergeAssertions).values({ ok: gateOk }),
+  ];
+  if (input.name)
+    statements.push(
+      db
+        .update(users)
+        .set({ name: input.name })
+        .where(eq(users.id, input.targetId)),
+    );
+  if (input.nickname)
+    statements.push(
+      db
+        .update(userInfoTable)
+        .set({ nickname: input.nickname })
+        .where(eq(userInfoTable.id, input.targetId)),
+    );
+  statements.push(db.delete(accountMergeAssertions));
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }

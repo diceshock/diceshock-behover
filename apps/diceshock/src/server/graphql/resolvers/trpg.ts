@@ -24,7 +24,10 @@ import { notifyUserSafe } from "./notifications";
 
 async function actor(ctx: GQLContext) {
   requireAuth(ctx);
-  return access.operator(ctx.db, ctx.userId);
+  const current = await access.operator(ctx.db, ctx.userId);
+  // Authorization must use the authenticated token version, never the latest
+  // version reread from the database after authentication.
+  return { ...current, auth_version: ctx.authVersion ?? -1 };
 }
 const idInput = z.object({ id: trpgId });
 const storeInput = z.object({ storeId: trpgId });
