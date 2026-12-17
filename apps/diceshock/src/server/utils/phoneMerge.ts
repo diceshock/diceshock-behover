@@ -19,7 +19,6 @@ import db, {
   activeRegistrationsTable,
   activesTable,
   mahjongRegistrationsTable,
-  sessions,
   tableOccupancyTable,
   type UserRole,
   userBadgesTable,
@@ -34,9 +33,13 @@ import db, {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { nanoid } from "nanoid";
+import { adminGrantStatements } from "../services/privilege";
 import { rolePriority } from "./rolePriority";
 
 export const ADMIN_PHONES_KV_KEY = "admin_phones";
+
+/** Identity/ownership conflict that must fail the login, not be swallowed. */
+export class IdentityConflictError extends Error {}
 
 /**
  * A failed transaction assertion inserts ok=0, which violates this CHECK and
@@ -348,39 +351,16 @@ async function mergeUsersInto(
 
   // Resolve the strongest role from the database at execution time (not from
   // the pre-read snapshot), unless an external admin-phone override is given.
-  if (options.finalRole) {
+  if (options.finalRole === "admin" && targetUser?.role !== "admin") {
+    for (const statement of adminGrantStatements(d, targetUserId))
+      push(statement as BatchStatement);
+  } else if (options.finalRole) {
     push(
       d
         .update(users)
         .set({ role: options.finalRole as UserRole })
         .where(eq(users.id, targetUserId)),
     );
-    // Granting admin via the explicit admin-phone list is a separate policy
-    // from account merging. Revoke the target's old password and sessions so
-    // credentials issued under the previous role do not inherit admin.
-    // The D1 role is authoritative once granted: removing the KV entry later
-    // affects future grants, not this already-granted role, until an admin
-    // changes it explicitly.
-    if (options.finalRole === "admin" && targetUser?.role !== "admin") {
-      push(d.delete(sessions).where(eq(sessions.userId, targetUserId)));
-      push(
-        d
-          .delete(userCredentialsTable)
-          .where(eq(userCredentialsTable.user_id, targetUserId)),
-      );
-      // Old OAuth/WeChat bindings must not inherit the newly granted admin
-      // role. The current miniapp openid is re-bound later in this batch.
-      push(
-        d
-          .delete(accounts)
-          .where(
-            and(
-              eq(accounts.userId, targetUserId),
-              sql`${accounts.provider} <> 'SMS'`,
-            ),
-          ),
-      );
-    }
   } else {
     const roleIds = [targetUserId, ...sourceUserIds];
     push(
@@ -711,6 +691,17 @@ async function mergeUsersInto(
         .where(and(eq(userInfoTable.id, targetUserId), sourceEnabled)),
     );
 
+    // k. Move UnionID claims owned by the source so no valid claim can keep
+    // pointing at a merged/disabled account.
+    push(
+      d
+        .update(wechatUnionidClaims)
+        .set({ userId: targetUserId, updatedAt: Date.now() })
+        .where(
+          and(eq(wechatUnionidClaims.userId, sourceUserId), sourceEnabled),
+        ),
+    );
+
     // k. Badges and preferences have their own id PKs, so moving user_id is
     // safe and can be part of the same atomic transaction.
     push(
@@ -812,6 +803,17 @@ async function mergeUsersInto(
   const postConditions = [
     sql`EXISTS (SELECT 1 FROM "user" WHERE id = ${targetUserId} AND disabled = 0)`,
   ];
+  if (sourceUserIds.length > 0) {
+    postConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM wechat_unionid_claims
+        WHERE user_id IN (${sql.join(
+          sourceUserIds.map((id) => sql`${id}`),
+          sql`, `,
+        )})
+      )`,
+    );
+  }
   if (options.expectedPhone) {
     postConditions.push(
       sql`(SELECT phone FROM user_info WHERE id = ${targetUserId}) = ${options.expectedPhone}`,
@@ -1082,16 +1084,22 @@ export async function mergeByUnionid(
   const enabledSourceUserIds = enabledSourceUsers.map((user) => user.id);
 
   if (enabledSourceUserIds.length === 0) {
-    // Nothing verifiable to merge — persist the current login as the D1 owner
-    // and refresh the KV cache.
-    const now = Date.now();
-    await d
-      .insert(wechatUnionidClaims)
-      .values({ unionid, userId: targetUserId, updatedAt: now })
-      .onConflictDoUpdate({
-        target: wechatUnionidClaims.unionid,
-        set: { userId: targetUserId, updatedAt: now },
-      });
+    if (claim && claim.userId !== targetUserId)
+      throw new IdentityConflictError("UnionID 已归属其他账号");
+    if (!claim) {
+      const now = Date.now();
+      await d
+        .insert(wechatUnionidClaims)
+        .values({ unionid, userId: targetUserId, updatedAt: now })
+        .onConflictDoNothing();
+      const owner = await d
+        .select({ userId: wechatUnionidClaims.userId })
+        .from(wechatUnionidClaims)
+        .where(eq(wechatUnionidClaims.unionid, unionid))
+        .get();
+      if (!owner || owner.userId !== targetUserId)
+        throw new IdentityConflictError("UnionID 归属发生并发变化");
+    }
     await KV.put(`unionid:${unionid}`, targetUserId, {
       expirationTtl: 86400 * 365,
     });

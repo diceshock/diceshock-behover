@@ -91,7 +91,7 @@ export default function LoginDialog({
     async (e: React.FormEvent<HTMLFormElement>) => {
       e.preventDefault();
 
-      const result = await signIn("credentials", {
+      const result = await signIn("sms", {
         phone,
         code: smsForm.code,
         redirect: false,

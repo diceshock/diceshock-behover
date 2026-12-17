@@ -77,45 +77,42 @@ const lookupAccount = (db: Env["DB"], provider: string, openid: string) =>
 async function issueSession(
   db: Env["DB"],
   account: Account,
-  identity?: { provider: string; openid: string; phone: string },
+  identity: { provider: string; openid: string; phone: string },
 ) {
   const token = tokenPrefix + crypto.randomUUID() + crypto.randomUUID();
   const sessionToken = await tokenKey(token);
   const expiresAt = Date.now() + 7 * 86400000;
-  if (identity) {
-    // Conditional INSERT: the session is only created if the openid, phone,
-    // user binding and enabled flag still hold at insert time.
-    const result = await db
-      .prepare(
-        `INSERT INTO session(sessionToken,userId,expires)
-         SELECT ?,?,? WHERE EXISTS (
-           SELECT 1 FROM account a
-           JOIN "user" u ON u.id = a.userId
-           JOIN user_info i ON i.id = u.id
-           WHERE a.provider = ? AND a.providerAccountId = ?
-             AND a.userId = ? AND u.disabled = 0 AND i.phone = ?
+  // Conditional INSERT: the session is only created if the openid, phone,
+  // user binding, enabled flag and auth_version still hold at insert time.
+  const result = await db
+    .prepare(
+      `INSERT INTO session(sessionToken,userId,expires,auth_version)
+       SELECT ?, u.id, ?, u.auth_version
+       FROM account a
+       JOIN "user" u ON u.id = a.userId
+       JOIN user_info i ON i.id = u.id
+       WHERE a.provider = ? AND a.providerAccountId = ?
+         AND a.userId = ? AND u.disabled = 0 AND i.phone = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM user_info o JOIN "user" ou ON ou.id = o.id
+           WHERE o.phone = i.phone AND o.id <> u.id AND ou.disabled = 0
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM account sa JOIN "user" su ON su.id = sa.userId
+           WHERE sa.provider = 'SMS' AND sa.providerAccountId = i.phone
+             AND sa.userId <> u.id AND su.disabled = 0
          )`,
-      )
-      .bind(
-        sessionToken,
-        account.id,
-        expiresAt,
-        identity.provider,
-        identity.openid,
-        account.id,
-        identity.phone,
-      )
-      .run();
-    if ((result.meta?.changes ?? 0) !== 1) return null;
-  } else {
-    await dbFactory(db)
-      .insert(sessions)
-      .values({
-        sessionToken,
-        userId: account.id,
-        expires: new Date(expiresAt),
-      });
-  }
+    )
+    .bind(
+      sessionToken,
+      expiresAt,
+      identity.provider,
+      identity.openid,
+      account.id,
+      identity.phone,
+    )
+    .run();
+  if ((result.meta?.changes ?? 0) !== 1) return null;
   return {
     accessToken: token,
     profile: {
@@ -397,6 +394,7 @@ export async function miniappAccount(db: Env["DB"], authorization?: string) {
         eq(sessions.sessionToken, await tokenKey(token)),
         gt(sessions.expires, new Date()),
         eq(users.disabled, false),
+        sql`${sessions.auth_version} = ${users.auth_version}`,
       ),
     )
     .get();

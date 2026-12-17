@@ -19,25 +19,71 @@ class SSELink extends ApolloLink {
       const variables = JSON.stringify(operation.variables ?? {});
       const url = `/graphql/stream?query=${encodeURIComponent(query)}&variables=${encodeURIComponent(variables)}`;
 
-      const es = new EventSource(url);
-
-      es.onmessage = (event) => {
-        try {
-          const parsed = JSON.parse(event.data);
-          observer.next({
-            data: { [operation.operationName || "subscription"]: parsed },
-          });
-        } catch {
-          observer.error(new Error("SSE: failed to parse event data"));
+      let closed = false;
+      let source: EventSource | null = null;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let attempt = 0;
+      const clearRetry = () => {
+        if (retryTimer !== null) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
         }
       };
-
-      es.onerror = () => {
-        observer.error(new Error("SSE connection failed"));
-        es.close();
+      const connect = () => {
+        if (closed) return;
+        const es = new EventSource(url);
+        source = es;
+        es.onopen = () => {
+          attempt = 0;
+        };
+        es.onmessage = (event) => {
+          if (es !== source) return;
+          try {
+            const parsed = JSON.parse(event.data);
+            observer.next({
+              data: { [operation.operationName || "subscription"]: parsed },
+            });
+          } catch {
+            observer.error(new Error("SSE: failed to parse event data"));
+          }
+        };
+        // The server sends this named event before its five-minute lifetime
+        // close. Reconnect and re-authenticate without erroring the consumer.
+        es.addEventListener("rotate", () => {
+          if (es !== source) return;
+          clearRetry();
+          es.close();
+          source = null;
+          if (!closed) connect();
+        });
+        es.onerror = () => {
+          if (es !== source || closed) return;
+          const wasClosed = es.readyState === EventSource.CLOSED;
+          es.close();
+          source = null;
+          if (wasClosed) {
+            // Permission rejection (401/403) is terminal; do not loop.
+            observer.error(new Error("SSE connection failed"));
+            return;
+          }
+          // Transient network failure: retry with capped exponential backoff.
+          const delay = Math.min(30_000, 1_000 * 2 ** attempt);
+          attempt += 1;
+          clearRetry();
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            connect();
+          }, delay);
+        };
       };
+      connect();
 
-      return () => es.close();
+      return () => {
+        closed = true;
+        clearRetry();
+        source?.close();
+        source = null;
+      };
     });
   }
 }

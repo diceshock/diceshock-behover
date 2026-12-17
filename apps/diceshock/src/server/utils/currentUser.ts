@@ -4,7 +4,7 @@ import type { Role } from "@/server/apis/wechat/graphql/permissions";
 
 type AuthUser = Awaited<ReturnType<typeof getAuthUser>>;
 type AuthUserLike = {
-  token?: { sub?: unknown } | null;
+  token?: { sub?: unknown; authVersion?: unknown } | null;
   user?: { id?: unknown } | null;
 } | null;
 
@@ -29,9 +29,15 @@ export async function currentAccount(
 
   const account = await db(DB).query.users.findFirst({
     where: (u, { eq: eqOp }) => eqOp(u.id, id),
-    columns: { id: true, role: true, disabled: true },
+    columns: { id: true, role: true, disabled: true, auth_version: true },
   });
   if (!account || account.disabled) return null;
+
+  const tokenVersion =
+    typeof (authUser as AuthUserLike)?.token?.authVersion === "number"
+      ? ((authUser as AuthUserLike)?.token?.authVersion as number)
+      : 0;
+  if (tokenVersion !== (account.auth_version ?? 0)) return null;
 
   const role: Role =
     account.role === "admin"

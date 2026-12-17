@@ -11,6 +11,10 @@ import type { Context } from "hono";
 import type { HonoCtxEnv } from "@/shared/types";
 import type { PubSubDO } from "../durableObjects/PubSubDO";
 import { currentAccount } from "../utils/currentUser";
+import {
+  resolveSubscriptionChannel,
+  tryGetSubscriptionArg,
+} from "../utils/subscriptionChannels";
 
 type SubscriptionArgs = Record<string, unknown>;
 type EnvWithPubSub = Cloudflare.Env & {
@@ -45,25 +49,6 @@ function getFirstSubscriptionField(document: DocumentNode): FieldNode {
   return selection;
 }
 
-function getArgumentValue(args: SubscriptionArgs, names: string[]): string {
-  for (const name of names) {
-    const value = args[name];
-    if (typeof value === "string" && value.length > 0) return value;
-  }
-  throw new Error(`Missing argument: ${names.join(" or ")}`);
-}
-
-function tryGetArgumentValue(
-  args: SubscriptionArgs,
-  names: string[],
-): string | null {
-  for (const name of names) {
-    const value = args[name];
-    if (typeof value === "string" && value.length > 0) return value;
-  }
-  return null;
-}
-
 function readArgs(
   argumentNodes: readonly ArgumentNode[] | undefined,
   variables: Record<string, unknown>,
@@ -80,28 +65,7 @@ function channelForSubscription(
   variables: Record<string, unknown>,
 ): string {
   const args = readArgs(field.arguments, variables);
-
-  switch (field.name.value) {
-    case "seatUpdated":
-      return `seat:${getArgumentValue(args, ["code", "tableCode"])}`;
-    case "activeParticipantsChanged":
-      return `active:${getArgumentValue(args, ["activeId"])}`;
-    case "notificationReceived":
-      return `user:${getArgumentValue(args, ["userId"])}`;
-    case "leaderboardUpdated":
-      return `leaderboard:${getArgumentValue(args, ["category"])}`;
-    case "orderStatusChanged": {
-      const oid = tryGetArgumentValue(args, ["orderId"]);
-      if (oid) return `order:${oid}`;
-      const tid = tryGetArgumentValue(args, ["tableId"]);
-      if (tid) return `order-table:${tid}`;
-      const sid = tryGetArgumentValue(args, ["storeId"]);
-      if (sid) return `order-store:${sid}`;
-      return "order:all";
-    }
-    default:
-      throw new Error(`Unsupported subscription field: ${field.name.value}`);
-  }
+  return resolveSubscriptionChannel(field.name.value, args);
 }
 
 function withCors(response: Response): Response {
@@ -136,9 +100,9 @@ export async function authorizeSubscriptionChannel(
   if (fieldName !== "orderStatusChanged") return true;
   if (account.role !== "admin" && account.role !== "staff") return false;
 
-  const orderId = tryGetArgumentValue(args, ["orderId"]);
-  const tableId = tryGetArgumentValue(args, ["tableId"]);
-  const storeId = tryGetArgumentValue(args, ["storeId"]);
+  const orderId = tryGetSubscriptionArg(args, ["orderId"]);
+  const tableId = tryGetSubscriptionArg(args, ["tableId"]);
+  const storeId = tryGetSubscriptionArg(args, ["storeId"]);
   if (orderId) {
     const row = await DB.prepare(
       `SELECT o.table_id AS tableId, t.store_id AS storeId
@@ -168,12 +132,21 @@ export async function authorizeSubscriptionChannel(
 // re-runs authorization, so a demotion/ban takes effect within this window.
 const MAX_SSE_CONNECTION_MS = 5 * 60 * 1000;
 
-function withConnectionLifetime(response: Response): Response {
+export function withConnectionLifetime(response: Response): Response {
   if (!response.body) return response;
   const reader = response.body.getReader();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const timer = setTimeout(() => {
+        try {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'event: rotate\ndata: {"reason":"lifetime"}\n\n',
+            ),
+          );
+        } catch {
+          // Connection already closed.
+        }
         controller.close();
         void reader.cancel().catch(() => {});
       }, MAX_SSE_CONNECTION_MS);

@@ -198,7 +198,13 @@ qrLoginRoutes.post("/exchange", async (c) => {
 
   const user = await db(c.env.DB).query.users.findFirst({
     where: (u, { eq }) => eq(u.id, consumedRow.user_id),
-    columns: { id: true, name: true, role: true, disabled: true },
+    columns: {
+      id: true,
+      name: true,
+      role: true,
+      disabled: true,
+      auth_version: true,
+    },
   });
   if (!user || user.disabled || !DASH_ROLES.has(user.role)) {
     return c.json({ message: "当前账号无后台权限" }, 403);
@@ -226,6 +232,7 @@ qrLoginRoutes.post("/exchange", async (c) => {
       sub: user.id,
       name: user.name ?? "admin",
       role: user.role,
+      authVersion: user.auth_version,
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60, // 30 days
     },

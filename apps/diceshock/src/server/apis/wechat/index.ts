@@ -1,4 +1,4 @@
-import db, { accounts, drizzle, userInfoTable, users } from "@lib/db";
+import db, { accounts, drizzle } from "@lib/db";
 import type { Context } from "hono";
 import { nanoid } from "nanoid/non-secure";
 import { genNickname } from "@/server/utils/auth";
@@ -207,6 +207,26 @@ async function handleSubscribe(
     );
     const unionId = await getUserUnionId(env, openId);
     if (unionId) {
+      // D1 claim is authoritative; never overwrite a different owner from KV.
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
+         VALUES (?,?,?)`,
+      )
+        .bind(unionId, existing[0].userId, Date.now())
+        .run();
+      const claim = await env.DB.prepare(
+        "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+      )
+        .bind(unionId)
+        .first<{ user_id: string }>();
+      if (!claim || claim.user_id !== existing[0].userId) {
+        console.error("[wechat:subscribe] unionid ownership conflict", {
+          unionId: unionId.slice(-8),
+          existingUser: existing[0].userId.slice(-8),
+          claimOwner: claim?.user_id?.slice(-8),
+        });
+        return;
+      }
       await env.KV.put(`unionid:${unionId}`, existing[0].userId, {
         expirationTtl: 86400 * 365,
       });
@@ -219,9 +239,14 @@ async function handleSubscribe(
 
   let userId: string | null = null;
   if (unionId) {
-    userId = await env.KV.get(`unionid:${unionId}`);
-    if (!userId) {
-      const existingByUnionId = await tdb
+    let claim = await env.DB.prepare(
+      "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+    )
+      .bind(unionId)
+      .first<{ user_id: string }>();
+    if (!claim) {
+      // Legacy bootstrap only from the DB wechat-open link, never from KV.
+      const openAccount = await tdb
         .select({ userId: accounts.userId })
         .from(accounts)
         .where(
@@ -231,20 +256,51 @@ async function handleSubscribe(
           ),
         )
         .limit(1);
-      if (existingByUnionId.length > 0) {
-        userId = existingByUnionId[0].userId;
+      if (openAccount.length > 0) {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
+           VALUES (?,?,?)`,
+        )
+          .bind(unionId, openAccount[0].userId, Date.now())
+          .run();
+        claim = await env.DB.prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+        )
+          .bind(unionId)
+          .first<{ user_id: string }>();
       }
     }
+    userId = claim?.user_id ?? null;
   }
 
   if (userId) {
-    console.log("[wechat:subscribe] merging via unionid:", userId.slice(-8));
-    await tdb.insert(accounts).values({
-      userId,
-      type: "oauth",
-      provider: "wechat-mp-silent",
-      providerAccountId: openId,
+    console.log(
+      "[wechat:subscribe] binding via D1 unionid claim:",
+      userId.slice(-8),
+    );
+    const owner = await tdb.query.users.findFirst({
+      where: (u, { eq }) => eq(u.id, userId as string),
+      columns: { id: true, role: true, disabled: true },
     });
+    if (!owner || owner.disabled) return;
+    if (owner.role === "admin" || owner.role === "staff") {
+      // Adding a new login channel to a privileged account requires explicit
+      // admin action; do not bind it automatically from a follow event.
+      console.error("[wechat:subscribe] refusing privileged auto-bind", {
+        userId: owner.id.slice(-8),
+      });
+      return;
+    }
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO account("userId",type,provider,"providerAccountId")
+         SELECT ?, 'oauth', 'wechat-mp-silent', ?
+         WHERE EXISTS (
+           SELECT 1 FROM "user" WHERE id=? AND disabled=0
+             AND role NOT IN ('admin','staff')
+         )`,
+      ).bind(userId, openId, userId),
+    ]);
     if (unionId) {
       await env.KV.put(`unionid:${unionId}`, userId, {
         expirationTtl: 86400 * 365,
@@ -257,26 +313,92 @@ async function handleSubscribe(
   userId = crypto.randomUUID();
   const nickname = genNickname();
   const uid = nanoid();
+  const now = Date.now();
 
-  await tdb.insert(users).values({
-    id: userId,
-    name: nickname,
-    role: "customer",
-  });
-
-  await tdb.insert(accounts).values({
-    userId,
-    type: "oauth",
-    provider: "wechat-mp-silent",
-    providerAccountId: openId,
-  });
-
-  await tdb.insert(userInfoTable).values({
-    id: userId,
-    uid,
-    nickname,
-    meta: { auto_nickname: true },
-  });
+  if (unionId) {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
+         VALUES (?,?,?)`,
+      ).bind(unionId, userId, now),
+      env.DB.prepare(
+        `INSERT INTO "user"(id,name,role,disabled,auth_version)
+         SELECT ?,?, 'customer',0,0
+         WHERE EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE unionid=? AND user_id=?)`,
+      ).bind(userId, nickname, unionId, userId),
+      env.DB.prepare(
+        `INSERT INTO account("userId",type,provider,"providerAccountId")
+         SELECT ?, 'oauth', 'wechat-mp-silent', ?
+         WHERE EXISTS (SELECT 1 FROM "user" WHERE id=?)`,
+      ).bind(userId, openId, userId),
+      env.DB.prepare(
+        `INSERT INTO user_info(id,uid,nickname,meta,create_at)
+         SELECT ?,?,?,?,?
+         WHERE EXISTS (SELECT 1 FROM "user" WHERE id=?)`,
+      ).bind(
+        userId,
+        uid,
+        nickname,
+        JSON.stringify({ auto_nickname: true }),
+        now,
+        userId,
+      ),
+    ]);
+    const owner = await env.DB.prepare(
+      "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+    )
+      .bind(unionId)
+      .first<{ user_id: string }>();
+    if (!owner || owner.user_id !== userId) {
+      // Lost the claim race: bind this openId to the winning owner instead.
+      const winner = owner?.user_id;
+      if (winner) {
+        const winnerUser = await tdb.query.users.findFirst({
+          where: (u, { eq }) => eq(u.id, winner),
+          columns: { role: true, disabled: true },
+        });
+        if (
+          winnerUser &&
+          !winnerUser.disabled &&
+          winnerUser.role !== "admin" &&
+          winnerUser.role !== "staff"
+        ) {
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO account("userId",type,provider,"providerAccountId")
+             SELECT ?, 'oauth', 'wechat-mp-silent', ?
+             WHERE EXISTS (
+               SELECT 1 FROM "user" WHERE id=? AND disabled=0
+                 AND role NOT IN ('admin','staff')
+             )`,
+          )
+            .bind(winner, openId, winner)
+            .run();
+        }
+      }
+      return;
+    }
+  } else {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO "user"(id,name,role,disabled,auth_version)
+         VALUES (?,?, 'customer',0,0)`,
+      ).bind(userId, nickname),
+      env.DB.prepare(
+        `INSERT INTO account("userId",type,provider,"providerAccountId")
+         VALUES (?, 'oauth', 'wechat-mp-silent', ?)`,
+      ).bind(userId, openId),
+      env.DB.prepare(
+        `INSERT INTO user_info(id,uid,nickname,meta,create_at)
+         VALUES (?,?,?,?,?)`,
+      ).bind(
+        userId,
+        uid,
+        nickname,
+        JSON.stringify({ auto_nickname: true }),
+        now,
+      ),
+    ]);
+  }
 
   if (unionId) {
     await env.KV.put(`unionid:${unionId}`, userId, {

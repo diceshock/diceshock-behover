@@ -6,7 +6,7 @@ import dbFactory from "@lib/db";
 export function createDatabase() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(`PRAGMA foreign_keys=ON;
- CREATE TABLE "user" (id TEXT PRIMARY KEY,name TEXT,email TEXT,emailVerified INTEGER,image TEXT,role TEXT NOT NULL DEFAULT 'customer',disabled INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE "user" (id TEXT PRIMARY KEY,name TEXT,email TEXT,emailVerified INTEGER,image TEXT,role TEXT NOT NULL DEFAULT 'customer',disabled INTEGER NOT NULL DEFAULT 0,auth_version INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE user_info (id TEXT PRIMARY KEY REFERENCES "user"(id),uid TEXT NOT NULL,nickname TEXT NOT NULL,phone TEXT,points INTEGER,create_at INTEGER,avatar_url TEXT,meta TEXT,preferred_store_id TEXT,preferred_locale TEXT,preferred_theme TEXT);
  CREATE TABLE stores (id TEXT PRIMARY KEY,code TEXT,name TEXT NOT NULL,address TEXT,is_active INTEGER,created_at INTEGER);
  CREATE TABLE tables (id TEXT PRIMARY KEY,name TEXT,store_id TEXT REFERENCES stores(id),capacity INTEGER,status TEXT,scope TEXT,type TEXT,description TEXT,code TEXT,create_at INTEGER,update_at INTEGER);
@@ -23,7 +23,8 @@ export function createDatabase() {
  CREATE TABLE wechat_unionid_claims (unionid TEXT PRIMARY KEY,user_id TEXT NOT NULL,updated_at INTEGER NOT NULL);
  CREATE TABLE user_badges (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,badge_type TEXT,badge_rank INTEGER,category TEXT,period_label TEXT,title TEXT,awarded_at INTEGER,created_at INTEGER);
  CREATE TABLE user_preferences (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,raw_text TEXT,rrule TEXT,categories TEXT,player_count INTEGER,enabled INTEGER DEFAULT 1);
- CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER);
+ CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER,auth_version INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE sms_codes (phone TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,consumed_at INTEGER);
  CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,PRIMARY KEY(provider,providerAccountId));
  `);
   sqlite.exec(

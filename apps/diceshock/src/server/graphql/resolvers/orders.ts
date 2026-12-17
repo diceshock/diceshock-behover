@@ -473,6 +473,20 @@ async function publishOrderEvent(
         method: "POST",
         body,
       });
+      const tableRow = await env.DB.prepare(
+        "SELECT store_id AS storeId FROM tables WHERE id = ?",
+      )
+        .bind(options.tableId)
+        .first<{ storeId: string | null }>();
+      if (tableRow?.storeId) {
+        const storeStub = env.PUBSUB.get(
+          env.PUBSUB.idFromName(`order-store:${tableRow.storeId}`),
+        );
+        await storeStub.fetch("https://internal/publish", {
+          method: "POST",
+          body,
+        });
+      }
     }
   } catch (e) {
     console.error("[orders] publishOrderEvent error", e);

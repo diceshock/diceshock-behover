@@ -1,6 +1,7 @@
 import dbFactory from "@lib/db";
 import { authorizeSubscriptionChannel } from "@/server/apis/graphqlStream";
 import { fetchTableStateForDOByCode } from "@/server/utils/seatTimer";
+import { resolveSubscriptionChannel } from "@/server/utils/subscriptionChannels";
 import type { GQLContext } from "../context";
 import { forbidden } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -175,8 +176,10 @@ export const subscriptionResolvers: {
           args as Record<string, unknown>,
         );
         if (!allowed) throw forbidden("Forbidden subscription channel");
-        const orderId = args.orderId ? String(args.orderId) : "";
-        const channel = orderId ? `order:${orderId}` : "order:all";
+        const channel = resolveSubscriptionChannel(
+          "orderStatusChanged",
+          args as Record<string, unknown>,
+        );
         return createPubSubIterator(pubsub(ctx), channel);
       },
       resolve(event) {

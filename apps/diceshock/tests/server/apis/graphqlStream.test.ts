@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { authorizeSubscriptionChannel } from "@/server/apis/graphqlStream";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  authorizeSubscriptionChannel,
+  withConnectionLifetime,
+} from "@/server/apis/graphqlStream";
 import { createDatabase } from "../trpg/database";
+import { resolveSubscriptionChannel } from "@/server/utils/subscriptionChannels";
 
 let fixture: ReturnType<typeof createDatabase>;
 
@@ -75,5 +79,49 @@ describe("SSE subscription channel authorization", () => {
         { orderId: "order1", tableId: "tb" },
       ),
     ).toBe(false);
+  });
+
+  it("uses identical order channel names for SSE, resolver and publisher", () => {
+    expect(
+      resolveSubscriptionChannel("orderStatusChanged", { orderId: "o1" }),
+    ).toBe("order:o1");
+    expect(
+      resolveSubscriptionChannel("orderStatusChanged", { tableId: "t1" }),
+    ).toBe("order-table:t1");
+    expect(
+      resolveSubscriptionChannel("orderStatusChanged", { storeId: "s1" }),
+    ).toBe("order-store:s1");
+    expect(resolveSubscriptionChannel("orderStatusChanged", {})).toBe(
+      "order:all",
+    );
+  });
+});
+
+describe("SSE lifetime", () => {
+  it("emits a rotate event before closing at five minutes", async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    const upstream = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode("data: first\n\n"));
+        },
+      }),
+    );
+    const wrapped = withConnectionLifetime(upstream);
+    const reader = wrapped.body?.getReader();
+    expect(reader).toBeTruthy();
+    if (!reader) return;
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain("data: first");
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    let rest = "";
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      rest += new TextDecoder().decode(chunk.value);
+    }
+    expect(rest).toContain("event: rotate");
+    vi.useRealTimers();
   });
 });

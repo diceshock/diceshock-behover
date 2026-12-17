@@ -12,17 +12,22 @@ import db, {
 import { createSelectSchema } from "drizzle-zod";
 import type { Context } from "hono";
 import { nanoid } from "nanoid/non-secure";
-import type z from "zod/v4";
+import { z } from "zod/v4";
 import { DASH_ROLES } from "@/shared/constants";
 import type { HonoCtxEnv } from "@/shared/types";
 import type { WechatUserInfoResponse } from "@/types/wechat";
 import { FACTORY } from "../factory";
 import { WechatMP, WechatMPSilent, WechatOpen } from "../providers/wechat";
+import { consumeSmsCode } from "../services/smsCode";
 import { injectCrossDataToCtx } from "../utils";
-import { genNickname, getSmsTmpCodeKey } from "../utils/auth";
+import { genNickname } from "../utils/auth";
 import { captchaEnabled, verifyCaptchaToken } from "../utils/captcha";
 import { verifyPassword } from "../utils/password";
-import { mergeByPhone, mergeByUnionid } from "../utils/phoneMerge";
+import {
+  IdentityConflictError,
+  mergeByPhone,
+  mergeByUnionid,
+} from "../utils/phoneMerge";
 
 declare module "@auth/core/types" {
   interface User {
@@ -71,7 +76,9 @@ export async function resolveSmsExistingLogin(
   if (existingUserInfo?.phone && existingUserInfo.phone !== phone) return null;
 
   try {
-    await mergeByPhone(env.DB, env.KV, existingUser.id, phone);
+    await mergeByPhone(env.DB, env.KV, existingUser.id, phone, {
+      manageSmsAccount: true,
+    });
   } catch (error) {
     console.error("[sms-login] merge rejected", error);
     return null;
@@ -83,6 +90,116 @@ export async function resolveSmsExistingLogin(
   };
 }
 type ProviderAccountLookup = { provider: string; providerAccountId: string };
+
+export const SMS_AUTH_PROVIDER_ID = "sms";
+const smsCredentialsSchema = z.object({
+  phone: z.string().regex(/^1[3-9]\d{9}$/),
+  code: z.string().regex(/^\d{6}$/),
+});
+
+/**
+ * The real Credentials-provider authorize entry for SMS login. It validates
+ * the payload, consumes the one-time code, and creates/merges all database
+ * records before Auth.js issues a JWT.
+ */
+export async function authorizeSmsLogin(
+  env: Pick<HonoCtxEnv["Bindings"], "DB" | "KV">,
+  credentials: unknown,
+): Promise<{ id: string; name: string; phone: string } | null> {
+  const parsed = smsCredentialsSchema.safeParse(credentials);
+  if (!parsed.success) return null;
+  const { phone, code } = parsed.data;
+  if (!(await consumeSmsCode(env.DB, env.KV, phone, code))) return null;
+
+  const tdb = db(env.DB);
+  const existingAccount = await tdb.query.accounts.findFirst({
+    where: (acc, { eq, and }) =>
+      and(eq(acc.provider, "SMS"), eq(acc.providerAccountId, phone)),
+  });
+  if (existingAccount) return resolveSmsExistingLogin(env, phone);
+
+  const existingUserInfo = await tdb.query.userInfoTable.findFirst({
+    where: (userInfo, { eq }) => eq(userInfo.phone, phone),
+  });
+  if (existingUserInfo) {
+    let existingUser = await tdb.query.users.findFirst({
+      where: (user, { eq }) => eq(user.id, existingUserInfo.id),
+    });
+    if (!existingUser) {
+      await tdb
+        .insert(users)
+        .values({
+          id: existingUserInfo.id,
+          name: existingUserInfo.nickname || genNickname(),
+        })
+        .onConflictDoNothing();
+      existingUser = await tdb.query.users.findFirst({
+        where: (user, { eq }) => eq(user.id, existingUserInfo.id),
+      });
+    }
+    if (!existingUser || existingUser.disabled) return null;
+    try {
+      await mergeByPhone(env.DB, env.KV, existingUserInfo.id, phone, {
+        manageSmsAccount: true,
+      });
+    } catch {
+      return null;
+    }
+    return {
+      id: existingUserInfo.id,
+      name: existingUser.name || existingUserInfo.nickname || genNickname(),
+      phone,
+    };
+  }
+
+  return registerSmsUser(env, phone);
+}
+
+/**
+ * Creates user + profile + SMS account + phone-ownership guard in one D1
+ * batch. Concurrent first logins serialize; the loser resolves the winner.
+ */
+async function registerSmsUser(
+  env: Pick<HonoCtxEnv["Bindings"], "DB" | "KV">,
+  phone: string,
+): Promise<{ id: string; name: string; phone: string } | null> {
+  const id = crypto.randomUUID();
+  const name = genNickname();
+  const uid = nanoid();
+  const now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO "user"(id,name,role,disabled,auth_version)
+       SELECT ?,?, 'customer',0,0
+       WHERE NOT EXISTS (SELECT 1 FROM user_info WHERE phone = ?)`,
+    ).bind(id, name, phone),
+    env.DB.prepare(
+      `INSERT INTO user_info(id,uid,nickname,phone,points,create_at)
+       SELECT ?,?,?,?,0,?
+       WHERE NOT EXISTS (SELECT 1 FROM user_info WHERE phone = ?)`,
+    ).bind(id, uid, name, phone, now, phone),
+    env.DB.prepare(
+      `INSERT INTO account("userId",type,provider,"providerAccountId")
+       SELECT ?, 'credentials', 'SMS', ?
+       WHERE EXISTS (SELECT 1 FROM user_info WHERE id = ? AND phone = ?)`,
+    ).bind(id, phone, id, phone),
+  ]);
+  const info = await db(env.DB).query.userInfoTable.findFirst({
+    where: (ui, { eq }) => eq(ui.phone, phone),
+    columns: { id: true, nickname: true },
+  });
+  if (!info) return null;
+  const user = await db(env.DB).query.users.findFirst({
+    where: (u, { eq }) => eq(u.id, info.id),
+    columns: { id: true, name: true, disabled: true },
+  });
+  if (!user || user.disabled) return null;
+  return {
+    id: user.id,
+    name: user.name || info.nickname || genNickname(),
+    phone,
+  };
+}
 
 export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
   const aliyunClient = c.get("AliyunClient");
@@ -203,6 +320,26 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           if ("phone" in user && user.phone) token.phone = user.phone;
         }
 
+        // Revoke stale JWTs whenever the account auth_version was bumped (for
+        // example after an admin role grant or credential reset).
+        if (token.sub) {
+          const dbUser = await db(c.env.DB).query.users.findFirst({
+            where: (u, { eq }) => eq(u.id, token.sub as string),
+            columns: { role: true, disabled: true, auth_version: true },
+          });
+          if (dbUser) {
+            const tokenVersion =
+              typeof token.authVersion === "number" ? token.authVersion : 0;
+            if (
+              dbUser.disabled ||
+              (!account && tokenVersion !== dbUser.auth_version)
+            )
+              return null;
+            token.authVersion = dbUser.auth_version;
+            token.role = dbUser.role;
+          }
+        }
+
         if (account && profile && token.sub) {
           try {
             console.log("[auth:jwt] START merge block", {
@@ -262,6 +399,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             }
             console.log("[auth:jwt] END merge block OK");
           } catch (mergeErr) {
+            if (mergeErr instanceof IdentityConflictError) throw mergeErr;
             console.error(
               "[auth:merge-failed] Non-fatal merge error:",
               mergeErr,
@@ -269,8 +407,12 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           }
         }
 
-        // Phone-based merge for SMS login
-        if (account?.provider === "SMS" && token.sub && token.phone) {
+        // Phone-based merge for SMS login (Auth.js provider id is "sms")
+        if (
+          account?.provider === SMS_AUTH_PROVIDER_ID &&
+          token.sub &&
+          token.phone
+        ) {
           try {
             const phone = token.phone as string;
             const mergeResult = await mergeByPhone(
@@ -278,6 +420,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               c.env.KV,
               token.sub as string,
               phone,
+              { manageSmsAccount: true },
             );
             if (mergeResult.merged) {
               console.log("[auth:phone-merge] SMS login triggered merge", {
@@ -302,9 +445,13 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           const tdb = db(c.env.DB);
           const dbUser = await tdb.query.users.findFirst({
             where: (u, { eq }) => eq(u.id, tokenSub),
-            columns: { role: true },
+            columns: { role: true, disabled: true, auth_version: true },
           });
-          token.role = (dbUser?.role ?? "customer") as UserRole;
+          if (!dbUser || dbUser.disabled) return null;
+          token.role = dbUser.role as UserRole;
+          // Merge role promotion may bump auth_version during this sign-in;
+          // issue the new token with the latest version.
+          token.authVersion = dbUser.auth_version;
         }
 
         if (
@@ -457,176 +604,15 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
 
   if (!aliyunClient) return config;
 
-  const { KV } = c.env;
-
   config.providers.push(
     Credentials({
+      id: SMS_AUTH_PROVIDER_ID,
       name: "SMS",
       credentials: {
         phone: { label: "Phone", type: "text" },
         code: { label: "Code", type: "text" },
       },
-      authorize: async (credentials) => {
-        const { phone, code } = credentials as { phone: string; code: string };
-
-        console.log("[登录流程] 开始验证登录", {
-          phone,
-          codeLength: code?.length,
-        });
-
-        const smsCode = await KV.get(getSmsTmpCodeKey(phone));
-
-        console.log("[登录流程] 验证码验证", {
-          phone,
-          codeMatch: smsCode === code,
-          storedCode: smsCode ? "***" : null,
-        });
-
-        if (smsCode !== code) {
-          console.log("[登录流程] 验证码错误，登录失败", { phone });
-          return null;
-        }
-
-        const tdb = db(c.env.DB);
-
-        // 查找该手机号是否已经存在账号
-        console.log("[登录流程] 查找现有账号", { phone });
-        const existingAccount = await tdb.query.accounts.findFirst({
-          where: (acc, { eq, and }) =>
-            and(eq(acc.provider, "SMS"), eq(acc.providerAccountId, phone)),
-        });
-
-        // 如果账号已存在，必须核对当前用户状态与绑定手机号
-        if (existingAccount) {
-          console.log("[登录流程] 找到现有账号", {
-            userId: existingAccount.userId,
-          });
-          const resolved = await resolveSmsExistingLogin(c.env, phone);
-          if (!resolved) {
-            console.log("[登录流程] 现有 SMS 身份与当前绑定不一致，拒绝登录", {
-              userId: existingAccount.userId,
-            });
-            return null;
-          }
-          return resolved;
-        }
-
-        // 如果账号不存在，检查 userInfoTable 中是否有相同手机号的用户
-        console.log("[登录流程] 未找到现有账号，检查 userInfoTable", { phone });
-        const existingUserInfo = await tdb.query.userInfoTable.findFirst({
-          where: (userInfo, { eq }) => eq(userInfo.phone, phone),
-        });
-
-        if (existingUserInfo) {
-          console.log("[登录流程] 在 userInfoTable 中找到现有用户", {
-            userId: existingUserInfo.id,
-            uid: existingUserInfo.uid,
-          });
-
-          // 确保 users 表中存在该用户
-          let existingUser = await tdb.query.users.findFirst({
-            where: (user, { eq }) => eq(user.id, existingUserInfo.id),
-          });
-
-          if (!existingUser) {
-            console.log("[登录流程] users 表中不存在，创建用户记录", {
-              userId: existingUserInfo.id,
-            });
-            await tdb
-              .insert(users)
-              .values({
-                id: existingUserInfo.id,
-                name: existingUserInfo.nickname || genNickname(),
-              })
-              .onConflictDoNothing();
-            existingUser = await tdb.query.users.findFirst({
-              where: (user, { eq }) => eq(user.id, existingUserInfo.id),
-            });
-          }
-          if (!existingUser || existingUser.disabled) return null;
-
-          // 确保 account 表中存在记录
-          const accountExists = await tdb.query.accounts.findFirst({
-            where: (acc, { eq, and }) =>
-              and(eq(acc.provider, "SMS"), eq(acc.providerAccountId, phone)),
-          });
-
-          if (!accountExists) {
-            console.log("[登录流程] account 表中不存在，创建 account 记录", {
-              userId: existingUserInfo.id,
-              phone,
-            });
-            try {
-              // @ts-expect-error - credentials provider type not in AdapterAccount union
-              await tdb.insert(accounts).values({
-                userId: existingUserInfo.id,
-                type: "credentials",
-                provider: "SMS",
-                providerAccountId: phone,
-              });
-              console.log("[登录流程] account 记录创建成功", {
-                userId: existingUserInfo.id,
-                phone,
-              });
-            } catch (error) {
-              // 如果因为主键冲突失败，说明记录已存在（可能是并发情况）
-              const errorRecord =
-                error && typeof error === "object"
-                  ? (error as Record<string, unknown>)
-                  : {};
-              const message =
-                typeof errorRecord.message === "string"
-                  ? errorRecord.message
-                  : "";
-              if (
-                message.includes("UNIQUE constraint") ||
-                errorRecord.code === "SQLITE_CONSTRAINT_UNIQUE"
-              ) {
-                console.log("[登录流程] account 记录已存在（并发情况）", {
-                  userId: existingUserInfo.id,
-                  phone,
-                });
-              } else {
-                console.error("[登录流程] 创建 account 记录失败", {
-                  error,
-                  userId: existingUserInfo.id,
-                  phone,
-                });
-                throw error;
-              }
-            }
-          }
-
-          try {
-            await mergeByPhone(c.env.DB, c.env.KV, existingUserInfo.id, phone);
-          } catch {
-            return null;
-          }
-
-          const userData = {
-            id: existingUserInfo.id,
-            name:
-              existingUser?.name || existingUserInfo.nickname || genNickname(),
-            phone,
-          };
-          console.log("[登录流程] 返回现有用户（从 userInfoTable）", {
-            userId: userData.id,
-            userName: userData.name,
-            phone: userData.phone,
-          });
-          return userData;
-        }
-
-        // 如果都不存在，创建新用户（DrizzleAdapter 会自动创建 user 和 account）
-        console.log("[登录流程] 未找到任何现有记录，创建新用户", { phone });
-        const newUser = { id: crypto.randomUUID(), name: genNickname(), phone };
-        console.log("[登录流程] 创建新用户", {
-          userId: newUser.id,
-          userName: newUser.name,
-          phone: newUser.phone,
-        });
-        return newUser;
-      },
+      authorize: async (credentials) => authorizeSmsLogin(c.env, credentials),
     }),
   );
 
@@ -715,18 +701,9 @@ export const userInjMiddleware = FACTORY.createMiddleware(async (c, next) => {
   // JWT will still be rejected by the API guards.
   if (userExists?.disabled) return next();
 
-  if (!userExists) {
-    console.log("用户不存在，创建用户:", id);
-    await db(c.env.DB)
-      .insert(users)
-      .values({
-        id,
-        name: authUser.user?.name || authUser.token?.name || genNickname(),
-      })
-      .onConflictDoNothing();
-  }
-
-  const phone = (authUser.token?.phone ?? null) as string | null;
+  // Never materialize an unknown user/profile from a historical JWT. OAuth
+  // accounts are created by the adapter; SMS accounts by authorizeSmsLogin.
+  if (!userExists) return next();
 
   const userInfoRaw = await db(c.env.DB).query.userInfoTable.findFirst({
     where: (userInfo, { eq }) => eq(userInfo.id, id),
@@ -762,7 +739,9 @@ export const userInjMiddleware = FACTORY.createMiddleware(async (c, next) => {
         id,
         uid,
         nickname,
-        phone,
+        // Phone binding is only established by verified flows, never from a
+        // historical JWT claim.
+        phone: null,
         meta: isAutoNickname ? { auto_nickname: true } : null,
         preferred_store_id: preferredStoreId,
         preferred_locale: localeCode ?? null,
@@ -772,7 +751,7 @@ export const userInjMiddleware = FACTORY.createMiddleware(async (c, next) => {
     if (userInfo)
       injectCrossDataToCtx(c, {
         UserInfo: {
-          phone,
+          phone: null,
           uid: userInfo.uid,
           nickname: userInfo.nickname,
           meta: userInfo.meta ?? null,

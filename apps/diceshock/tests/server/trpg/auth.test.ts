@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { miniappAccount, miniappLogin, miniappLogout, miniappVerify } from "@/server/services/miniappAuth";
+import { grantAdminRole } from "@/server/services/privilege";
 import {
-  miniappAccount,
-  miniappLogin,
-  miniappLogout,
-  miniappVerify,
-} from "@/server/services/miniappAuth";
-import { mergeByPhone, mergeByUnionid } from "@/server/utils/phoneMerge";
+  IdentityConflictError,
+  mergeByPhone,
+  mergeByUnionid,
+} from "@/server/utils/phoneMerge";
+import { currentAccount } from "@/server/utils/currentUser";
 import { createDatabase } from "./database";
 
 const APP_ID = "wx2dea4e74c1ecc1c5";
@@ -1032,8 +1033,92 @@ describe("miniapp identity", () => {
     ).toBe(0);
   });
 
-  it("uses the D1 UnionID claim, not the legacy KV cache, as merge evidence", async () => {
-    const kvGet = env.KV.get as unknown as {
+  it("moves UnionID claims when accounts merge", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-migrate','p2',0);`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid='union-migrate'",
+        )
+        .get()?.user_id,
+    ).toBe("p1");
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM wechat_unionid_claims WHERE user_id='p2'",
+        )
+        .get()?.n,
+    ).toBe(0);
+  });
+
+  it("unified admin elevation bumps auth_version and revokes old credentials", async () => {
+    fixture.sqlite.exec(
+      `INSERT INTO session(sessionToken,userId,expires,auth_version)
+       VALUES ('old-session','p1',9999999999999,0);
+       INSERT INTO user_credentials(user_id,password_hash,algorithm,salt,iterations,created_at,updated_at)
+       VALUES ('p1','old-password','scrypt','salt',1,0,0);
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p1','oauth','wechat-open','p1-openid');`,
+    );
+    await grantAdminRole(env.DB, "p1");
+    expect(
+      fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
+    ).toMatchObject({ role: "admin", auth_version: 1 });
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_credentials WHERE user_id='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM account WHERE userId='p1' AND provider='wechat-open'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      await currentAccount(env.DB, {
+        token: { sub: "p1", authVersion: 0 },
+      }),
+    ).toBeNull();
+    expect(
+      (await currentAccount(env.DB, {
+        token: { sub: "p1", authVersion: 1 },
+      }))?.role,
+    ).toBe("admin");
+  });
+
+  it("does not overwrite a concurrently created UnionID claim", async () => {
+    const results = await Promise.allSettled([
+      mergeByUnionid(env.DB, env.KV, "p1", "union-race"),
+      mergeByUnionid(env.DB, env.KV, "p2", "union-race"),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.filter(
+      (r): r is PromiseRejectedResult => r.status === "rejected",
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(IdentityConflictError);
+    expect(
+      ["p1", "p2"].includes(
+        fixture.sqlite
+          .prepare(
+            "SELECT user_id FROM wechat_unionid_claims WHERE unionid='union-race'",
+          )
+          .get()?.user_id as string,
+      ),
+    ).toBe(true);
+  });
+
+  it("uses the D1 UnionID claim, not the legacy KV cache, as merge evidence", async () => {    const kvGet = env.KV.get as unknown as {
       mockImplementation: (
         fn: (key: string) => Promise<string | null>,
       ) => void;

@@ -6,6 +6,7 @@ import dbFactory, {
   userInfoTable,
 } from "@lib/db";
 import { z } from "zod/v4";
+import { consumeSmsCode } from "@/server/services/smsCode";
 import { gszFetch } from "@/server/utils/gszFetch";
 import {
   aggregatePP,
@@ -1420,12 +1421,11 @@ export const mahjongResolvers = {
 
       const hasPhone = !!userInfo?.phone;
       if (!hasPhone) {
-        const kvKey = `sms_tmp_code:${input.phone}`;
-        const storedCode = await KV?.get(kvKey);
-        if (!storedCode || storedCode !== input.smsCode) {
+        if (
+          !(await consumeSmsCode(ctx.env.DB, KV, input.phone, input.smsCode))
+        ) {
           throw validationError("smsCode", "SMS code invalid or expired");
         }
-        await KV?.delete(kvKey);
       }
 
       const phoneToUse = hasPhone ? userInfo!.phone! : input.phone;

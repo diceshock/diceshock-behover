@@ -8,6 +8,7 @@ import db, {
   userInfoTable,
   userPreferencesTable,
 } from "@lib/db";
+import { consumeSmsCode, issueSmsCode } from "@/server/services/smsCode";
 import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { CATEGORY_LABELS } from "@/shared/preferences/constants";
 import { rruleToHumanReadable } from "@/shared/preferences/rruleDisplay";
@@ -1093,7 +1094,7 @@ async function handleSendSmsCode(
 
   // Dev mode shortcut
   if (env.DEV_SMS_CODE) {
-    await kv.put(`sms_code:${phone}`, env.DEV_SMS_CODE, { expirationTtl: 300 });
+    await issueSmsCode(env.DB, kv, phone, env.DEV_SMS_CODE, 300);
     await kv.put(cooldownKey, String(Date.now()), { expirationTtl: 30 });
     return `[通知] 验证码已发送到 ${phone.slice(0, 3)}****${phone.slice(-4)}\n5分钟内回复验证码完成绑定`;
   }
@@ -1133,7 +1134,7 @@ async function handleSendSmsCode(
       return "无法发送短信，请联系管理员";
     }
 
-    await kv.put(`sms_code:${phone}`, code, { expirationTtl: 300 });
+    await issueSmsCode(env.DB, kv, phone, code, 300);
     await kv.put(cooldownKey, String(Date.now()), { expirationTtl: 30 });
 
     return `[通知] 验证码已发送到 ${phone.slice(0, 3)}****${phone.slice(-4)}\n5分钟内回复验证码完成绑定`;
@@ -1143,7 +1144,7 @@ async function handleSendSmsCode(
   }
 }
 
-async function handleVerifyPhone(
+export async function handleVerifyPhone(
   env: MutateEnv,
   userId: string,
   _openId: string,
@@ -1153,46 +1154,15 @@ async function handleVerifyPhone(
   const phone = params.phone as string;
   const code = params.code as string;
 
-  const storedCode = env.DEV_SMS_CODE || (await kv.get(`sms_code:${phone}`));
-  if (!storedCode || storedCode !== code) {
+  if (!(await consumeSmsCode(env.DB, kv, phone, code))) {
     return "验证码错误或已过期，请重新发送";
   }
 
-  await kv.delete(`sms_code:${phone}`);
-
-  const d = db(env.DB);
-
-  // Update phone on current user
-  await d
-    .update(userInfoTable)
-    .set({ phone })
-    .where(eq(userInfoTable.id, userId));
-
-  // Ensure SMS account record exists for this user
-  const currentAccount = await d
-    .select({ userId: accounts.userId })
-    .from(accounts)
-    .where(and(eq(accounts.userId, userId), eq(accounts.provider, "SMS")))
-    .limit(1);
-
-  if (currentAccount.length > 0) {
-    await d
-      .update(accounts)
-      .set({ providerAccountId: phone })
-      .where(and(eq(accounts.userId, userId), eq(accounts.provider, "SMS")));
-  } else {
-    const accountValues = {
-      userId,
-      type: "credentials",
-      provider: "SMS",
-      providerAccountId: phone,
-    };
-    // @ts-expect-error - Drizzle column $type restricts to AdapterAccountType
-    await d.insert(accounts).values(accountValues);
-  }
-
-  // Merge any other accounts with the same phone
-  const mergeResult = await mergeByPhone(env.DB, env.KV, userId, phone);
+  // Phone rebind, merge and SMS credential management are one atomic batch.
+  const mergeResult = await mergeByPhone(env.DB, env.KV, userId, phone, {
+    rebindPhone: true,
+    manageSmsAccount: true,
+  });
 
   let msg = `[通知] 手机号绑定成功\n${phone.slice(0, 3)}****${phone.slice(-4)}`;
   if (mergeResult.merged) {

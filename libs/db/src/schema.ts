@@ -98,6 +98,7 @@ export const users = sqlite.sqliteTable("user", {
     .integer("disabled", { mode: "boolean" })
     .notNull()
     .default(false),
+  auth_version: sqlite.integer("auth_version").notNull().default(0),
 });
 
 export const userInfoTable = sqlite.sqliteTable("user_info", {
@@ -350,6 +351,7 @@ export const sessions = sqlite.sqliteTable("session", {
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),
   expires: sqlite.integer("expires", { mode: "timestamp_ms" }).notNull(),
+  auth_version: sqlite.integer("auth_version").notNull().default(0),
 });
 
 export const verificationTokens = sqlite.sqliteTable(
