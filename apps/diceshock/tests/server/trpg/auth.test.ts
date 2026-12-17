@@ -1185,6 +1185,122 @@ describe("miniapp identity", () => {
     ).toBeNull();
   });
 
+  it("repeated whitelist admin logins do not bump version or revoke credentials", async () => {
+    const kvGet = env.KV.get as unknown as {
+      mockImplementation: (
+        fn: (key: string) => Promise<string | null>,
+      ) => void;
+    };
+    kvGet.mockImplementation(async (key) =>
+      key === "admin_phones" ? '["13800000000"]' : "wechat-token",
+    );
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone='13800000000' WHERE id='p1'",
+    );
+    const bind = { provider: "wechat-miniapp:wx2dea4e74c1ecc1c5", openid: "admin-openid" };
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+      bindAccount: bind,
+    });
+    expect(
+      fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
+    ).toMatchObject({ role: "admin", auth_version: 1 });
+    fixture.sqlite.exec(
+      "INSERT INTO session(sessionToken,userId,expires,auth_version) VALUES ('admin-session','p1',9999999999999,1)",
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+      bindAccount: bind,
+    });
+    expect(
+      fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
+    ).toMatchObject({ role: "admin", auth_version: 1 });
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
+        .get()?.n,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM account WHERE userId='p1' AND provider=?",
+        )
+        .get(bind.provider)?.n,
+    ).toBe(1);
+  });
+
+  it("creates a minimal target profile for first cross-channel UnionID login", async () => {
+    fixture.sqlite.exec(
+      `DELETE FROM user_info WHERE id='p1';
+       UPDATE user_info SET phone=NULL WHERE id='p2';
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-cross','p2',0);`,
+    );
+    const result = await mergeByUnionid(env.DB, env.KV, "p1", "union-cross");
+    expect(result.merged).toBe(true);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get(),
+    ).toBeTruthy();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(1);
+  });
+
+  it("migrates the unique source phone and SMS credential on a UnionID merge", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p1';
+       UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-phone','p2',0);`,
+    );
+    await mergeByUnionid(env.DB, env.KV, "p1", "union-phone");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get()?.phone,
+    ).toBe("13800000000");
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT providerAccountId FROM account WHERE userId='p1' AND provider='SMS'",
+        )
+        .get()?.providerAccountId,
+    ).toBe("13800000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13800000000'")
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("rejects a UnionID merge with conflicting source phones or SMS", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p1';
+       UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-conflict','p2',0);`,
+    );
+    await expect(
+      mergeByUnionid(env.DB, env.KV, "p1", "union-conflict"),
+    ).rejects.toThrow("手机号冲突");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get()?.phone,
+    ).toBe("13900000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+  });
+
   it("does not overwrite a concurrently created UnionID claim", async () => {
     const results = await Promise.allSettled([
       mergeByUnionid(env.DB, env.KV, "p1", "union-race"),
@@ -1207,7 +1323,11 @@ describe("miniapp identity", () => {
     ).toBe(true);
   });
 
-  it("uses the D1 UnionID claim, not the legacy KV cache, as merge evidence", async () => {    const kvGet = env.KV.get as unknown as {
+  it("uses the D1 UnionID claim, not the legacy KV cache, as merge evidence", async () => {
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone=NULL WHERE id IN ('p1','p2')",
+    );
+    const kvGet = env.KV.get as unknown as {
       mockImplementation: (
         fn: (key: string) => Promise<string | null>,
       ) => void;

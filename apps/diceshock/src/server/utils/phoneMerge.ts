@@ -61,6 +61,8 @@ export interface MergeResult {
   mergedUserIds: string[];
   /** Final role after merge */
   role: string;
+  /** True only when this transaction actually changed a non-admin to admin. */
+  promoted?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,8 +104,14 @@ async function mergeUsersInto(
     profileUpdate?: { name?: string; nickname?: string };
     /** Additional business write that must commit/rollback with the merge. */
     extraStatements?: unknown[];
+    /** First cross-channel OAuth login: create the minimal target profile. */
+    createMinimalTargetProfile?: boolean;
   } = {},
-): Promise<{ mergedUserIds: string[]; highestRole: string }> {
+): Promise<{
+  mergedUserIds: string[];
+  highestRole: string;
+  promoted: boolean;
+}> {
   // Retention policy: chat transcripts, preference push logs and admin search
   // history are audit/history records. They are intentionally not migrated and
   // remain attached to the disabled source id; only live assets and identity
@@ -184,6 +192,45 @@ async function mergeUsersInto(
     targetAccounts.map((a) => `${a.provider}:${a.providerAccountId}`),
   );
 
+  // UnionID merges must also reconcile the phone/SMS pair. A target without a
+  // phone may inherit exactly one source phone; different non-empty phones or
+  // an SMS credential for another number are conflicts, never silent merges.
+  const sourceProfileRows =
+    sourceUserIds.length > 0
+      ? await d
+          .select({ id: userInfoTable.id, phone: userInfoTable.phone })
+          .from(userInfoTable)
+          .where(inArray(userInfoTable.id, sourceUserIds))
+      : [];
+  const sourcePhones = [
+    ...new Set(
+      sourceProfileRows.map((row) => row.phone?.trim() || "").filter(Boolean),
+    ),
+  ];
+  const targetPhone = targetInfo?.phone?.trim() || null;
+  let desiredPhone: string | null = options.expectedPhone ?? targetPhone;
+  if (!options.expectedPhone) {
+    if (targetPhone) {
+      if (sourcePhones.some((value) => value !== targetPhone))
+        throw new Error("手机号冲突，不能静默合并账号");
+    } else if (sourcePhones.length === 1) {
+      desiredPhone = sourcePhones[0];
+    } else if (sourcePhones.length > 1) {
+      throw new Error("手机号冲突，不能静默合并账号");
+    }
+    const smsAccounts = [...targetAccounts, ...sourceAccounts].filter(
+      (account) => account.provider === "SMS",
+    );
+    if (
+      smsAccounts.length > 0 &&
+      (!desiredPhone ||
+        smsAccounts.some(
+          (account) => account.providerAccountId !== desiredPhone,
+        ))
+    )
+      throw new Error("SMS 凭据与手机号冲突，不能静默合并账号");
+  }
+
   // Every write is collected first and executed in one D1 batch, so a failure
   // cannot leave a half-migrated account (the previous implementation awaited
   // each statement separately).
@@ -233,6 +280,20 @@ async function mergeUsersInto(
         })
         .onConflictDoNothing(),
     );
+  } else if (targetUser && !targetInfo && options.createMinimalTargetProfile) {
+    push(
+      d
+        .insert(userInfoTable)
+        .values({
+          id: targetUserId,
+          uid: nanoid(),
+          nickname: targetUser.name?.trim() || "用户",
+          phone: null,
+          points: 0,
+          create_at: new Date(),
+        })
+        .onConflictDoNothing(),
+    );
   }
 
   // Transaction assertions: any failed prerequisite inserts 0 into a table
@@ -276,6 +337,38 @@ async function mergeUsersInto(
           )})
       )`,
     );
+  }
+  if (!options.expectedPhone && desiredPhone) {
+    preConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM user_info WHERE phone = ${desiredPhone}
+          AND id NOT IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM account
+        WHERE provider = 'SMS' AND providerAccountId = ${desiredPhone}
+          AND userId NOT IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      )`,
+    );
+    if (!targetPhone) {
+      push(
+        d
+          .update(userInfoTable)
+          .set({ phone: desiredPhone })
+          .where(
+            and(
+              eq(userInfoTable.id, targetUserId),
+              sql`(${userInfoTable.phone} IS NULL OR ${userInfoTable.phone} = '')`,
+            ),
+          ),
+      );
+    }
   }
   if (
     options.manageSmsAccount &&
@@ -370,6 +463,8 @@ async function mergeUsersInto(
 
   // Resolve the strongest role from the database at execution time (not from
   // the pre-read snapshot), unless an external admin-phone override is given.
+  const promotedAdmin =
+    options.finalRole === "admin" && targetUser?.role !== "admin";
   if (options.finalRole === "admin") {
     // Decide at execution time: every admin grant bumps auth_version and
     // revokes old credentials, regardless of the pre-read role snapshot.
@@ -865,6 +960,23 @@ async function mergeUsersInto(
           AND providerAccountId <> ${options.expectedPhone}
       )`,
     );
+  } else if (desiredPhone) {
+    postConditions.push(
+      sql`(SELECT phone FROM user_info WHERE id = ${targetUserId}) = ${desiredPhone}`,
+      sql`(SELECT count(*) FROM user_info WHERE phone = ${desiredPhone}) = 1`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM account
+        WHERE userId = ${targetUserId} AND provider = 'SMS'
+          AND providerAccountId <> ${desiredPhone}
+      )`,
+    );
+  } else {
+    postConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM account
+        WHERE userId = ${targetUserId} AND provider = 'SMS'
+      )`,
+    );
   }
   if (options.bindAccount) {
     postConditions.push(
@@ -897,7 +1009,7 @@ async function mergeUsersInto(
 
   await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
 
-  return { mergedUserIds, highestRole };
+  return { mergedUserIds, highestRole, promoted: promotedAdmin };
 }
 
 // ---------------------------------------------------------------------------
@@ -989,6 +1101,8 @@ export async function mergeByPhone(
     requireExistingSmsAccount?: boolean;
     profileUpdate?: { name?: string; nickname?: string };
     suppressAdminPromotion?: boolean;
+    /** Admin/mahjong phone writes must reject a competing owner, not merge. */
+    rejectConflicts?: boolean;
     extraStatements?: unknown[];
   } = {},
 ): Promise<MergeResult> {
@@ -1054,6 +1168,8 @@ export async function mergeByPhone(
           )
       : [];
   const sourceUserIds = enabledSources.map((user) => user.id);
+  if (options.rejectConflicts && sourceUserIds.length > 0)
+    throw new Error("手机号已被其他账号使用");
   const sourceEligibility = Object.fromEntries(
     sourceUserIds.map((id) => [id, eligibility[id] ?? "phone"]),
   );
@@ -1069,7 +1185,7 @@ export async function mergeByPhone(
   // role inheritance from a source account cannot (see mergeUsersInto).
   const roleOverride = adminByPhone ? "admin" : undefined;
 
-  const { mergedUserIds } = await mergeUsersInto(
+  const { mergedUserIds, promoted } = await mergeUsersInto(
     DB,
     targetUserId,
     sourceUserIds,
@@ -1088,7 +1204,12 @@ export async function mergeByPhone(
     },
   );
 
-  return { merged: mergedUserIds.length > 0, mergedUserIds, role: finalRole };
+  return {
+    merged: mergedUserIds.length > 0,
+    mergedUserIds,
+    role: finalRole,
+    promoted,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1189,13 +1310,14 @@ export async function mergeByUnionid(
       ? "admin"
       : undefined;
 
-  const { mergedUserIds } = await mergeUsersInto(
+  const { mergedUserIds, promoted } = await mergeUsersInto(
     DB,
     targetUserId,
     enabledSourceUserIds,
     {
       finalRole: roleOverride,
       unionidClaim: unionid,
+      createMinimalTargetProfile: true,
       sourceEligibility: Object.fromEntries(
         enabledSourceUserIds.map((id) => [id, "unionid" as const]),
       ),
@@ -1206,7 +1328,12 @@ export async function mergeByUnionid(
   // identity decision into a non-fatal login bypass.
   await putUnionidCache(KV, unionid, targetUserId);
 
-  return { merged: mergedUserIds.length > 0, mergedUserIds, role: finalRole };
+  return {
+    merged: mergedUserIds.length > 0,
+    mergedUserIds,
+    role: finalRole,
+    promoted,
+  };
 }
 
 // ---------------------------------------------------------------------------

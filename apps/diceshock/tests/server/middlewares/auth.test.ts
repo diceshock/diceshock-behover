@@ -128,7 +128,7 @@ describe("resolveSmsExistingLogin", () => {
     app.get("/api/auth/callback/wechat-open", (c) => c.text("linked"));
     const response = await app.request(
       "http://localhost/api/auth/callback/wechat-open",
-      { headers: { cookie: "authjs.session-token=stale" } },
+      { headers: { cookie: "__Secure-authjs.session-token.0=stale" } },
     );
     expect(response.status).toBe(302);
     expect(response.headers.get("set-cookie")).toContain("Max-Age=0");

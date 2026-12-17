@@ -52,7 +52,36 @@ export function roleChangeStatements(
 }
 
 export function adminGrantStatements(db: Database, userId: string) {
-  return roleChangeStatements(db, userId, "admin");
+  const notAlreadyAdmin = sql`EXISTS (
+    SELECT 1 FROM "user" WHERE id = ${userId} AND role <> 'admin'
+  )`;
+  return [
+    // Revocations run before the role update and only when this transaction
+    // actually promotes a non-admin. Repeated whitelist logins are no-ops.
+    db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), notAlreadyAdmin)),
+    db
+      .delete(userCredentialsTable)
+      .where(and(eq(userCredentialsTable.user_id, userId), notAlreadyAdmin)),
+    db
+      .delete(accounts)
+      .where(
+        and(
+          eq(accounts.userId, userId),
+          sql`${accounts.provider} <> 'SMS'`,
+          notAlreadyAdmin,
+        ),
+      ),
+    db
+      .update(users)
+      .set({
+        role: "admin",
+        auth_version: sql`CASE WHEN ${users.role} = 'admin'
+          THEN ${users.auth_version} ELSE ${users.auth_version} + 1 END`,
+      })
+      .where(eq(users.id, userId)),
+  ];
 }
 
 /**

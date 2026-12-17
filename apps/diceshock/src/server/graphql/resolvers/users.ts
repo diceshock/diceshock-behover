@@ -940,6 +940,7 @@ export const usersResolvers = {
           rebindPhone: true,
           manageSmsAccount: true,
           suppressAdminPromotion: true,
+          rejectConflicts: true,
           profileUpdate: { name: input.name, nickname: input.nickname },
         });
       } else {

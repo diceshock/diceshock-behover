@@ -11,7 +11,13 @@ type Env = Pick<
   Cloudflare.Env,
   "DB" | "KV" | "DS_WECHAT_MINI_APP_ID" | "DS_WECHAT_MINI_APP_SECRET"
 >;
-type Account = { id: string; nickname: string; phone: string | null };
+type Account = {
+  id: string;
+  nickname: string;
+  phone: string | null;
+  authVersion?: number;
+  role?: string;
+};
 
 const tokenPrefix = "dsmini_";
 const storedPrefix = "ds-miniapp:";
@@ -58,6 +64,8 @@ const accountFields = {
   id: users.id,
   nickname: userInfoTable.nickname,
   phone: userInfoTable.phone,
+  authVersion: users.auth_version,
+  role: users.role,
 };
 const lookupAccount = (db: Env["DB"], provider: string, openid: string) =>
   dbFactory(db)

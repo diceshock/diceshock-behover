@@ -1,5 +1,6 @@
 import type { Database } from "@lib/db";
 import {
+  sessions,
   storesTable,
   trpgAccess,
   userMembershipPlansTable,
@@ -7,6 +8,7 @@ import {
 } from "@lib/db";
 import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
 import { forbidden, unauthorized } from "../../graphql/errors";
+import { type ManagedRole, roleChangeStatements } from "../privilege";
 
 export async function operator(db: Database, id: string) {
   const user = await db
@@ -77,36 +79,31 @@ export async function setMember(
   const target = await operator(db, id);
   if (target.access.some((a) => a.host)) return;
   if (member) {
-    if (target.role === "customer")
-      await db.update(users).set({ role: "member" }).where(eq(users.id, id));
+    if (target.role === "customer") {
+      const statements = roleChangeStatements(db, id, "member");
+      await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
+    }
     return;
   }
-  if (target.role === "member")
-    await db.update(users).set({ role: "customer" }).where(eq(users.id, id));
+  if (target.role === "member") {
+    const statements = roleChangeStatements(db, id, "customer");
+    await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
+  }
 }
 
-async function syncHostIdentity(
+async function permissionStatements(
   db: Database,
   id: string,
-  role: Operator["role"],
-  granted: boolean,
+  nextRole?: ManagedRole,
 ) {
-  if (granted) {
-    if (role === "customer" || role === "member")
-      await db.update(users).set({ role: "host" }).where(eq(users.id, id));
-    return;
-  }
-  if (role !== "host") return;
-  const remaining = await db
-    .select({ id: trpgAccess.userId })
-    .from(trpgAccess)
-    .where(and(eq(trpgAccess.userId, id), eq(trpgAccess.host, true)))
-    .get();
-  if (!remaining)
-    await db
+  if (nextRole) return roleChangeStatements(db, id, nextRole);
+  return [
+    db
       .update(users)
-      .set({ role: await fallbackRole(db, id) })
-      .where(eq(users.id, id));
+      .set({ auth_version: sql`${users.auth_version} + 1` })
+      .where(eq(users.id, id)),
+    db.delete(sessions).where(eq(sessions.userId, id)),
+  ];
 }
 
 export async function setHost(
@@ -123,19 +120,46 @@ export async function setHost(
     (target.role === "admin" || target.role === "staff")
   )
     throw forbidden("不能管理高级账号");
+
+  let nextRole: ManagedRole | undefined;
+  const statements = [];
   if (!host) {
-    await db
-      .update(trpgAccess)
-      .set({ host: false })
-      .where(eq(trpgAccess.userId, id));
-    await syncHostIdentity(db, id, target.role, false);
-    return;
+    nextRole =
+      target.role === "host"
+        ? ((await fallbackRole(db, id)) as ManagedRole)
+        : undefined;
+    statements.push(
+      db
+        .update(trpgAccess)
+        .set({ host: false })
+        .where(eq(trpgAccess.userId, id)),
+    );
+  } else {
+    nextRole =
+      target.role === "customer" || target.role === "member"
+        ? "host"
+        : undefined;
+    // Preserve store-specific staff grants while granting host on all stores.
+    const storeRows = await db.select({ id: storesTable.id }).from(storesTable);
+    for (const store of storeRows) {
+      statements.push(
+        db
+          .insert(trpgAccess)
+          .values({
+            userId: id,
+            storeId: store.id,
+            staff: false,
+            host: true,
+          })
+          .onConflictDoUpdate({
+            target: [trpgAccess.userId, trpgAccess.storeId],
+            set: { host: true },
+          }),
+      );
+    }
   }
-  // One atomic statement; store-specific staff grants are preserved on conflict.
-  await db.run(sql`INSERT INTO trpg_access(user_id,store_id,staff,host)
-    SELECT ${id},id,0,1 FROM stores WHERE 1
-    ON CONFLICT(user_id,store_id) DO UPDATE SET host=1`);
-  await syncHostIdentity(db, id, target.role, true);
+  statements.push(...(await permissionStatements(db, id, nextRole)));
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }
 export function requireHost(actor: Operator, storeId: string | null) {
   if (!canHost(actor, storeId)) throw forbidden("没有该门店的主持权限");
@@ -167,17 +191,39 @@ export async function setAccess(
     .where(and(eq(storesTable.id, input.storeId), eq(storesTable.is_active, 1)))
     .get();
   if (!store) throw forbidden("门店不可用");
-  await db
-    .insert(trpgAccess)
-    .values({
-      userId: input.id,
-      storeId: input.storeId,
-      staff: input.staff,
-      host: input.host,
-    })
-    .onConflictDoUpdate({
-      target: [trpgAccess.userId, trpgAccess.storeId],
-      set: { staff: input.staff, host: input.host },
-    });
-  await syncHostIdentity(db, input.id, target.role, input.host);
+  let nextRole: ManagedRole | undefined;
+  if (input.host) {
+    if (target.role === "customer" || target.role === "member")
+      nextRole = "host";
+  } else if (target.role === "host") {
+    const remaining = await db
+      .select({ id: trpgAccess.userId })
+      .from(trpgAccess)
+      .where(
+        and(
+          eq(trpgAccess.userId, input.id),
+          eq(trpgAccess.host, true),
+          sql`${trpgAccess.storeId} <> ${input.storeId}`,
+        ),
+      )
+      .get();
+    if (!remaining)
+      nextRole = (await fallbackRole(db, input.id)) as ManagedRole;
+  }
+  const statements = [
+    db
+      .insert(trpgAccess)
+      .values({
+        userId: input.id,
+        storeId: input.storeId,
+        staff: input.staff,
+        host: input.host,
+      })
+      .onConflictDoUpdate({
+        target: [trpgAccess.userId, trpgAccess.storeId],
+        set: { staff: input.staff, host: input.host },
+      }),
+    ...(await permissionStatements(db, input.id, nextRole)),
+  ];
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }

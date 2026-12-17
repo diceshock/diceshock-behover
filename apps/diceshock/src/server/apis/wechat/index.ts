@@ -207,19 +207,41 @@ export async function handleSubscribe(
     );
     const unionId = await getUserUnionId(env, openId);
     if (unionId) {
-      // D1 claim is authoritative; never overwrite a different owner from KV.
+      // D1 claim is authoritative; only bootstrap it while this openid is
+      // still owned by the same enabled user (rechecked in the INSERT).
       await env.DB.prepare(
         `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
-         VALUES (?,?,?)`,
+         SELECT ?,?,? WHERE EXISTS (
+           SELECT 1 FROM account a JOIN "user" u ON u.id = a.userId
+           WHERE a.provider IN ('wechat-mp','wechat-mp-silent')
+             AND a.providerAccountId = ? AND a.userId = ? AND u.disabled = 0
+         )`,
       )
-        .bind(unionId, existing[0].userId, Date.now())
+        .bind(
+          unionId,
+          existing[0].userId,
+          Date.now(),
+          openId,
+          existing[0].userId,
+        )
         .run();
       const claim = await env.DB.prepare(
         "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
       )
         .bind(unionId)
         .first<{ user_id: string }>();
-      if (!claim || claim.user_id !== existing[0].userId) {
+      const boundOwner = await env.DB.prepare(
+        `SELECT a.userId FROM account a JOIN "user" u ON u.id = a.userId
+         WHERE a.provider IN ('wechat-mp','wechat-mp-silent')
+           AND a.providerAccountId = ? AND u.disabled = 0`,
+      )
+        .bind(openId)
+        .first<{ userId: string }>();
+      if (
+        !claim ||
+        claim.user_id !== existing[0].userId ||
+        boundOwner?.userId !== existing[0].userId
+      ) {
         console.error("[wechat:subscribe] unionid ownership conflict", {
           unionId: unionId.slice(-8),
           existingUser: existing[0].userId.slice(-8),

@@ -1482,6 +1482,7 @@ export const mahjongResolvers = {
           rebindPhone: true,
           manageSmsAccount: true,
           suppressAdminPromotion: true,
+          rejectConflicts: true,
           profileUpdate:
             input.syncNickname && gszName ? { nickname: gszName } : undefined,
           extraStatements: [

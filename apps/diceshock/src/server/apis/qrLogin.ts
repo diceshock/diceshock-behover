@@ -117,13 +117,35 @@ qrLoginRoutes.post("/confirm", async (c) => {
   }
 
   const confirmToken = crypto.randomUUID();
+  const sessionVersion = account.authVersion ?? 0;
+  const sessionRole = account.role ?? user.role;
   const confirmed = await c.env.DB.prepare(
     `UPDATE qr_login_sessions
         SET status = 'confirmed', user_id = ?, confirm_token = ?, auth_version = ?
       WHERE id = ? AND status = 'pending' AND expires_at > ?
+        AND EXISTS (
+          SELECT 1 FROM session s
+          WHERE s.userId = ? AND s.auth_version = ? AND s.expires > ?
+        )
+        AND EXISTS (
+          SELECT 1 FROM "user" u
+          WHERE u.id = ? AND u.disabled = 0 AND u.auth_version = ? AND u.role = ?
+        )
       RETURNING id`,
   )
-    .bind(user.id, confirmToken, user.auth_version, qrId, now)
+    .bind(
+      user.id,
+      confirmToken,
+      sessionVersion,
+      qrId,
+      now,
+      user.id,
+      sessionVersion,
+      now,
+      user.id,
+      sessionVersion,
+      sessionRole,
+    )
     .all<{ id: string }>();
 
   if ((confirmed.results?.length ?? 0) === 0) {
