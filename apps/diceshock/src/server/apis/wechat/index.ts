@@ -182,7 +182,7 @@ export async function wechatMessage(c: Context<HonoCtxEnv>) {
   return c.text(buildEmptyReply());
 }
 
-async function handleSubscribe(
+export async function handleSubscribe(
   c: Context<HonoCtxEnv>,
   openId: string,
 ): Promise<void> {
