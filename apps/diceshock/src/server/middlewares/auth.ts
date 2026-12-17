@@ -43,6 +43,45 @@ export const userInfoZ = createSelectSchema(userInfoTable)
   });
 
 export type UserInfo = z.infer<typeof userInfoZ>;
+
+/**
+ * Validate an existing SMS identity at the authentication entry point.
+ * A historical SMS credential is only accepted when the user is enabled and
+ * its current profile is either unbound or bound to the same phone.
+ */
+export async function resolveSmsExistingLogin(
+  env: Pick<HonoCtxEnv["Bindings"], "DB" | "KV">,
+  phone: string,
+): Promise<{ id: string; name: string; phone: string } | null> {
+  const tdb = db(env.DB);
+  const existingAccount = await tdb.query.accounts.findFirst({
+    where: (acc, { eq, and }) =>
+      and(eq(acc.provider, "SMS"), eq(acc.providerAccountId, phone)),
+  });
+  if (!existingAccount) return null;
+
+  const existingUser = await tdb.query.users.findFirst({
+    where: (user, { eq }) => eq(user.id, existingAccount.userId),
+  });
+  if (!existingUser || existingUser.disabled) return null;
+
+  const existingUserInfo = await tdb.query.userInfoTable.findFirst({
+    where: (info, { eq }) => eq(info.id, existingAccount.userId),
+  });
+  if (existingUserInfo?.phone && existingUserInfo.phone !== phone) return null;
+
+  try {
+    await mergeByPhone(env.DB, env.KV, existingUser.id, phone);
+  } catch (error) {
+    console.error("[sms-login] merge rejected", error);
+    return null;
+  }
+  return {
+    id: existingUser.id,
+    name: existingUser.name || genNickname(),
+    phone,
+  };
+}
 type ProviderAccountLookup = { provider: string; providerAccountId: string };
 
 export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
@@ -251,9 +290,10 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             token.role = mergeResult.role as UserRole;
           } catch (mergeErr) {
             console.error(
-              "[auth:sms-merge-failed] Non-fatal merge error during SMS login:",
+              "[auth:sms-merge-failed] Refusing SMS login after merge failure:",
               mergeErr,
             );
+            throw mergeErr;
           }
         }
 
@@ -456,33 +496,19 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             and(eq(acc.provider, "SMS"), eq(acc.providerAccountId, phone)),
         });
 
-        // 如果账号已存在，查找对应的用户
+        // 如果账号已存在，必须核对当前用户状态与绑定手机号
         if (existingAccount) {
           console.log("[登录流程] 找到现有账号", {
             userId: existingAccount.userId,
           });
-
-          const existingUser = await tdb.query.users.findFirst({
-            where: (user, { eq }) => eq(user.id, existingAccount.userId),
-          });
-
-          if (existingUser) {
-            const userData = {
-              id: existingAccount.userId,
-              name: existingUser.name || genNickname(),
-              phone,
-            };
-            console.log("[登录流程] 返回现有用户", {
-              userId: userData.id,
-              userName: userData.name,
-              phone: userData.phone,
-            });
-            return userData;
-          } else {
-            console.log("[登录流程] 账号存在但用户不存在", {
+          const resolved = await resolveSmsExistingLogin(c.env, phone);
+          if (!resolved) {
+            console.log("[登录流程] 现有 SMS 身份与当前绑定不一致，拒绝登录", {
               userId: existingAccount.userId,
             });
+            return null;
           }
+          return resolved;
         }
 
         // 如果账号不存在，检查 userInfoTable 中是否有相同手机号的用户
@@ -517,6 +543,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               where: (user, { eq }) => eq(user.id, existingUserInfo.id),
             });
           }
+          if (!existingUser || existingUser.disabled) return null;
 
           // 确保 account 表中存在记录
           const accountExists = await tdb.query.accounts.findFirst({
@@ -568,6 +595,12 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                 throw error;
               }
             }
+          }
+
+          try {
+            await mergeByPhone(c.env.DB, c.env.KV, existingUserInfo.id, phone);
+          } catch {
+            return null;
           }
 
           const userData = {

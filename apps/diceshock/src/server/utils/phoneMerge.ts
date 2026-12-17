@@ -19,6 +19,7 @@ import db, {
   activeRegistrationsTable,
   activesTable,
   mahjongRegistrationsTable,
+  sessions,
   tableOccupancyTable,
   type UserRole,
   userBadgesTable,
@@ -31,7 +32,7 @@ import db, {
   users,
 } from "@lib/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { nanoid } from "nanoid";
 import { rolePriority } from "./rolePriority";
 
@@ -43,6 +44,12 @@ export const ADMIN_PHONES_KV_KEY = "admin_phones";
  */
 const accountMergeAssertions = sqliteTable("account_merge_assertions", {
   ok: integer("ok").notNull(),
+});
+
+const wechatUnionidClaims = sqliteTable("wechat_unionid_claims", {
+  unionid: text("unionid").primaryKey(),
+  userId: text("user_id").notNull(),
+  updatedAt: integer("updated_at").notNull(),
 });
 
 export interface MergeResult {
@@ -69,13 +76,23 @@ async function mergeUsersInto(
     /** Verified phone that the surviving profile must end up with. */
     expectedPhone?: string;
     /** Relationship that made each source eligible for this merge. */
-    sourceEligibility?: Record<string, "phone" | "sms" | "unbound" | "wechat">;
+    sourceEligibility?: Record<
+      string,
+      "phone" | "sms" | "unbound" | "wechat" | "unionid"
+    >;
     /** Create the surviving user/profile and bind the openid in this batch. */
     createTarget?: { name: string; uid: string; now: Date };
     /** Web SMS verification: overwrite the target's previous phone atomically. */
     rebindPhone?: boolean;
     /** Web SMS verification: leave exactly one SMS credential for the phone. */
     manageSmsAccount?: boolean;
+    /**
+     * Separate from role granting: only an explicit admin action may merge
+     * accounts that already hold admin/staff roles.
+     */
+    privilegedMergeAuthorized?: boolean;
+    /** Durable UnionID claim written atomically with a UnionID merge. */
+    unionidClaim?: string;
   } = {},
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
   // Retention policy: chat transcripts, preference push logs and admin search
@@ -122,14 +139,18 @@ async function mergeUsersInto(
 
   // Automatic phone/WeChat merge must not involve admin/staff identities at
   // all: neither raising a customer nor absorbing credentials into a
-  // privileged target. Only the explicit admin-phone list may do so.
-  if (!options.finalRole && sourceUserIds.length > 0) {
+  // privileged target. The admin-phone list grants the role; it is NOT an
+  // authorization to merge already privileged accounts. That needs the
+  // separate privilegedMergeAuthorized flag (only set by an admin action).
+  if (!options.privilegedMergeAuthorized && sourceUserIds.length > 0) {
     const targetRole = targetUser?.role ?? "customer";
     const targetPrivileged = targetRole === "admin" || targetRole === "staff";
     const sourcePrivileged = sourceRoles.some(
       (role) => role === "admin" || role === "staff",
     );
-    if (targetPrivileged || sourcePrivileged)
+    // An admin-phone role grant is not a merge authorization: if there is
+    // anything to merge, require the separate privileged merge authorization.
+    if (targetPrivileged || sourcePrivileged || options.finalRole === "admin")
       throw new Error("高权限账号合并需管理员确认");
   }
 
@@ -221,7 +242,7 @@ async function mergeUsersInto(
         sql`, `,
       )}) AND disabled = 0) = ${sourceUserIds.length}`,
     );
-    if (!options.finalRole) {
+    if (!options.privilegedMergeAuthorized) {
       preConditions.push(
         sql`NOT EXISTS (
           SELECT 1 FROM "user" u
@@ -235,6 +256,18 @@ async function mergeUsersInto(
       );
     }
   }
+  if (options.expectedPhone) {
+    preConditions.push(
+      sql`NOT EXISTS (
+        SELECT 1 FROM user_info
+        WHERE phone = ${options.expectedPhone}
+          AND id NOT IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})
+      )`,
+    );
+  }
   if (creatingTarget && options.expectedPhone) {
     preConditions.push(
       sql`NOT EXISTS (
@@ -246,7 +279,7 @@ async function mergeUsersInto(
   if (
     !options.expectedPhone &&
     Object.values(options.sourceEligibility ?? {}).some(
-      (basis) => basis !== "wechat",
+      (basis) => basis !== "wechat" && basis !== "unionid",
     )
   )
     throw new Error("缺少已验证手机号，无法校验合并资格");
@@ -280,11 +313,13 @@ async function mergeUsersInto(
             AND (phone IS NULL OR phone = '' OR phone = ${options.expectedPhone})
         )`,
       );
-    } else if (basis === "wechat") {
+    } else if (basis === "wechat" || basis === "unionid") {
+      if (!options.unionidClaim)
+        throw new Error("缺少 UnionID 归属，无法校验合并资格");
       preConditions.push(
         sql`EXISTS (
-          SELECT 1 FROM account
-          WHERE userId = ${sourceId} AND provider LIKE 'wechat-%'
+          SELECT 1 FROM wechat_unionid_claims
+          WHERE unionid = ${options.unionidClaim} AND user_id = ${sourceId}
         )`,
       );
     }
@@ -320,6 +355,32 @@ async function mergeUsersInto(
         .set({ role: options.finalRole as UserRole })
         .where(eq(users.id, targetUserId)),
     );
+    // Granting admin via the explicit admin-phone list is a separate policy
+    // from account merging. Revoke the target's old password and sessions so
+    // credentials issued under the previous role do not inherit admin.
+    // The D1 role is authoritative once granted: removing the KV entry later
+    // affects future grants, not this already-granted role, until an admin
+    // changes it explicitly.
+    if (options.finalRole === "admin" && targetUser?.role !== "admin") {
+      push(d.delete(sessions).where(eq(sessions.userId, targetUserId)));
+      push(
+        d
+          .delete(userCredentialsTable)
+          .where(eq(userCredentialsTable.user_id, targetUserId)),
+      );
+      // Old OAuth/WeChat bindings must not inherit the newly granted admin
+      // role. The current miniapp openid is re-bound later in this batch.
+      push(
+        d
+          .delete(accounts)
+          .where(
+            and(
+              eq(accounts.userId, targetUserId),
+              sql`${accounts.provider} <> 'SMS'`,
+            ),
+          ),
+      );
+    }
   } else {
     const roleIds = [targetUserId, ...sourceUserIds];
     push(
@@ -685,6 +746,22 @@ async function mergeUsersInto(
     mergedUserIds.push(sourceUserId);
   }
 
+  // Every phone merge, not only Web rebind, must leave no SMS credential for
+  // a different phone on the surviving account.
+  if (options.expectedPhone) {
+    push(
+      d
+        .delete(accounts)
+        .where(
+          and(
+            eq(accounts.userId, targetUserId),
+            eq(accounts.provider, "SMS"),
+            sql`${accounts.providerAccountId} <> ${options.expectedPhone}`,
+          ),
+        ),
+    );
+  }
+
   if (options.manageSmsAccount) {
     if (!options.expectedPhone)
       throw new Error("缺少已验证手机号，无法管理 SMS 凭据");
@@ -712,6 +789,23 @@ async function mergeUsersInto(
     );
   }
 
+  if (options.unionidClaim) {
+    const now = Date.now();
+    push(
+      d
+        .insert(wechatUnionidClaims)
+        .values({
+          unionid: options.unionidClaim,
+          userId: targetUserId,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: wechatUnionidClaims.unionid,
+          set: { userId: targetUserId, updatedAt: now },
+        }),
+    );
+  }
+
   // Postcondition: the surviving identity must be enabled, own the verified
   // phone and own the bound openid. A zero-row conditional UPDATE/UPSERT now
   // fails the batch instead of silently issuing a session for the wrong user.
@@ -721,6 +815,12 @@ async function mergeUsersInto(
   if (options.expectedPhone) {
     postConditions.push(
       sql`(SELECT phone FROM user_info WHERE id = ${targetUserId}) = ${options.expectedPhone}`,
+      sql`(SELECT count(*) FROM user_info WHERE phone = ${options.expectedPhone}) = 1`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM account
+        WHERE userId = ${targetUserId} AND provider = 'SMS'
+          AND providerAccountId <> ${options.expectedPhone}
+      )`,
     );
   }
   if (options.bindAccount) {
@@ -961,36 +1061,15 @@ export async function mergeByUnionid(
 ): Promise<MergeResult> {
   const d = db(DB);
 
-  // Find all WeChat account rows with the same providerAccountId (openid)
-  // that belong to a different user. Unionid is stored in KV, but we look up
-  // via the KV mapping: `unionid:<unionid>` → userId.
-  // However, KV only has the first user that claimed it. To be thorough, also
-  // check accounts table: all WeChat accounts where providerAccountId matches
-  // any openid linked to this unionid. The safest approach: find the KV user
-  // and also scan accounts for same-unionid users.
-
-  const existingUserId = await KV.get(`unionid:${unionid}`);
-
-  // Collect source user IDs (any user associated with this unionid, excluding target)
-  const sourceUserIdSet = new Set<string>();
-
-  if (existingUserId && existingUserId !== targetUserId) {
-    sourceUserIdSet.add(existingUserId);
-  }
-
-  // Also scan: any wechat account rows whose providerAccountId is in accounts
-  // that belong to a different user who has the same unionid stored.
-  // Since unionid→userId is in KV (1:1), the KV lookup is sufficient for now.
-  // But there could be stale accounts from before KV was set up.
-  // Check all wechat provider accounts for the target, get their openids,
-  // and see if any OTHER user also has a wechat account (cross-platform scenario).
-  // The definitive approach: target's wechat accounts all share the same unionid.
-  // Any other user with a wechat account whose openid maps to same unionid should merge.
-  // Since we don't store unionid in DB (it's in KV), we rely on:
-  //   - KV `unionid:<unionid>` → the "original" user
-  //   - If that original user != target → merge
-
-  const sourceUserIds = [...sourceUserIdSet];
+  // D1 is the authoritative UnionID ownership map. KV is only a legacy cache
+  // and is never used as proof that a source account still owns this UnionID.
+  const claim = await d
+    .select({ userId: wechatUnionidClaims.userId })
+    .from(wechatUnionidClaims)
+    .where(eq(wechatUnionidClaims.unionid, unionid))
+    .get();
+  const sourceUserIds =
+    claim && claim.userId !== targetUserId ? [claim.userId] : [];
   const enabledSourceUsers =
     sourceUserIds.length > 0
       ? await d
@@ -1003,7 +1082,16 @@ export async function mergeByUnionid(
   const enabledSourceUserIds = enabledSourceUsers.map((user) => user.id);
 
   if (enabledSourceUserIds.length === 0) {
-    // Nothing to merge — just ensure KV points to target
+    // Nothing verifiable to merge — persist the current login as the D1 owner
+    // and refresh the KV cache.
+    const now = Date.now();
+    await d
+      .insert(wechatUnionidClaims)
+      .values({ unionid, userId: targetUserId, updatedAt: now })
+      .onConflictDoUpdate({
+        target: wechatUnionidClaims.unionid,
+        set: { userId: targetUserId, updatedAt: now },
+      });
     await KV.put(`unionid:${unionid}`, targetUserId, {
       expirationTtl: 86400 * 365,
     });
@@ -1050,8 +1138,9 @@ export async function mergeByUnionid(
     enabledSourceUserIds,
     {
       finalRole: roleOverride,
+      unionidClaim: unionid,
       sourceEligibility: Object.fromEntries(
-        enabledSourceUserIds.map((id) => [id, "wechat" as const]),
+        enabledSourceUserIds.map((id) => [id, "unionid" as const]),
       ),
     },
   );

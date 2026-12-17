@@ -1,4 +1,5 @@
 import dbFactory from "@lib/db";
+import { authorizeSubscriptionChannel } from "@/server/apis/graphqlStream";
 import { fetchTableStateForDOByCode } from "@/server/utils/seatTimer";
 import type { GQLContext } from "../context";
 import { forbidden } from "../errors";
@@ -165,8 +166,15 @@ export const subscriptionResolvers: {
     },
 
     orderStatusChanged: {
-      subscribe(_source, args, ctx) {
+      async subscribe(_source, args, ctx) {
         requireStaff(ctx);
+        const allowed = await authorizeSubscriptionChannel(
+          ctx.env.DB,
+          { id: String(ctx.userId), role: ctx.role },
+          "orderStatusChanged",
+          args as Record<string, unknown>,
+        );
+        if (!allowed) throw forbidden("Forbidden subscription channel");
         const orderId = args.orderId ? String(args.orderId) : "";
         const channel = orderId ? `order:${orderId}` : "order:all";
         return createPubSubIterator(pubsub(ctx), channel);

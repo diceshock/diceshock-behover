@@ -74,15 +74,48 @@ const lookupAccount = (db: Env["DB"], provider: string, openid: string) =>
     )
     .get();
 
-async function issueSession(db: Env["DB"], account: Account) {
+async function issueSession(
+  db: Env["DB"],
+  account: Account,
+  identity?: { provider: string; openid: string; phone: string },
+) {
   const token = tokenPrefix + crypto.randomUUID() + crypto.randomUUID();
-  await dbFactory(db)
-    .insert(sessions)
-    .values({
-      sessionToken: await tokenKey(token),
-      userId: account.id,
-      expires: new Date(Date.now() + 7 * 86400000),
-    });
+  const sessionToken = await tokenKey(token);
+  const expiresAt = Date.now() + 7 * 86400000;
+  if (identity) {
+    // Conditional INSERT: the session is only created if the openid, phone,
+    // user binding and enabled flag still hold at insert time.
+    const result = await db
+      .prepare(
+        `INSERT INTO session(sessionToken,userId,expires)
+         SELECT ?,?,? WHERE EXISTS (
+           SELECT 1 FROM account a
+           JOIN "user" u ON u.id = a.userId
+           JOIN user_info i ON i.id = u.id
+           WHERE a.provider = ? AND a.providerAccountId = ?
+             AND a.userId = ? AND u.disabled = 0 AND i.phone = ?
+         )`,
+      )
+      .bind(
+        sessionToken,
+        account.id,
+        expiresAt,
+        identity.provider,
+        identity.openid,
+        account.id,
+        identity.phone,
+      )
+      .run();
+    if ((result.meta?.changes ?? 0) !== 1) return null;
+  } else {
+    await dbFactory(db)
+      .insert(sessions)
+      .values({
+        sessionToken,
+        userId: account.id,
+        expires: new Date(expiresAt),
+      });
+  }
   return {
     accessToken: token,
     profile: {
@@ -137,8 +170,14 @@ export async function miniappLogin(env: Env, code: string) {
   } catch {
     adminPhone = false;
   }
-  if (!otherPhone && !otherSms && !adminPhone)
-    return issueSession(env.DB, account);
+  if (!otherPhone && !otherSms && !adminPhone) {
+    const session = await issueSession(env.DB, account, {
+      provider,
+      openid,
+      phone: account.phone,
+    });
+    return session ?? { accessToken: null, profile: null };
+  }
 
   try {
     // A phone-verified account must not issue a session while a pending merge
@@ -148,9 +187,13 @@ export async function miniappLogin(env: Env, code: string) {
     return { accessToken: null, profile: null };
   }
   const fresh = await lookupAccount(env.DB, provider, openid);
-  return fresh?.phone
-    ? issueSession(env.DB, fresh)
-    : { accessToken: null, profile: null };
+  if (!fresh?.phone) return { accessToken: null, profile: null };
+  const session = await issueSession(env.DB, fresh, {
+    provider,
+    openid,
+    phone: fresh.phone,
+  });
+  return session ?? { accessToken: null, profile: null };
 }
 
 export async function miniappVerify(
@@ -327,11 +370,18 @@ export async function miniappVerify(
       .where(eq(userInfoTable.id, targetId));
   }
 
-  return issueSession(env.DB, {
-    id: targetId,
-    nickname: finalNickname,
-    phone,
-  });
+  const session = await issueSession(
+    env.DB,
+    {
+      id: targetId,
+      nickname: finalNickname,
+      phone,
+    },
+    { provider, openid, phone },
+  );
+  if (!session)
+    throw new HTTPException(409, { message: "登录状态已变化，请重试" });
+  return session;
 }
 
 export async function miniappAccount(db: Env["DB"], authorization?: string) {

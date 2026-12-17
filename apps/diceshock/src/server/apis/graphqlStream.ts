@@ -118,6 +118,9 @@ function withCors(response: Response): Response {
 
 /**
  * Channel authorization shared with the normal Subscription resolvers.
+ * Policy: staff is currently a global role (the normal resolver uses
+ * requireStaff and permits order:all). This enforces that role plus
+ * consistency of any order/table/store arguments, not per-store grants.
  * Roles are re-read at connection time; the SSE connection is additionally
  * capped (below) so role changes are re-evaluated on reconnect.
  */

@@ -5,7 +5,7 @@ import {
   miniappLogout,
   miniappVerify,
 } from "@/server/services/miniappAuth";
-import { mergeByPhone } from "@/server/utils/phoneMerge";
+import { mergeByPhone, mergeByUnionid } from "@/server/utils/phoneMerge";
 import { createDatabase } from "./database";
 
 const APP_ID = "wx2dea4e74c1ecc1c5";
@@ -928,6 +928,151 @@ describe("miniapp identity", () => {
         .prepare("SELECT user_id FROM user_credentials WHERE user_id='p2'")
         .get(),
     ).toBeUndefined();
+  });
+
+  it("removes stale SMS credentials during a normal phone merge", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000'),
+              ('p2','credentials','SMS','13900000000');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    const sms = fixture.sqlite
+      .prepare(
+        "SELECT providerAccountId FROM account WHERE userId='p1' AND provider='SMS'",
+      )
+      .all() as Array<{ providerAccountId: string }>;
+    expect(sms.map((row) => row.providerAccountId)).toEqual(["13800000000"]);
+  });
+
+  it("lets only one existing guest claim a phone concurrently", async () => {    fixture.sqlite.exec(
+      "UPDATE user_info SET phone=NULL WHERE id IN ('p1','p2')",
+    );
+    const results = await Promise.allSettled([
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+        claimPhone: "13800000000",
+      }),
+      mergeByPhone(env.DB, env.KV, "p2", "13800000000", {
+        claimPhone: "13800000000",
+      }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(
+      1,
+    );
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_info WHERE phone='13800000000'")
+        .get()?.n,
+    ).toBe(1);
+  });
+
+  it("grants admin from the whitelist but still refuses privileged source merges", async () => {
+    const kvGet = env.KV.get as unknown as {
+      mockImplementation: (
+        fn: (key: string) => Promise<string | null>,
+      ) => void;
+    };
+    kvGet.mockImplementation(async (key) =>
+      key === "admin_phones" ? '["13800000000"]' : "wechat-token",
+    );
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       UPDATE user SET role='staff' WHERE id='p2';`,
+    );
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow("高权限账号合并");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+
+    fixture.sqlite.exec("UPDATE user SET role='customer' WHERE id='p2'");
+    await expect(
+      mergeByPhone(env.DB, env.KV, "p1", "13800000000"),
+    ).rejects.toThrow("高权限账号合并");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+
+    // With nothing to merge, the whitelist may grant admin, but old sessions,
+    // passwords and OAuth bindings are revoked.
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='p2' WHERE id='p2';
+       INSERT INTO session(sessionToken,userId,expires) VALUES ('target-session','p1',9999999999999);
+       INSERT INTO user_credentials(user_id,password_hash,algorithm,salt,iterations,created_at,updated_at)
+       VALUES ('p1','old-password','scrypt','salt',1,0,0);
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p1','oauth','wechat-open','p1-openid');`,
+    );
+    await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(
+      fixture.sqlite.prepare("SELECT role FROM user WHERE id='p1'").get()?.role,
+    ).toBe("admin");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_credentials WHERE user_id='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM account WHERE userId='p1' AND provider='wechat-open'",
+        )
+        .get()?.n,
+    ).toBe(0);
+  });
+
+  it("uses the D1 UnionID claim, not the legacy KV cache, as merge evidence", async () => {
+    const kvGet = env.KV.get as unknown as {
+      mockImplementation: (
+        fn: (key: string) => Promise<string | null>,
+      ) => void;
+    };
+    kvGet.mockImplementation(async (key) =>
+      key.startsWith("unionid:") ? "p2" : "wechat-token",
+    );
+
+    // Legacy KV points to p2, but no D1 claim exists: no automatic merge.
+    const first = await mergeByUnionid(env.DB, env.KV, "p1", "union-1");
+    expect(first.merged).toBe(false);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid='union-1'",
+        )
+        .get()?.user_id,
+    ).toBe("p1");
+
+    // p2 now logs in with the same UnionID: the D1 claim identifies p1.
+    const second = await mergeByUnionid(env.DB, env.KV, "p2", "union-1");
+    expect(second.merged).toBe(true);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p1'")
+        .get()?.disabled,
+    ).toBe(1);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid='union-1'",
+        )
+        .get()?.user_id,
+    ).toBe("p2");
   });
 
   it("rejects expired sessions and disabled members", async () => {

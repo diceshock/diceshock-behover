@@ -19,7 +19,7 @@ let fixture: ReturnType<typeof createDatabase>;
 beforeEach(() => {
   fixture = createDatabase();
   fixture.sqlite.exec(
-    "UPDATE user_info SET phone='13900000000' WHERE id='p1'",
+    "UPDATE user_info SET phone=id; UPDATE user_info SET phone='13900000000' WHERE id='p1'",
   );
 });
 
@@ -42,5 +42,67 @@ describe("userInjMiddleware", () => {
         .prepare("SELECT phone FROM user_info WHERE id='p1'")
         .get()?.phone,
     ).toBe("13900000000");
+  });
+});
+
+describe("resolveSmsExistingLogin", () => {
+  const kv = {
+    get: async (key: string) =>
+      key === "admin_phones" ? "wechat-token" : null,
+    put: async () => {},
+  } as unknown as KVNamespace;
+
+  it("accepts a consistent SMS identity and merges duplicate phone users", async () => {
+    const { resolveSmsExistingLogin } = await import(
+      "@/server/middlewares/auth"
+    );
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id IN ('p1','p2');
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    const result = await resolveSmsExistingLogin(
+      { DB: fixture.d1, KV: kv } as unknown as HonoCtxEnv["Bindings"],
+      "13800000000",
+    );
+    expect(result?.id).toBe("p2");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p1'")
+        .get()?.disabled,
+    ).toBe(1);
+  });
+
+  it("rejects a historical SMS credential after the phone was rebound", async () => {
+    const { resolveSmsExistingLogin } = await import(
+      "@/server/middlewares/auth"
+    );
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13900000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    const result = await resolveSmsExistingLogin(
+      { DB: fixture.d1, KV: kv } as unknown as HonoCtxEnv["Bindings"],
+      "13800000000",
+    );
+    expect(result).toBeNull();
+  });
+
+  it("rejects a disabled SMS identity", async () => {
+    const { resolveSmsExistingLogin } = await import(
+      "@/server/middlewares/auth"
+    );
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       UPDATE user SET disabled=1 WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    const result = await resolveSmsExistingLogin(
+      { DB: fixture.d1, KV: kv } as unknown as HonoCtxEnv["Bindings"],
+      "13800000000",
+    );
+    expect(result).toBeNull();
   });
 });
