@@ -488,7 +488,7 @@ export const authResolvers = {
         columns: { id: true },
       });
       if (userWithPhone) {
-        await grantAdminRole(ctx.env.DB, userWithPhone.id);
+        await grantAdminRole(ctx.env.DB, userWithPhone.id, input.phone);
       }
 
       // Add to admin phone list after the role grant succeeds.

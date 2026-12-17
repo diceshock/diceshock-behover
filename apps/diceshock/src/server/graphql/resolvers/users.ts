@@ -1,15 +1,14 @@
-import type { AdapterAccountType } from "@auth/core/adapters";
 import dbFactory, {
-  accounts,
   boardGamesTable,
   drizzle,
-  sessions,
   userBusinessCardTable,
   userInfoTable,
   users,
 } from "@lib/db";
 import { BoardGame } from "@lib/utils";
 import { z } from "zod/v4";
+import { setUserDisabled, setUserRole } from "@/server/services/privilege";
+import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { operator, setHost } from "../../services/trpg/access";
 import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
@@ -922,31 +921,38 @@ export const usersResolvers = {
         if (existingAccount && existingAccount.userId !== input.id)
           throw validationError("phone", "Phone already belongs to an account");
       }
-      if (input.name)
-        await tdb
-          .update(users)
-          .set({ name: input.name })
-          .where(drizzle.eq(users.id, input.id));
-      if (input.nickname || input.phone)
-        await tdb
-          .update(userInfoTable)
-          .set({ nickname: input.nickname, phone: input.phone })
-          .where(drizzle.eq(userInfoTable.id, input.id));
       if (input.phone) {
-        await tdb
-          .delete(accounts)
-          .where(
-            drizzle.and(
-              drizzle.eq(accounts.userId, input.id),
-              drizzle.eq(accounts.provider, "SMS"),
-            ),
+        // Admin profile edits must never indirectly trigger the admin-phone
+        // whitelist. Granting that role requires addAdminPhone.
+        const adminPhonesRaw = await ctx.env.KV.get("admin_phones");
+        let adminPhones: string[] = [];
+        try {
+          adminPhones = adminPhonesRaw ? JSON.parse(adminPhonesRaw) : [];
+        } catch {
+          adminPhones = [];
+        }
+        if (adminPhones.includes(input.phone))
+          throw validationError(
+            "phone",
+            "Admin phones must be managed through admin phone settings",
           );
-        await tdb.insert(accounts).values({
-          userId: input.id,
-          type: "credentials" as AdapterAccountType,
-          provider: "SMS",
-          providerAccountId: input.phone,
+        await mergeByPhone(ctx.env.DB, ctx.env.KV, input.id, input.phone, {
+          rebindPhone: true,
+          manageSmsAccount: true,
+          suppressAdminPromotion: true,
+          profileUpdate: { name: input.name, nickname: input.nickname },
         });
+      } else {
+        if (input.name)
+          await tdb
+            .update(users)
+            .set({ name: input.name })
+            .where(drizzle.eq(users.id, input.id));
+        if (input.nickname)
+          await tdb
+            .update(userInfoTable)
+            .set({ nickname: input.nickname })
+            .where(drizzle.eq(userInfoTable.id, input.id));
       }
       const profile = await getUserProfile(ctx, input.id);
       if (!profile) throw notFound("User not found");
@@ -1041,14 +1047,8 @@ export const usersResolvers = {
       const userProfile = await getUserProfile(ctx, input.id);
       if (!userProfile) throw notFound("User not found");
 
-      // Mark user as disabled
-      await tdb
-        .update(users)
-        .set({ disabled: true })
-        .where(drizzle.eq(users.id, input.id));
-
-      // Disable by deleting all active sessions
-      await tdb.delete(sessions).where(drizzle.eq(sessions.userId, input.id));
+      // Mark user disabled + bump auth_version + revoke sessions atomically.
+      await setUserDisabled(ctx.env.DB, input.id, true);
 
       return { ...userProfile, disabled: true };
     },
@@ -1067,10 +1067,7 @@ export const usersResolvers = {
         (target.role === "admin" || target.role === "staff")
       )
         throw forbidden("Cannot manage a privileged account");
-      await tdb
-        .update(users)
-        .set({ disabled: false })
-        .where(drizzle.eq(users.id, input.id));
+      await setUserDisabled(ctx.env.DB, input.id, false);
       const userProfile = await getUserProfile(ctx, input.id);
       if (!userProfile) throw notFound("User not found");
       return userProfile;
@@ -1117,17 +1114,13 @@ export const usersResolvers = {
         );
       }
 
-      await tdb
-        .update(users)
-        .set({
-          role: input.role.toLowerCase() as
-            | "customer"
-            | "member"
-            | "host"
-            | "staff"
-            | "admin",
-        })
-        .where(drizzle.eq(users.id, input.id));
+      const nextRole = input.role.toLowerCase() as
+        | "customer"
+        | "member"
+        | "host"
+        | "staff"
+        | "admin";
+      await setUserRole(ctx.env.DB, input.id, nextRole);
 
       const userProfile = await getUserProfile(ctx, input.id);
       if (!userProfile) throw notFound("User not found");

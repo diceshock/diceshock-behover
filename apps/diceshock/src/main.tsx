@@ -49,6 +49,7 @@ import {
   authGuard,
   authInit,
   dashGuard,
+  oauthCallbackSessionGuard,
   userInjMiddleware,
 } from "./server/middlewares/auth";
 import requestEndpoint from "./server/middlewares/requestEndpoint";
@@ -123,6 +124,7 @@ app.get("/edge/media/card/site-og", siteOgCard);
 app.get("/edge/media/card/avatar/:userId", avatarCard);
 app.get("/edge/media/article/:type/:id", articlePreview);
 
+app.use("/api/auth/*", oauthCallbackSessionGuard);
 app.use("/api/auth/*", authHandler());
 
 app.use("*", wechatSilentAuth);

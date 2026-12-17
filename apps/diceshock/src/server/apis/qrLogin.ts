@@ -19,6 +19,7 @@ type QrRow = {
   user_id: string | null;
   confirm_token: string | null;
   expires_at: number;
+  auth_version: number | null;
 };
 
 /**
@@ -41,7 +42,7 @@ function setQrCookie(c: Context<HonoCtxEnv>, qrId: string, token: string) {
 }
 
 const selectQr =
-  "SELECT id, creator_token, status, user_id, confirm_token, expires_at FROM qr_login_sessions WHERE id = ?";
+  "SELECT id, creator_token, status, user_id, confirm_token, expires_at, auth_version FROM qr_login_sessions WHERE id = ?";
 
 async function loadQr(c: Context<HonoCtxEnv>, qrId: string) {
   return c.env.DB.prepare(selectQr).bind(qrId).first<QrRow>();
@@ -109,7 +110,7 @@ qrLoginRoutes.post("/confirm", async (c) => {
   // Verify user has a dash-eligible role before claiming the QR.
   const user = await db(c.env.DB).query.users.findFirst({
     where: (u, { eq }) => eq(u.id, account.id),
-    columns: { id: true, role: true, name: true },
+    columns: { id: true, role: true, name: true, auth_version: true },
   });
   if (!user || !DASH_ROLES.has(user.role)) {
     return c.json({ message: "当前账号无后台权限" }, 403);
@@ -118,11 +119,11 @@ qrLoginRoutes.post("/confirm", async (c) => {
   const confirmToken = crypto.randomUUID();
   const confirmed = await c.env.DB.prepare(
     `UPDATE qr_login_sessions
-        SET status = 'confirmed', user_id = ?, confirm_token = ?
+        SET status = 'confirmed', user_id = ?, confirm_token = ?, auth_version = ?
       WHERE id = ? AND status = 'pending' AND expires_at > ?
       RETURNING id`,
   )
-    .bind(user.id, confirmToken, qrId, now)
+    .bind(user.id, confirmToken, user.auth_version, qrId, now)
     .all<{ id: string }>();
 
   if ((confirmed.results?.length ?? 0) === 0) {
@@ -183,10 +184,13 @@ qrLoginRoutes.post("/exchange", async (c) => {
     `UPDATE qr_login_sessions
         SET status = 'consumed'
       WHERE id = ? AND status = 'confirmed' AND confirm_token = ? AND expires_at > ?
-      RETURNING user_id`,
+        AND COALESCE(auth_version, 0) = (
+          SELECT auth_version FROM "user" WHERE id = qr_login_sessions.user_id AND disabled = 0
+        )
+      RETURNING user_id, auth_version`,
   )
     .bind(body.qrId, body.confirmToken, now)
-    .all<{ user_id: string }>();
+    .all<{ user_id: string; auth_version: number | null }>();
 
   const consumedRow = consumed.results?.[0];
   if (!consumedRow) {
@@ -206,7 +210,12 @@ qrLoginRoutes.post("/exchange", async (c) => {
       auth_version: true,
     },
   });
-  if (!user || user.disabled || !DASH_ROLES.has(user.role)) {
+  if (
+    !user ||
+    user.disabled ||
+    !DASH_ROLES.has(user.role) ||
+    (consumedRow.auth_version ?? 0) !== user.auth_version
+  ) {
     return c.json({ message: "当前账号无后台权限" }, 403);
   }
 

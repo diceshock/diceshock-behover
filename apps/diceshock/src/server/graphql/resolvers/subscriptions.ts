@@ -47,9 +47,20 @@ export async function* createPubSubIterator(
 ): AsyncGenerator<PubSubEvent> {
   const id = pubsub.idFromName(channel);
   const stub = pubsub.get(id);
-  const response = await stub.fetch("https://internal/subscribe");
+  const abort = new AbortController();
+  const response = await stub.fetch("https://internal/subscribe", {
+    signal: abort.signal,
+  });
   const reader = response.body?.getReader();
   if (!reader) return;
+
+  const timer = setTimeout(
+    () => {
+      abort.abort();
+      void reader.cancel().catch(() => {});
+    },
+    5 * 60 * 1000,
+  );
 
   const decoder = new TextDecoder();
   let buffer = "";
@@ -73,6 +84,8 @@ export async function* createPubSubIterator(
       }
     }
   } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }

@@ -6,7 +6,11 @@ import {
   miniappLogout,
   miniappVerify,
 } from "@/server/services/miniappAuth";
-import { grantAdminRole } from "@/server/services/privilege";
+import {
+  grantAdminRole,
+  setUserDisabled,
+  setUserRole,
+} from "@/server/services/privilege";
 import {
   IdentityConflictError,
   mergeByPhone,
@@ -1071,7 +1075,7 @@ describe("miniapp identity", () => {
        INSERT INTO account(userId,type,provider,providerAccountId)
        VALUES ('p1','oauth','wechat-open','p1-openid');`,
     );
-    await grantAdminRole(env.DB, "p1");
+    await grantAdminRole(env.DB, "p1", "13800000000");
     expect(
       fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
     ).toMatchObject({ role: "admin", auth_version: 1 });
@@ -1123,6 +1127,62 @@ describe("miniapp identity", () => {
         .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
         .get()?.n,
     ).toBe(0);
+  });
+
+  it("refuses addAdminPhone elevation when the verified phone is not uniquely owned", async () => {
+    await expect(
+      grantAdminRole(env.DB, "p1", "13900000000"),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT role,auth_version FROM user WHERE id='p1'")
+        .get(),
+    ).toMatchObject({ role: "customer", auth_version: 0 });
+  });
+
+  it("role and status changes bump auth_version and revoke old sessions", async () => {
+    fixture.sqlite.exec(
+      `INSERT INTO session(sessionToken,userId,expires,auth_version)
+       VALUES ('role-session','p1',9999999999999,0);
+       INSERT INTO user_credentials(user_id,password_hash,algorithm,salt,iterations,created_at,updated_at)
+       VALUES ('p1','old-password','scrypt','salt',1,0,0);
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p1','oauth','wechat-open','p1-openid');`,
+    );
+    await setUserRole(env.DB, "p1", "staff");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT role,auth_version FROM user WHERE id='p1'")
+        .get(),
+    ).toMatchObject({ role: "staff", auth_version: 1 });
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM user_credentials WHERE user_id='p1'")
+        .get()?.n,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM account WHERE userId='p1' AND provider='wechat-open'")
+        .get()?.n,
+    ).toBe(0);
+
+    await setUserDisabled(env.DB, "p1", true);
+    await setUserDisabled(env.DB, "p1", false);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled,auth_version FROM user WHERE id='p1'")
+        .get(),
+    ).toMatchObject({ disabled: 0, auth_version: 3 });
+    expect(
+      await currentAccount(env.DB, {
+        token: { sub: "p1", authVersion: 0 },
+      }),
+    ).toBeNull();
   });
 
   it("does not overwrite a concurrently created UnionID claim", async () => {

@@ -48,6 +48,40 @@ afterEach(() => {
 });
 
 describe("SSELink reconnect", () => {
+  it("wraps PubSub events under the field alias with resolver-shaped payload", () => {
+    const link = new SSELink();
+    const values: unknown[] = [];
+    const subscription = link
+      .request({
+        query: parse(
+          'subscription Status { liveOrder: orderStatusChanged(orderId: "o1") { currentStatus updatedAt } }',
+        ),
+        variables: {},
+        operationName: "Status",
+      } as never)
+      ?.subscribe({ next: (value) => values.push(value) });
+    const source = FakeEventSource.instances[0];
+    source.onmessage?.({
+      data: JSON.stringify({
+        type: "order_status_changed",
+        payload: { status: "active" },
+        timestamp: Date.UTC(2026, 0, 1),
+      }),
+    } as MessageEvent);
+    expect(values).toEqual([
+      {
+        data: {
+          liveOrder: {
+            status: "active",
+            currentStatus: "active",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      },
+    ]);
+    subscription?.unsubscribe();
+  });
+
   it("reconnects after the server rotate event without ending the observable", () => {
     const link = new SSELink();
     const values: unknown[] = [];

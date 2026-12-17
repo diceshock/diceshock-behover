@@ -23,11 +23,7 @@ import { injectCrossDataToCtx } from "../utils";
 import { genNickname } from "../utils/auth";
 import { captchaEnabled, verifyCaptchaToken } from "../utils/captcha";
 import { verifyPassword } from "../utils/password";
-import {
-  IdentityConflictError,
-  mergeByPhone,
-  mergeByUnionid,
-} from "../utils/phoneMerge";
+import { mergeByPhone, mergeByUnionid } from "../utils/phoneMerge";
 
 declare module "@auth/core/types" {
   interface User {
@@ -78,6 +74,7 @@ export async function resolveSmsExistingLogin(
   try {
     await mergeByPhone(env.DB, env.KV, existingUser.id, phone, {
       manageSmsAccount: true,
+      requireExistingSmsAccount: true,
     });
   } catch (error) {
     console.error("[sms-login] merge rejected", error);
@@ -199,6 +196,38 @@ async function registerSmsUser(
     name: user.name || info.nickname || genNickname(),
     phone,
   };
+}
+
+/**
+ * Auth.js resolves an existing session cookie before its JWT callback and may
+ * link a new OAuth account inside handle-login. Reject an invalid/stale cookie
+ * before the OAuth callback runs so old credentials can never create links.
+ */
+export async function oauthCallbackSessionGuard(
+  c: Context<HonoCtxEnv>,
+  next: () => Promise<void>,
+) {
+  const path = c.req.path;
+  if (
+    !path.startsWith("/api/auth/callback/") ||
+    path.endsWith("/callback/sms") ||
+    path.endsWith("/callback/admin-password")
+  )
+    return next();
+  const cookieHeader = c.req.header("cookie") ?? "";
+  if (!/authjs\.session-token=/.test(cookieHeader)) return next();
+  const authUser = await getAuthUser(c);
+  if (authUser) return next();
+  const response = c.redirect("/login", 302);
+  response.headers.append(
+    "Set-Cookie",
+    "__Secure-authjs.session-token=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax",
+  );
+  response.headers.append(
+    "Set-Cookie",
+    "authjs.session-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+  );
+  return response;
 }
 
 export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
@@ -330,9 +359,23 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           if (dbUser) {
             const tokenVersion =
               typeof token.authVersion === "number" ? token.authVersion : 0;
+            const rawUser = user as
+              | { authVersion?: unknown; auth_version?: unknown }
+              | null
+              | undefined;
+            const signInVersion =
+              typeof rawUser?.authVersion === "number"
+                ? rawUser.authVersion
+                : typeof rawUser?.auth_version === "number"
+                  ? rawUser.auth_version
+                  : null;
             if (
               dbUser.disabled ||
-              (!account && tokenVersion !== dbUser.auth_version)
+              (!account && tokenVersion !== dbUser.auth_version) ||
+              (account &&
+                account.provider !== SMS_AUTH_PROVIDER_ID &&
+                signInVersion !== null &&
+                signInVersion !== dbUser.auth_version)
             )
               return null;
             token.authVersion = dbUser.auth_version;
@@ -399,11 +442,11 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             }
             console.log("[auth:jwt] END merge block OK");
           } catch (mergeErr) {
-            if (mergeErr instanceof IdentityConflictError) throw mergeErr;
-            console.error(
-              "[auth:merge-failed] Non-fatal merge error:",
-              mergeErr,
-            );
+            // Identity, privilege and transaction-assertion failures are
+            // terminal for this login. KV cache errors are already isolated
+            // inside phoneMerge and never reach this catch.
+            console.error("[auth:merge-failed] Refusing login:", mergeErr);
+            throw mergeErr;
           }
         }
 
@@ -420,7 +463,10 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               c.env.KV,
               token.sub as string,
               phone,
-              { manageSmsAccount: true },
+              {
+                manageSmsAccount: true,
+                requireExistingSmsAccount: true,
+              },
             );
             if (mergeResult.merged) {
               console.log("[auth:phone-merge] SMS login triggered merge", {
@@ -576,10 +622,17 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
 
         const user = await tdb.query.users.findFirst({
           where: (u, { eq }) => eq(u.id, userInfo.id),
-          columns: { id: true, name: true, role: true, disabled: true },
+          columns: {
+            id: true,
+            name: true,
+            role: true,
+            disabled: true,
+            auth_version: true,
+          },
         });
         if (!user || user.disabled) return null;
         if (!DASH_ROLES.has(user.role)) return null;
+        const authVersion = user.auth_version;
 
         // Verify password
         const cred = await tdb
@@ -597,7 +650,23 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         );
         if (!valid) return null;
 
-        return { id: user.id, name: user.name ?? "admin" };
+        const current = await tdb.query.users.findFirst({
+          where: (u, { eq }) => eq(u.id, user.id),
+          columns: { role: true, disabled: true, auth_version: true },
+        });
+        if (
+          !current ||
+          current.disabled ||
+          current.auth_version !== authVersion ||
+          !DASH_ROLES.has(current.role)
+        )
+          return null;
+
+        return {
+          id: user.id,
+          name: user.name ?? "admin",
+          authVersion: current.auth_version,
+        };
       },
     }),
   );

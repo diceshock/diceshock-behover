@@ -50,6 +50,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("does not bind when claim ownership changes after the pre-read", async () => {
+  fixture.setBeforeBatch(() => {
+    fixture.sqlite.exec(
+      "UPDATE wechat_unionid_claims SET user_id='p1' WHERE unionid='union-sub'",
+    );
+  });
+  await handleSubscribe({ env } as never, "race-openid");
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT count(*) AS n FROM account WHERE provider='wechat-mp-silent' AND providerAccountId='race-openid'",
+      )
+      .get()?.n,
+  ).toBe(0);
+  expect(kv.get("unionid:union-sub")).toBe("p1");
+});
+
 it("ignores the historical KV owner and binds by the D1 UnionID claim", async () => {
   await handleSubscribe({ env } as never, "new-openid");
   const rows = fixture.sqlite

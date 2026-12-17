@@ -33,9 +33,11 @@ export async function issueSmsCode(
 ) {
   if (!isValidSmsPhone(phone) || !isValidSmsCode(code))
     throw new Error("Invalid SMS code payload");
-  await KV.put(getSmsTmpCodeKey(phone), code, {
-    expirationTtl: ttlSeconds,
-  });
+  if (import.meta.env.DEV) {
+    await KV.put(getSmsTmpCodeKey(phone), code, {
+      expirationTtl: ttlSeconds,
+    });
+  }
   try {
     const hash = await hashCode(code);
     await DB.prepare(
@@ -125,6 +127,6 @@ export async function consumeSmsCode(
     .bind(now, phone, hash, now, MAX_ATTEMPTS)
     .run();
   if ((result.meta?.changes ?? 0) !== 1) return false;
-  await KV.delete(getSmsTmpCodeKey(phone));
+  if (import.meta.env.DEV) await KV.delete(getSmsTmpCodeKey(phone));
   return true;
 }

@@ -6,38 +6,120 @@ import dbFactory, {
   users,
 } from "@lib/db";
 import { and, eq, sql } from "drizzle-orm";
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
+
+const accountMergeAssertions = sqliteTable("account_merge_assertions", {
+  ok: integer("ok").notNull(),
+});
+
+export type ManagedRole = "customer" | "member" | "host" | "staff" | "admin";
 
 /**
- * Unified admin elevation: role grant + auth_version bump + old session,
- * password and OAuth revocation in one D1 batch.
+ * Unified role change: bump auth_version, delete old sessions, and for
+ * privileged grants also revoke password + non-SMS OAuth credentials.
  */
-export function adminGrantStatements(db: Database, userId: string) {
+export function roleChangeStatements(
+  db: Database,
+  userId: string,
+  role: ManagedRole,
+) {
+  const privileged = role === "admin" || role === "staff";
   return [
     db
       .update(users)
       .set({
-        role: "admin",
+        role,
         auth_version: sql`${users.auth_version} + 1`,
       })
-      .where(and(eq(users.id, userId), eq(users.disabled, false))),
+      .where(eq(users.id, userId)),
     db.delete(sessions).where(eq(sessions.userId, userId)),
-    db
-      .delete(userCredentialsTable)
-      .where(eq(userCredentialsTable.user_id, userId)),
-    db
-      .delete(accounts)
-      .where(
-        and(eq(accounts.userId, userId), sql`${accounts.provider} <> 'SMS'`),
-      ),
+    ...(privileged
+      ? [
+          db
+            .delete(userCredentialsTable)
+            .where(eq(userCredentialsTable.user_id, userId)),
+          db
+            .delete(accounts)
+            .where(
+              and(
+                eq(accounts.userId, userId),
+                sql`${accounts.provider} <> 'SMS'`,
+              ),
+            ),
+        ]
+      : []),
   ];
 }
 
-export async function grantAdminRole(DB: D1Database, userId: string) {
-  const db = dbFactory(DB);
-  await DB.batch(
-    // Drizzle query builders are accepted by D1 batch.
-    adminGrantStatements(db, userId) as unknown as Parameters<
-      typeof DB.batch
-    >[0],
-  );
+export function adminGrantStatements(db: Database, userId: string) {
+  return roleChangeStatements(db, userId, "admin");
+}
+
+/**
+ * addAdminPhone elevation: verify at execution time that the verified phone
+ * still uniquely belongs to the target before granting admin.
+ */
+export async function grantAdminRole(
+  DB: D1Database,
+  userId: string,
+  phone: string,
+) {
+  const d = dbFactory(DB);
+  const phoneOwnsTarget = sql`CASE WHEN
+    EXISTS (
+      SELECT 1 FROM user_info ui JOIN "user" u ON u.id = ui.id
+      WHERE ui.id = ${userId} AND ui.phone = ${phone} AND u.disabled = 0
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM user_info o JOIN "user" ou ON ou.id = o.id
+      WHERE o.phone = ${phone} AND o.id <> ${userId} AND ou.disabled = 0
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM account sa JOIN "user" su ON su.id = sa.userId
+      WHERE sa.provider = 'SMS' AND sa.providerAccountId = ${phone}
+        AND sa.userId <> ${userId} AND su.disabled = 0
+    )
+    THEN 1 ELSE 0 END`;
+  const statements = [
+    d.insert(accountMergeAssertions).values({ ok: phoneOwnsTarget }),
+    ...adminGrantStatements(d, userId),
+  ];
+  await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
+}
+
+export async function setUserRole(
+  DB: D1Database,
+  userId: string,
+  role: ManagedRole,
+) {
+  const d = dbFactory(DB);
+  const statements = roleChangeStatements(d, userId, role);
+  await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
+}
+
+export function statusChangeStatements(
+  db: Database,
+  userId: string,
+  disabled: boolean,
+) {
+  return [
+    db
+      .update(users)
+      .set({
+        disabled,
+        auth_version: sql`${users.auth_version} + 1`,
+      })
+      .where(eq(users.id, userId)),
+    db.delete(sessions).where(eq(sessions.userId, userId)),
+  ];
+}
+
+export async function setUserDisabled(
+  DB: D1Database,
+  userId: string,
+  disabled: boolean,
+) {
+  const d = dbFactory(DB);
+  const statements = statusChangeStatements(d, userId, disabled);
+  await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
 }

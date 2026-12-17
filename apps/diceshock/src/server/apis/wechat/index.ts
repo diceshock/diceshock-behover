@@ -227,9 +227,7 @@ export async function handleSubscribe(
         });
         return;
       }
-      await env.KV.put(`unionid:${unionId}`, existing[0].userId, {
-        expirationTtl: 86400 * 365,
-      });
+      await putUnionidCache(env, unionId, existing[0].userId);
     }
     await sendWelcomeMessage(env, openId);
     return;
@@ -291,21 +289,47 @@ export async function handleSubscribe(
       });
       return;
     }
-    await env.DB.batch([
+    const claimSql = unionId
+      ? `AND EXISTS (
+           SELECT 1 FROM wechat_unionid_claims WHERE unionid=? AND user_id=?
+         )`
+      : "";
+    const bindStatements = [
       env.DB.prepare(
         `INSERT OR IGNORE INTO account("userId",type,provider,"providerAccountId")
          SELECT ?, 'oauth', 'wechat-mp-silent', ?
          WHERE EXISTS (
            SELECT 1 FROM "user" WHERE id=? AND disabled=0
              AND role NOT IN ('admin','staff')
-         )`,
-      ).bind(userId, openId, userId),
-    ]);
-    if (unionId) {
-      await env.KV.put(`unionid:${unionId}`, userId, {
-        expirationTtl: 86400 * 365,
+         ) ${claimSql}`,
+      ).bind(userId, openId, userId, ...(unionId ? [unionId, userId] : [])),
+    ];
+    const bindResults = await env.DB.batch(bindStatements);
+    const boundOwner = await env.DB.prepare(
+      "SELECT userId FROM account WHERE provider='wechat-mp-silent' AND providerAccountId=?",
+    )
+      .bind(openId)
+      .first<{ userId: string }>();
+    const claimAfter = unionId
+      ? await env.DB.prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+        )
+          .bind(unionId)
+          .first<{ user_id: string }>()
+      : null;
+    const inserted = (bindResults[0]?.meta?.changes ?? 0) === 1;
+    if (
+      (!inserted && boundOwner?.userId !== userId) ||
+      boundOwner?.userId !== userId ||
+      (unionId && claimAfter?.user_id !== userId)
+    ) {
+      console.error("[wechat:subscribe] bind ownership changed", {
+        userId: userId.slice(-8),
+        openId: openId.slice(-8),
       });
+      return;
     }
+    if (unionId) await putUnionidCache(env, unionId, userId);
     await sendWelcomeMessage(env, openId);
     return;
   }
@@ -363,16 +387,32 @@ export async function handleSubscribe(
           winnerUser.role !== "admin" &&
           winnerUser.role !== "staff"
         ) {
+          const winnerClaim = await env.DB.prepare(
+            "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+          )
+            .bind(unionId)
+            .first<{ user_id: string }>();
+          if (winnerClaim?.user_id !== winner) return;
           await env.DB.prepare(
             `INSERT OR IGNORE INTO account("userId",type,provider,"providerAccountId")
              SELECT ?, 'oauth', 'wechat-mp-silent', ?
              WHERE EXISTS (
                SELECT 1 FROM "user" WHERE id=? AND disabled=0
                  AND role NOT IN ('admin','staff')
+             )
+             AND EXISTS (
+               SELECT 1 FROM wechat_unionid_claims WHERE unionid=? AND user_id=?
              )`,
           )
-            .bind(winner, openId, winner)
+            .bind(winner, openId, winner, unionId, winner)
             .run();
+          const bound = await env.DB.prepare(
+            "SELECT userId FROM account WHERE provider='wechat-mp-silent' AND providerAccountId=?",
+          )
+            .bind(openId)
+            .first<{ userId: string }>();
+          if (bound?.userId !== winner) return;
+          await putUnionidCache(env, unionId, winner);
         }
       }
       return;
@@ -400,11 +440,25 @@ export async function handleSubscribe(
     ]);
   }
 
-  if (unionId) {
-    await env.KV.put(`unionid:${unionId}`, userId, {
-      expirationTtl: 86400 * 365,
-    });
-  }
+  const createdAccount = await env.DB.prepare(
+    "SELECT userId FROM account WHERE provider='wechat-mp-silent' AND providerAccountId=?",
+  )
+    .bind(openId)
+    .first<{ userId: string }>();
+  const finalClaim = unionId
+    ? await env.DB.prepare(
+        "SELECT user_id FROM wechat_unionid_claims WHERE unionid=?",
+      )
+        .bind(unionId)
+        .first<{ user_id: string }>()
+    : null;
+  if (
+    createdAccount?.userId !== userId ||
+    (unionId && finalClaim?.user_id !== userId)
+  )
+    return;
+
+  if (unionId) await putUnionidCache(env, unionId, userId);
 
   console.log("[wechat:subscribe] created user on follow:", {
     userId: userId.slice(-8),
@@ -414,6 +468,20 @@ export async function handleSubscribe(
   });
 
   await sendWelcomeMessage(env, openId);
+}
+
+async function putUnionidCache(
+  env: { KV: KVNamespace },
+  unionId: string,
+  userId: string,
+) {
+  try {
+    await env.KV.put(`unionid:${unionId}`, userId, {
+      expirationTtl: 86400 * 365,
+    });
+  } catch (error) {
+    console.error("[wechat:subscribe] unionid cache write failed", error);
+  }
 }
 
 const WELCOME_MESSAGE = `Welcome to Diceshock!

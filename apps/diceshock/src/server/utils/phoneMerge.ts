@@ -96,6 +96,12 @@ async function mergeUsersInto(
     privilegedMergeAuthorized?: boolean;
     /** Durable UnionID claim written atomically with a UnionID merge. */
     unionidClaim?: string;
+    /** Existing SMS login must not recreate a credential revoked after pre-read. */
+    requireExistingSmsAccount?: boolean;
+    /** Admin profile edit committed in the same batch as the phone merge. */
+    profileUpdate?: { name?: string; nickname?: string };
+    /** Additional business write that must commit/rollback with the merge. */
+    extraStatements?: unknown[];
   } = {},
 ): Promise<{ mergedUserIds: string[]; highestRole: string }> {
   // Retention policy: chat transcripts, preference push logs and admin search
@@ -271,6 +277,19 @@ async function mergeUsersInto(
       )`,
     );
   }
+  if (
+    options.manageSmsAccount &&
+    options.requireExistingSmsAccount &&
+    options.expectedPhone
+  ) {
+    preConditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM account
+        WHERE userId = ${targetUserId} AND provider = 'SMS'
+          AND providerAccountId = ${options.expectedPhone}
+      )`,
+    );
+  }
   if (creatingTarget && options.expectedPhone) {
     preConditions.push(
       sql`NOT EXISTS (
@@ -351,7 +370,9 @@ async function mergeUsersInto(
 
   // Resolve the strongest role from the database at execution time (not from
   // the pre-read snapshot), unless an external admin-phone override is given.
-  if (options.finalRole === "admin" && targetUser?.role !== "admin") {
+  if (options.finalRole === "admin") {
+    // Decide at execution time: every admin grant bumps auth_version and
+    // revokes old credentials, regardless of the pre-read role snapshot.
     for (const statement of adminGrantStatements(d, targetUserId))
       push(statement as BatchStatement);
   } else if (options.finalRole) {
@@ -797,6 +818,26 @@ async function mergeUsersInto(
     );
   }
 
+  if (options.profileUpdate?.name) {
+    push(
+      d
+        .update(users)
+        .set({ name: options.profileUpdate.name })
+        .where(eq(users.id, targetUserId)),
+    );
+  }
+  if (options.profileUpdate?.nickname) {
+    push(
+      d
+        .update(userInfoTable)
+        .set({ nickname: options.profileUpdate.nickname })
+        .where(eq(userInfoTable.id, targetUserId)),
+    );
+  }
+
+  for (const statement of options.extraStatements ?? [])
+    push(statement as BatchStatement);
+
   // Postcondition: the surviving identity must be enabled, own the verified
   // phone and own the bound openid. A zero-row conditional UPDATE/UPSERT now
   // fails the batch instead of silently issuing a session for the wrong user.
@@ -945,6 +986,10 @@ export async function mergeByPhone(
     createTarget?: { name: string; uid: string; now: Date };
     rebindPhone?: boolean;
     manageSmsAccount?: boolean;
+    requireExistingSmsAccount?: boolean;
+    profileUpdate?: { name?: string; nickname?: string };
+    suppressAdminPromotion?: boolean;
+    extraStatements?: unknown[];
   } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
@@ -1015,8 +1060,11 @@ export async function mergeByPhone(
 
   const highestRole = await highestRoleFor(DB, targetUserId, sourceUserIds);
   const adminByPhone =
+    !options.suppressAdminPromotion &&
     (await resolveAdminRole(KV, phone, "customer")) === "admin";
-  const finalRole = await resolveAdminRole(KV, phone, highestRole);
+  const finalRole = options.suppressAdminPromotion
+    ? highestRole
+    : await resolveAdminRole(KV, phone, highestRole);
   // Only the explicit admin-phone list may override the privilege policy;
   // role inheritance from a source account cannot (see mergeUsersInto).
   const roleOverride = adminByPhone ? "admin" : undefined;
@@ -1034,6 +1082,9 @@ export async function mergeByPhone(
       createTarget: options.createTarget,
       rebindPhone: options.rebindPhone,
       manageSmsAccount: options.manageSmsAccount,
+      requireExistingSmsAccount: options.requireExistingSmsAccount,
+      profileUpdate: options.profileUpdate,
+      extraStatements: options.extraStatements,
     },
   );
 
@@ -1100,9 +1151,7 @@ export async function mergeByUnionid(
       if (!owner || owner.userId !== targetUserId)
         throw new IdentityConflictError("UnionID 归属发生并发变化");
     }
-    await KV.put(`unionid:${unionid}`, targetUserId, {
-      expirationTtl: 86400 * 365,
-    });
+    await putUnionidCache(KV, unionid, targetUserId);
     const targetUser = await d.query.users.findFirst({
       where: (u, { eq }) => eq(u.id, targetUserId),
       columns: { role: true },
@@ -1153,10 +1202,9 @@ export async function mergeByUnionid(
     },
   );
 
-  // Update KV to point unionid → target
-  await KV.put(`unionid:${unionid}`, targetUserId, {
-    expirationTtl: 86400 * 365,
-  });
+  // Update KV as a best-effort cache; failures must not turn a committed
+  // identity decision into a non-fatal login bypass.
+  await putUnionidCache(KV, unionid, targetUserId);
 
   return { merged: mergedUserIds.length > 0, mergedUserIds, role: finalRole };
 }
@@ -1173,7 +1221,15 @@ async function resolveAdminRole(
   phone: string,
   currentRole: string,
 ): Promise<string> {
-  const adminPhonesRaw = await KV.get(ADMIN_PHONES_KV_KEY);
+  let adminPhonesRaw: string | null = null;
+  try {
+    adminPhonesRaw = await KV.get(ADMIN_PHONES_KV_KEY);
+  } catch (error) {
+    // KV is only a cache; a cache outage must not turn an identity result
+    // into an exception that the login callback could swallow.
+    console.error("[phoneMerge] admin phone cache unavailable", error);
+    return currentRole;
+  }
   if (!adminPhonesRaw) return currentRole;
 
   try {
@@ -1185,4 +1241,18 @@ async function resolveAdminRole(
     // Malformed KV value, ignore
   }
   return currentRole;
+}
+
+async function putUnionidCache(
+  KV: KVNamespace,
+  unionid: string,
+  userId: string,
+) {
+  try {
+    await KV.put(`unionid:${unionid}`, userId, {
+      expirationTtl: 86400 * 365,
+    });
+  } catch (error) {
+    console.error("[phoneMerge] unionid cache write failed", error);
+  }
 }

@@ -86,6 +86,19 @@ async function exchange(qrId: string, confirmToken: string, cookie?: string) {
 }
 
 describe("QR login", () => {
+  it("rejects exchange when the confirming user's auth_version changed", async () => {
+    const { qrId, cookie } = await createQr();
+    expect((await confirm(qrId)).status).toBe(200);
+    const confirmedResponse = await status(qrId, cookie);
+    const confirmed = (await confirmedResponse.json()) as {
+      confirmToken: string;
+    };
+    fixture.sqlite.exec("UPDATE user SET auth_version=1 WHERE id='p1'");
+    const response = await exchange(qrId, confirmed.confirmToken, cookie);
+    expect(response.status).toBe(403);
+    expect(response.headers.get("set-cookie")).toBeNull();
+  });
+
   it("does not disclose or exchange a QR without the creating browser cookie", async () => {
     const { qrId, cookie } = await createQr();
 

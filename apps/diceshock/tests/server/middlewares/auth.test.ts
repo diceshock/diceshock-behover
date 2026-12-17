@@ -89,6 +89,51 @@ describe("resolveSmsExistingLogin", () => {
     expect(result).toBeNull();
   });
 
+  it("does not recreate an SMS credential revoked after the pre-read", async () => {
+    const { resolveSmsExistingLogin } = await import(
+      "@/server/middlewares/auth"
+    );
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p2','credentials','SMS','13800000000');`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "DELETE FROM account WHERE userId='p2' AND provider='SMS'",
+      );
+    });
+    const result = await resolveSmsExistingLogin(
+      { DB: fixture.d1, KV: kv } as unknown as HonoCtxEnv["Bindings"],
+      "13800000000",
+    );
+    expect(result).toBeNull();
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM account WHERE userId='p2' AND provider='SMS'",
+        )
+        .get()?.n,
+    ).toBe(0);
+  });
+
+  it("rejects an OAuth callback carrying an invalidated session cookie", async () => {
+    const { oauthCallbackSessionGuard } = await import(
+      "@/server/middlewares/auth"
+    );
+    const { getAuthUser } = await import("@hono/auth-js");
+    vi.mocked(getAuthUser).mockResolvedValueOnce(null);
+    const app = new Hono();
+    app.use("/api/auth/*", oauthCallbackSessionGuard);
+    app.get("/api/auth/callback/wechat-open", (c) => c.text("linked"));
+    const response = await app.request(
+      "http://localhost/api/auth/callback/wechat-open",
+      { headers: { cookie: "authjs.session-token=stale" } },
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get("set-cookie")).toContain("Max-Age=0");
+  });
+
   it("rejects a disabled SMS identity", async () => {
     const { resolveSmsExistingLogin } = await import(
       "@/server/middlewares/auth"
