@@ -110,6 +110,12 @@ async function mergeUsersInto(
     createMinimalTargetProfile?: boolean;
     /** Trusted authentication start version; merge may only advance v -> v+1. */
     expectedAuthVersion?: number;
+    /** OAuth binding that must still exist at execution time. */
+    oauthBinding?: {
+      provider: string;
+      providerAccountId: string;
+      userId: string;
+    };
   } = {},
 ): Promise<{
   mergedUserIds: string[];
@@ -314,6 +320,16 @@ async function mergeUsersInto(
   if (options.expectedAuthVersion !== undefined) {
     preConditions.push(
       sql`(SELECT auth_version FROM "user" WHERE id = ${targetUserId}) = ${options.expectedAuthVersion}`,
+    );
+  }
+  if (options.oauthBinding) {
+    preConditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM account
+        WHERE provider = ${options.oauthBinding.provider}
+          AND providerAccountId = ${options.oauthBinding.providerAccountId}
+          AND userId = ${options.oauthBinding.userId}
+      )`,
     );
   }
   if (sourceUserIds.length > 0) {
@@ -1213,6 +1229,11 @@ export async function mergeByPhone(
     /** Admin/mahjong phone writes must reject a competing owner, not merge. */
     rejectConflicts?: boolean;
     expectedAuthVersion?: number;
+    oauthBinding?: {
+      provider: string;
+      providerAccountId: string;
+      userId: string;
+    };
     extraStatements?: unknown[];
   } = {},
 ): Promise<MergeResult> {
@@ -1312,6 +1333,7 @@ export async function mergeByPhone(
       profileUpdate: options.profileUpdate,
       extraStatements: options.extraStatements,
       expectedAuthVersion: options.expectedAuthVersion,
+      oauthBinding: options.oauthBinding,
     },
   );
 
@@ -1344,7 +1366,14 @@ export async function mergeByUnionid(
   KV: KVNamespace,
   targetUserId: string,
   unionid: string,
-  options: { expectedAuthVersion?: number } = {},
+  options: {
+    expectedAuthVersion?: number;
+    oauthBinding?: {
+      provider: string;
+      providerAccountId: string;
+      userId: string;
+    };
+  } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
 
@@ -1371,12 +1400,51 @@ export async function mergeByUnionid(
   if (enabledSourceUserIds.length === 0) {
     if (claim && claim.userId !== targetUserId)
       throw new IdentityConflictError("UnionID 已归属其他账号");
+    if (options.oauthBinding) {
+      const bound = await DB.prepare(
+        `SELECT 1 AS ok FROM account a JOIN "user" u ON u.id = a.userId
+         WHERE a.provider = ? AND a.providerAccountId = ? AND a.userId = ?
+           AND u.disabled = 0 AND u.auth_version = ?`,
+      )
+        .bind(
+          options.oauthBinding.provider,
+          options.oauthBinding.providerAccountId,
+          options.oauthBinding.userId,
+          options.expectedAuthVersion ?? -1,
+        )
+        .first<{ ok: number }>();
+      if (!bound)
+        throw new IdentityConflictError(
+          "OAuth 绑定已失效，拒绝建立 UnionID claim",
+        );
+    }
     if (!claim) {
       const now = Date.now();
-      await d
-        .insert(wechatUnionidClaims)
-        .values({ unionid, userId: targetUserId, updatedAt: now })
-        .onConflictDoNothing();
+      if (options.oauthBinding && options.expectedAuthVersion !== undefined) {
+        await DB.prepare(
+          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
+           SELECT ?,?,? WHERE EXISTS (
+             SELECT 1 FROM account a JOIN "user" u ON u.id = a.userId
+             WHERE a.provider = ? AND a.providerAccountId = ? AND a.userId = ?
+               AND u.disabled = 0 AND u.auth_version = ?
+           )`,
+        )
+          .bind(
+            unionid,
+            targetUserId,
+            now,
+            options.oauthBinding.provider,
+            options.oauthBinding.providerAccountId,
+            options.oauthBinding.userId,
+            options.expectedAuthVersion,
+          )
+          .run();
+      } else {
+        await d
+          .insert(wechatUnionidClaims)
+          .values({ unionid, userId: targetUserId, updatedAt: now })
+          .onConflictDoNothing();
+      }
       const owner = await d
         .select({ userId: wechatUnionidClaims.userId })
         .from(wechatUnionidClaims)
@@ -1432,6 +1500,7 @@ export async function mergeByUnionid(
       unionidClaim: unionid,
       createMinimalTargetProfile: true,
       expectedAuthVersion: options.expectedAuthVersion,
+      oauthBinding: options.oauthBinding,
       sourceEligibility: Object.fromEntries(
         enabledSourceUserIds.map((id) => [id, "unionid" as const]),
       ),

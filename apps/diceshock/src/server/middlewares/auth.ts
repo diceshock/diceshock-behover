@@ -316,6 +316,47 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         ReturnType<NonNullable<typeof baseAdapter.createUser>>
       >;
     },
+    async getUser(id: Parameters<NonNullable<typeof baseAdapter.getUser>>[0]) {
+      const base = await baseAdapter.getUser!(id);
+      if (!base) return null;
+      const row = await tdb.query.users.findFirst({
+        where: (u, { eq }) => eq(u.id, base.id),
+        columns: { role: true, disabled: true, auth_version: true },
+      });
+      if (!row || row.disabled) return null;
+      const cookieHeader = c.req.header("cookie") ?? "";
+      if (hasAuthSessionCookie(cookieHeader)) {
+        const authUser = await getAuthUser(c);
+        const authId =
+          authUser?.user?.id ??
+          (authUser?.token?.sub as string | undefined) ??
+          null;
+        const tokenVersion = (
+          authUser as { token?: { authVersion?: unknown } } | null
+        )?.token?.authVersion;
+        if (
+          !authUser ||
+          authId !== base.id ||
+          typeof tokenVersion !== "number" ||
+          tokenVersion !== row.auth_version
+        )
+          return null;
+        return {
+          ...base,
+          authVersion: tokenVersion,
+          role: row.role,
+        } as unknown as Awaited<
+          ReturnType<NonNullable<typeof baseAdapter.getUser>>
+        >;
+      }
+      return {
+        ...base,
+        authVersion: row.auth_version,
+        role: row.role,
+      } as unknown as Awaited<
+        ReturnType<NonNullable<typeof baseAdapter.getUser>>
+      >;
+    },
     async getUserByAccount(
       providerAccount: ProviderAccountLookup,
     ): Promise<AdapterAccountUser> {
@@ -378,7 +419,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       // Conditional write: re-check target version/enabled and provider
       // ownership in the same batch as the account INSERT. A concurrent
       // promotion/disable or a conflicting provider owner rolls back the link.
-      await tdb.batch([
+      const linkBatchResults = await tdb.batch([
         tdb.insert(oauthLinkAssertions).values({
           ok: sql`CASE WHEN EXISTS (
             SELECT 1 FROM "user" WHERE id = ${account.userId}
@@ -403,7 +444,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             id_token: (account.id_token as string | null) ?? null,
             session_state: (account.session_state as string | null) ?? null,
           })
-          .onConflictDoNothing(),
+          .onConflictDoNothing()
+          .returning({ userId: accounts.userId }),
         tdb.insert(oauthLinkAssertions).values({
           ok: sql`CASE WHEN (
             SELECT userId FROM account
@@ -413,7 +455,11 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         }),
         tdb.delete(oauthLinkAssertions),
       ] as unknown as Parameters<typeof tdb.batch>[0]);
-      oauthFlow.linked = true;
+      const rawInsert = linkBatchResults[1] as unknown;
+      const insertedRows = Array.isArray(rawInsert)
+        ? rawInsert
+        : ((rawInsert as { results?: unknown[] } | null)?.results ?? []);
+      oauthFlow.linked = insertedRows.length > 0;
     },
   };
 
@@ -480,6 +526,17 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           if ("phone" in user && user.phone) token.phone = user.phone;
         }
         let promotedVersion: number | undefined;
+        const oauthBinding =
+          account &&
+          token.sub &&
+          account.type !== "credentials" &&
+          account.providerAccountId
+            ? {
+                provider: account.provider,
+                providerAccountId: account.providerAccountId,
+                userId: token.sub as string,
+              }
+            : undefined;
 
         // Revoke stale JWTs whenever the account auth_version was bumped (for
         // example after an admin role grant or credential reset).
@@ -538,6 +595,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                     typeof token.authVersion === "number"
                       ? token.authVersion
                       : undefined,
+                  oauthBinding,
                 },
               );
               console.log("[auth:jwt] mergeByUnionid RETURNED", {
@@ -575,6 +633,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                     typeof token.authVersion === "number"
                       ? token.authVersion
                       : undefined,
+                  oauthBinding,
                 },
               );
               console.log("[auth:jwt] mergeByPhone RETURNED", {
@@ -602,15 +661,18 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               token.sub
             ) {
               const targetId = token.sub as string;
-              const committed = await c.env.DB.prepare(
-                `SELECT 1 AS ok FROM user_info WHERE id = ?
-                 UNION ALL
-                 SELECT 1 AS ok FROM wechat_unionid_claims WHERE user_id = ?
-                 LIMIT 1`,
-              )
-                .bind(targetId, targetId)
-                .first<{ ok: number }>();
-              if (!committed) {
+              const linkedExisting = oauthFlow.linked && !oauthFlow.createdUser;
+              const committed = linkedExisting
+                ? null
+                : await c.env.DB.prepare(
+                    `SELECT 1 AS ok FROM user_info WHERE id = ?
+                     UNION ALL
+                     SELECT 1 AS ok FROM wechat_unionid_claims WHERE user_id = ?
+                     LIMIT 1`,
+                  )
+                    .bind(targetId, targetId)
+                    .first<{ ok: number }>();
+              if (linkedExisting || !committed) {
                 const cleanupDb = db(c.env.DB);
                 await cleanupDb
                   .delete(accounts)
@@ -622,16 +684,18 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                     ),
                   )
                   .run();
-                await cleanupDb
-                  .delete(users)
-                  .where(
-                    and(
-                      eq(users.id, targetId),
-                      sql`NOT EXISTS (SELECT 1 FROM account WHERE userId = ${targetId})`,
-                      sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${targetId})`,
-                    ),
-                  )
-                  .run();
+                if (!linkedExisting) {
+                  await cleanupDb
+                    .delete(users)
+                    .where(
+                      and(
+                        eq(users.id, targetId),
+                        sql`NOT EXISTS (SELECT 1 FROM account WHERE userId = ${targetId})`,
+                        sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${targetId})`,
+                      ),
+                    )
+                    .run();
+                }
               }
             }
             throw mergeErr;

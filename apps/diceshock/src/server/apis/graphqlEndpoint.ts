@@ -78,6 +78,11 @@ export async function graphqlHandler(
     if (c.req.method === "POST") {
       c.header("Cache-Control", "no-store");
       const authUser = await getAuthUser(c).catch(() => null);
+      const tokenVersion = (
+        authUser as { token?: { authVersion?: unknown } } | null
+      )?.token?.authVersion;
+      const trustedAuthVersion =
+        typeof tokenVersion === "number" ? tokenVersion : 0;
       let role = resolveRole(authUser);
       let userId = resolveUserId(authUser);
       let preferredStoreId = resolvePreferredStoreId(authUser);
@@ -98,7 +103,10 @@ export async function graphqlHandler(
             : account.role === "staff"
               ? "staff"
               : "authenticated";
-        authVersion = account.auth_version;
+        if (trustedAuthVersion !== account.auth_version) {
+          return c.json({ errors: [{ message: "请重新登录" }] }, 401);
+        }
+        authVersion = trustedAuthVersion;
       }
 
       const authorization = c.req.header("Authorization");

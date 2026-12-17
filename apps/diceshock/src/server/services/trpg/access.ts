@@ -13,7 +13,11 @@ import { type ManagedRole, roleChangeStatements } from "../privilege";
 
 export async function operator(db: Database, id: string) {
   const user = await db
-    .select({ id: users.id, role: users.role })
+    .select({
+      id: users.id,
+      role: users.role,
+      auth_version: users.auth_version,
+    })
     .from(users)
     .where(and(eq(users.id, id), eq(users.disabled, false)))
     .get();
@@ -79,22 +83,45 @@ export async function setMember(
   requireDirectoryReviewer(actor);
   const target = await operator(db, id);
   if (target.access.some((a) => a.host)) return;
-  if (member) {
-    if (target.role === "customer") {
-      const statements = roleChangeStatements(db, id, "member");
-      await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
-    }
-    return;
-  }
-  if (target.role === "member") {
-    const statements = roleChangeStatements(db, id, "customer");
-    await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
-  }
+  let nextRole: ManagedRole | undefined;
+  if (member && target.role === "customer") nextRole = "member";
+  if (!member && target.role === "member") nextRole = "customer";
+  if (!nextRole) return;
+  const statements: unknown[] = [
+    actorGate(db, actor, target, false),
+    ...roleChangeStatements(db, id, nextRole),
+    db.delete(accessGate),
+  ];
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }
 
 const accessGate = sqliteTable("account_merge_assertions", {
   ok: integer("ok").notNull(),
 });
+
+function actorGate(
+  db: Database,
+  actor: Operator,
+  target: Operator,
+  adminOnly: boolean,
+) {
+  const roleCondition = adminOnly
+    ? sql`a.role = 'admin'`
+    : sql`a.role IN ('admin','staff')`;
+  return db.insert(accessGate).values({
+    ok: sql`CASE WHEN
+      EXISTS (
+        SELECT 1 FROM "user" a WHERE a.id = ${actor.id}
+          AND a.disabled = 0 AND a.auth_version = ${actor.auth_version}
+          AND ${roleCondition}
+      )
+      AND EXISTS (
+        SELECT 1 FROM "user" t WHERE t.id = ${target.id}
+          AND t.disabled = 0 AND t.role = ${target.role}
+      )
+    THEN 1 ELSE 0 END`,
+  });
+}
 
 async function permissionStatements(
   db: Database,
@@ -127,7 +154,14 @@ export async function setHost(
     throw forbidden("不能管理高级账号");
 
   let nextRole: ManagedRole | undefined;
-  const statements = [];
+  const statements: unknown[] = [
+    actorGate(
+      db,
+      actor,
+      target,
+      target.role === "admin" || target.role === "staff",
+    ),
+  ];
   if (!host) {
     nextRole =
       target.role === "host"
@@ -164,6 +198,7 @@ export async function setHost(
     }
   }
   statements.push(...(await permissionStatements(db, id, nextRole)));
+  statements.push(db.delete(accessGate));
   await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }
 /**
@@ -312,7 +347,8 @@ export async function setAccess(
     if (!remaining)
       nextRole = (await fallbackRole(db, input.id)) as ManagedRole;
   }
-  const statements = [
+  const statements: unknown[] = [
+    actorGate(db, actor, target, true),
     db
       .insert(trpgAccess)
       .values({
@@ -326,6 +362,7 @@ export async function setAccess(
         set: { staff: input.staff, host: input.host },
       }),
     ...(await permissionStatements(db, input.id, nextRole)),
+    db.delete(accessGate),
   ];
   await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }
