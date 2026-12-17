@@ -77,10 +77,10 @@ export function adminGrantStatements(db: Database, userId: string) {
       .update(users)
       .set({
         role: "admin",
-        auth_version: sql`CASE WHEN ${users.role} = 'admin'
-          THEN ${users.auth_version} ELSE ${users.auth_version} + 1 END`,
+        auth_version: sql`${users.auth_version} + 1`,
       })
-      .where(eq(users.id, userId)),
+      .where(and(eq(users.id, userId), sql`${users.role} <> 'admin'`))
+      .returning({ auth_version: users.auth_version }),
   ];
 }
 

@@ -2,6 +2,7 @@ import { encode } from "@auth/core/jwt";
 import db from "@lib/db";
 import { type Context, Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { HTTPException } from "hono/http-exception";
 import { nanoid } from "nanoid/non-secure";
 import { DASH_ROLES } from "@/shared/constants";
 import type { HonoCtxEnv } from "@/shared/types";
@@ -63,6 +64,8 @@ qrLoginRoutes.use("*", async (c, next) => {
 });
 
 qrLoginRoutes.onError((error, c) => {
+  if (error instanceof HTTPException)
+    return c.json({ message: error.message }, error.status);
   console.error("[qr-login]", error);
   return c.json({ message: "扫码登录服务暂时不可用" }, 500);
 });
@@ -125,7 +128,7 @@ qrLoginRoutes.post("/confirm", async (c) => {
       WHERE id = ? AND status = 'pending' AND expires_at > ?
         AND EXISTS (
           SELECT 1 FROM session s
-          WHERE s.userId = ? AND s.auth_version = ? AND s.expires > ?
+          WHERE s.sessionToken = ? AND s.userId = ? AND s.auth_version = ? AND s.expires > ?
         )
         AND EXISTS (
           SELECT 1 FROM "user" u
@@ -139,6 +142,7 @@ qrLoginRoutes.post("/confirm", async (c) => {
       sessionVersion,
       qrId,
       now,
+      account.sessionToken ?? "",
       user.id,
       sessionVersion,
       now,

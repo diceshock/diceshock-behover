@@ -10,6 +10,7 @@ import db, {
   users,
 } from "@lib/db";
 import { and, eq, sql } from "drizzle-orm";
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { createSelectSchema } from "drizzle-zod";
 import type { Context } from "hono";
 import { nanoid } from "nanoid/non-secure";
@@ -31,6 +32,10 @@ declare module "@auth/core/types" {
     role?: string;
   }
 }
+
+const oauthLinkAssertions = sqliteTable("account_merge_assertions", {
+  ok: integer("ok").notNull(),
+});
 
 export const userInfoZ = createSelectSchema(userInfoTable)
   .omit({
@@ -276,14 +281,20 @@ export async function oauthCallbackSessionGuard(
 export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
   const aliyunClient = c.get("AliyunClient");
 
-  const WECHAT_PROVIDERS = ["wechat-open", "wechat-mp", "wechat-mp-silent"];
   const baseAdapter = DrizzleAdapter(db(c.env.DB));
   const tdb = db(c.env.DB);
+  const oauthFlow = { createdUser: false, linked: false };
   type AdapterAccountUser = Awaited<
     ReturnType<NonNullable<typeof baseAdapter.getUserByAccount>>
   >;
   const adapter = {
     ...baseAdapter,
+    async createUser(
+      user: Parameters<NonNullable<typeof baseAdapter.createUser>>[0],
+    ) {
+      oauthFlow.createdUser = true;
+      return baseAdapter.createUser!(user);
+    },
     async getUserByAccount(
       providerAccount: ProviderAccountLookup,
     ): Promise<AdapterAccountUser> {
@@ -299,32 +310,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         return result;
       }
 
-      if (!WECHAT_PROVIDERS.includes(providerAccount.provider)) return null;
-
-      for (const altProvider of WECHAT_PROVIDERS) {
-        if (altProvider === providerAccount.provider) continue;
-        const altResult = await baseAdapter.getUserByAccount!({
-          ...providerAccount,
-          provider: altProvider,
-        });
-        if (altResult) {
-          console.log("[auth:adapter] found user via alt provider", {
-            altProvider,
-            userId: altResult.id.slice(-8),
-          });
-          await tdb
-            .insert(accounts)
-            .values({
-              userId: altResult.id,
-              type: "oauth",
-              provider: providerAccount.provider,
-              providerAccountId: providerAccount.providerAccountId,
-            })
-            .onConflictDoNothing();
-          return altResult;
-        }
-      }
-      console.log("[auth:adapter] no existing user found, will create new");
+      // Query paths are read-only. Cross-provider dedup is handled by the
+      // UnionID merge transaction, never by writing an account during lookup.
       return null;
     },
     async linkAccount(
@@ -340,6 +327,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       if (!target || target.disabled)
         throw new Error("OAuth link target is unavailable");
       const cookieHeader = c.req.header("cookie") ?? "";
+      let expectedVersion = target.auth_version;
       if (hasAuthSessionCookie(cookieHeader)) {
         const authUser = await getAuthUser(c);
         const authId =
@@ -357,8 +345,48 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         ) {
           throw new Error("OAuth link session is no longer valid");
         }
+        expectedVersion = tokenVersion;
       }
-      await baseAdapter.linkAccount!(account);
+
+      // Conditional write: re-check target version/enabled and provider
+      // ownership in the same batch as the account INSERT. A concurrent
+      // promotion/disable or a conflicting provider owner rolls back the link.
+      await tdb.batch([
+        tdb.insert(oauthLinkAssertions).values({
+          ok: sql`CASE WHEN EXISTS (
+            SELECT 1 FROM "user" WHERE id = ${account.userId}
+              AND disabled = 0 AND auth_version = ${expectedVersion}
+          ) THEN 1 ELSE 0 END`,
+        }),
+        tdb
+          .insert(accounts)
+          .values({
+            userId: account.userId,
+            type: account.type,
+            provider: account.provider,
+            providerAccountId: account.providerAccountId,
+            refresh_token: (account.refresh_token as string | null) ?? null,
+            access_token: (account.access_token as string | null) ?? null,
+            expires_at:
+              typeof account.expires_at === "number"
+                ? account.expires_at
+                : null,
+            token_type: (account.token_type as string | null) ?? null,
+            scope: (account.scope as string | null) ?? null,
+            id_token: (account.id_token as string | null) ?? null,
+            session_state: (account.session_state as string | null) ?? null,
+          })
+          .onConflictDoNothing(),
+        tdb.insert(oauthLinkAssertions).values({
+          ok: sql`CASE WHEN (
+            SELECT userId FROM account
+            WHERE provider = ${account.provider}
+              AND providerAccountId = ${account.providerAccountId}
+          ) = ${account.userId} THEN 1 ELSE 0 END`,
+        }),
+        tdb.delete(oauthLinkAssertions),
+      ] as unknown as Parameters<typeof tdb.batch>[0]);
+      oauthFlow.linked = true;
     },
   };
 
@@ -424,7 +452,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           token.name = user.name;
           if ("phone" in user && user.phone) token.phone = user.phone;
         }
-        let promotedThisFlow = false;
+        let promotedVersion: number | undefined;
 
         // Revoke stale JWTs whenever the account auth_version was bumped (for
         // example after an admin role grant or credential reset).
@@ -479,7 +507,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               console.log("[auth:jwt] mergeByUnionid RETURNED", {
                 merged: unionidResult.merged,
               });
-              if (unionidResult.promoted) promotedThisFlow = true;
+              if (unionidResult.promotedVersion !== undefined)
+                promotedVersion = unionidResult.promotedVersion;
               if (unionidResult.merged) {
                 console.log("[auth:unionid-merge]", {
                   userId: (token.sub as string).slice(-8),
@@ -509,7 +538,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
               console.log("[auth:jwt] mergeByPhone RETURNED", {
                 merged: phoneResult.merged,
               });
-              if (phoneResult.promoted) promotedThisFlow = true;
+              if (phoneResult.promotedVersion !== undefined)
+                promotedVersion = phoneResult.promotedVersion;
               if (phoneResult.merged) {
                 console.log("[auth:wechat-phone-merge]", {
                   userId: (token.sub as string).slice(-8),
@@ -524,29 +554,43 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             // terminal for this login. KV cache errors are already isolated
             // inside phoneMerge and never reach this catch.
             console.error("[auth:merge-failed] Refusing login:", mergeErr);
-            if (isNewUser && account && token.sub) {
-              const cleanupDb = db(c.env.DB);
+            if (
+              (isNewUser || oauthFlow.createdUser || oauthFlow.linked) &&
+              account &&
+              token.sub
+            ) {
               const targetId = token.sub as string;
-              await cleanupDb
-                .delete(accounts)
-                .where(
-                  and(
-                    eq(accounts.userId, targetId),
-                    eq(accounts.provider, account.provider),
-                    eq(accounts.providerAccountId, account.providerAccountId),
-                  ),
-                )
-                .run();
-              await cleanupDb
-                .delete(users)
-                .where(
-                  and(
-                    eq(users.id, targetId),
-                    sql`NOT EXISTS (SELECT 1 FROM account WHERE userId = ${targetId})`,
-                    sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${targetId})`,
-                  ),
-                )
-                .run();
+              const committed = await c.env.DB.prepare(
+                `SELECT 1 AS ok FROM user_info WHERE id = ?
+                 UNION ALL
+                 SELECT 1 AS ok FROM wechat_unionid_claims WHERE user_id = ?
+                 LIMIT 1`,
+              )
+                .bind(targetId, targetId)
+                .first<{ ok: number }>();
+              if (!committed) {
+                const cleanupDb = db(c.env.DB);
+                await cleanupDb
+                  .delete(accounts)
+                  .where(
+                    and(
+                      eq(accounts.userId, targetId),
+                      eq(accounts.provider, account.provider),
+                      eq(accounts.providerAccountId, account.providerAccountId),
+                    ),
+                  )
+                  .run();
+                await cleanupDb
+                  .delete(users)
+                  .where(
+                    and(
+                      eq(users.id, targetId),
+                      sql`NOT EXISTS (SELECT 1 FROM account WHERE userId = ${targetId})`,
+                      sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${targetId})`,
+                    ),
+                  )
+                  .run();
+              }
             }
             throw mergeErr;
           }
@@ -570,7 +614,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                 requireExistingSmsAccount: true,
               },
             );
-            if (mergeResult.promoted) promotedThisFlow = true;
+            if (mergeResult.promotedVersion !== undefined)
+              promotedVersion = mergeResult.promotedVersion;
             if (mergeResult.merged) {
               console.log("[auth:phone-merge] SMS login triggered merge", {
                 userId: (token.sub as string).slice(-8),
@@ -597,18 +642,15 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             columns: { role: true, disabled: true, auth_version: true },
           });
           if (!dbUser || dbUser.disabled) return null;
-          const expectedVersion =
+          const startVersion =
             typeof token.authVersion === "number" ? token.authVersion : null;
-          if (
-            !promotedThisFlow &&
-            expectedVersion !== null &&
-            dbUser.auth_version !== expectedVersion
-          )
+          const allowedVersion = promotedVersion ?? startVersion;
+          if (allowedVersion !== null && dbUser.auth_version !== allowedVersion)
             return null;
           token.role = dbUser.role as UserRole;
-          // Only a promotion performed by this login flow may advance the
-          // version; external concurrent changes invalidate the login.
-          token.authVersion = dbUser.auth_version;
+          // Only the exact version produced by this transaction (or the
+          // trusted starting version) may be signed into the new JWT.
+          token.authVersion = allowedVersion ?? dbUser.auth_version;
         }
 
         if (

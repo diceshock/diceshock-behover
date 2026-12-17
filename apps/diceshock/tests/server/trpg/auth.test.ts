@@ -1198,18 +1198,20 @@ describe("miniapp identity", () => {
       "UPDATE user_info SET phone='13800000000' WHERE id='p1'",
     );
     const bind = { provider: "wechat-miniapp:wx2dea4e74c1ecc1c5", openid: "admin-openid" };
-    await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+    const firstAdmin = await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
       bindAccount: bind,
     });
+    expect(firstAdmin.promotedVersion).toBe(1);
     expect(
       fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
     ).toMatchObject({ role: "admin", auth_version: 1 });
     fixture.sqlite.exec(
       "INSERT INTO session(sessionToken,userId,expires,auth_version) VALUES ('admin-session','p1',9999999999999,1)",
     );
-    await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
+    const secondAdmin = await mergeByPhone(env.DB, env.KV, "p1", "13800000000", {
       bindAccount: bind,
     });
+    expect(secondAdmin.promotedVersion).toBeUndefined();
     expect(
       fixture.sqlite.prepare("SELECT role,auth_version FROM user WHERE id='p1'").get(),
     ).toMatchObject({ role: "admin", auth_version: 1 });
@@ -1225,6 +1227,32 @@ describe("miniapp identity", () => {
         )
         .get(bind.provider)?.n,
     ).toBe(1);
+  });
+
+  it("does not attribute an external admin promotion to the current merge", async () => {
+    const kvGet = env.KV.get as unknown as {
+      mockImplementation: (
+        fn: (key: string) => Promise<string | null>,
+      ) => void;
+    };
+    kvGet.mockImplementation(async (key) =>
+      key === "admin_phones" ? '["13800000000"]' : "wechat-token",
+    );
+    fixture.sqlite.exec(
+      "UPDATE user_info SET phone='13800000000' WHERE id='p1'",
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user SET role='admin', auth_version=1 WHERE id='p1'",
+      );
+    });
+    const result = await mergeByPhone(env.DB, env.KV, "p1", "13800000000");
+    expect(result.promotedVersion).toBeUndefined();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT role,auth_version FROM user WHERE id='p1'")
+        .get(),
+    ).toMatchObject({ role: "admin", auth_version: 1 });
   });
 
   it("creates a minimal target profile for first cross-channel UnionID login", async () => {
@@ -1299,6 +1327,45 @@ describe("miniapp identity", () => {
         .prepare("SELECT disabled FROM user WHERE id='p2'")
         .get()?.disabled,
     ).toBe(0);
+  });
+
+  it("rejects a UnionID merge when the source phone changes after the plan", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone=NULL WHERE id='p1';
+       UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO wechat_unionid_claims(unionid,user_id,updated_at)
+       VALUES ('union-move','p2',0);`,
+    );
+    fixture.setBeforeBatch(() => {
+      fixture.sqlite.exec(
+        "UPDATE user_info SET phone='13700000000' WHERE id='p2'",
+      );
+    });
+    await expect(
+      mergeByUnionid(env.DB, env.KV, "p1", "union-move"),
+    ).rejects.toThrow();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p1'")
+        .get()?.phone,
+    ).toBeNull();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT phone FROM user_info WHERE id='p2'")
+        .get()?.phone,
+    ).toBe("13700000000");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT disabled FROM user WHERE id='p2'")
+        .get()?.disabled,
+    ).toBe(0);
+    expect(
+      fixture.sqlite
+        .prepare(
+          "SELECT user_id FROM wechat_unionid_claims WHERE unionid='union-move'",
+        )
+        .get()?.user_id,
+    ).toBe("p2");
   });
 
   it("does not overwrite a concurrently created UnionID claim", async () => {

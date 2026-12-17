@@ -86,6 +86,28 @@ async function exchange(qrId: string, confirmToken: string, cookie?: string) {
 }
 
 describe("QR login", () => {
+  it("does not let a revoked session confirm even while another session exists", async () => {
+    const { qrId, cookie } = await createQr();
+    const otherToken = `dsmini_${"c".repeat(36)}${"d".repeat(36)}`;
+    const otherHash = createHash("sha256").update(otherToken).digest("hex");
+    fixture.sqlite
+      .prepare("INSERT INTO session(sessionToken,userId,expires) VALUES (?,?,?)")
+      .run(`ds-miniapp:${otherHash}`, "p1", Date.now() + 86400000);
+    const revokedHash = createHash("sha256").update(miniappToken).digest("hex");
+    fixture.sqlite
+      .prepare("DELETE FROM session WHERE sessionToken=?")
+      .run(`ds-miniapp:${revokedHash}`);
+    expect((await confirm(qrId)).status).toBe(401);
+    expect(
+      fixture.sqlite
+        .prepare("SELECT status FROM qr_login_sessions WHERE id=?")
+        .get(qrId)?.status,
+    ).toBe("pending");
+    miniappToken = otherToken;
+    expect((await confirm(qrId)).status).toBe(200);
+    expect((await status(qrId, cookie)).status).toBe(200);
+  });
+
   it("rejects exchange when the confirming user's auth_version changed", async () => {
     const { qrId, cookie } = await createQr();
     expect((await confirm(qrId)).status).toBe(200);

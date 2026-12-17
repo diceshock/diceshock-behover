@@ -59,7 +59,16 @@ export function createDatabase() {
       return column ? (row?.[column] ?? null) : (row ?? null);
     }
     async run() {
-      const result = sqlite.prepare(this.query).run(...this.params);
+      const statement = sqlite.prepare(this.query);
+      if (/\breturning\b/i.test(this.query)) {
+        const rows = statement.all(...this.params);
+        return {
+          results: rows,
+          success: true,
+          meta: { changes: rows.length, last_row_id: 0 },
+        };
+      }
+      const result = statement.run(...this.params);
       return {
         results: [],
         success: true,

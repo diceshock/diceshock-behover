@@ -63,6 +63,8 @@ export interface MergeResult {
   role: string;
   /** True only when this transaction actually changed a non-admin to admin. */
   promoted?: boolean;
+  /** Exact auth_version returned by this transaction's promotion UPDATE. */
+  promotedVersion?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -111,6 +113,7 @@ async function mergeUsersInto(
   mergedUserIds: string[];
   highestRole: string;
   promoted: boolean;
+  promotedVersion: number | undefined;
 }> {
   // Retention policy: chat transcripts, preference push logs and admin search
   // history are audit/history records. They are intentionally not migrated and
@@ -173,6 +176,7 @@ async function mergeUsersInto(
 
   const targetAccounts = await d
     .select({
+      userId: accounts.userId,
       provider: accounts.provider,
       providerAccountId: accounts.providerAccountId,
     })
@@ -338,6 +342,72 @@ async function mergeUsersInto(
       )`,
     );
   }
+  if (!options.expectedPhone) {
+    if (targetPhone) {
+      preConditions.push(
+        sql`(SELECT phone FROM user_info WHERE id = ${targetUserId}) = ${targetPhone}`,
+      );
+    } else {
+      preConditions.push(
+        sql`((SELECT phone FROM user_info WHERE id = ${targetUserId}) IS NULL
+          OR (SELECT phone FROM user_info WHERE id = ${targetUserId}) = '')`,
+      );
+    }
+    for (const row of sourceProfileRows) {
+      if (row.phone?.trim()) {
+        preConditions.push(
+          sql`(SELECT phone FROM user_info WHERE id = ${row.id}) = ${row.phone.trim()}`,
+        );
+      } else {
+        preConditions.push(
+          sql`((SELECT phone FROM user_info WHERE id = ${row.id}) IS NULL
+            OR (SELECT phone FROM user_info WHERE id = ${row.id}) = '')`,
+        );
+      }
+    }
+    const plannedSms = [...targetAccounts, ...sourceAccounts].filter(
+      (account) => account.provider === "SMS",
+    );
+    preConditions.push(
+      sql`(SELECT count(*) FROM account WHERE provider = 'SMS'
+          AND userId IN (${sql.join(
+            ownershipIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})) = ${plannedSms.length}`,
+    );
+    for (const account of plannedSms) {
+      preConditions.push(
+        sql`EXISTS (
+          SELECT 1 FROM account
+          WHERE userId = ${account.userId} AND provider = 'SMS'
+            AND providerAccountId = ${account.providerAccountId}
+        )`,
+      );
+    }
+    if (desiredPhone) {
+      preConditions.push(
+        sql`NOT EXISTS (
+          SELECT 1 FROM account
+          WHERE provider = 'SMS' AND providerAccountId <> ${desiredPhone}
+            AND userId IN (${sql.join(
+              ownershipIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})
+        )`,
+      );
+    } else {
+      preConditions.push(
+        sql`NOT EXISTS (
+          SELECT 1 FROM account
+          WHERE provider = 'SMS'
+            AND userId IN (${sql.join(
+              ownershipIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})
+        )`,
+      );
+    }
+  }
   if (!options.expectedPhone && desiredPhone) {
     preConditions.push(
       sql`NOT EXISTS (
@@ -356,19 +426,8 @@ async function mergeUsersInto(
           )})
       )`,
     );
-    if (!targetPhone) {
-      push(
-        d
-          .update(userInfoTable)
-          .set({ phone: desiredPhone })
-          .where(
-            and(
-              eq(userInfoTable.id, targetUserId),
-              sql`(${userInfoTable.phone} IS NULL OR ${userInfoTable.phone} = '')`,
-            ),
-          ),
-      );
-    }
+    // The target phone is migrated after the pre-condition assertion below,
+    // so the assertion still observes the planned empty target state.
   }
   if (
     options.manageSmsAccount &&
@@ -460,16 +519,30 @@ async function mergeUsersInto(
       )}) THEN 1 ELSE 0 END`,
     }),
   );
+  if (!options.expectedPhone && desiredPhone && !targetPhone) {
+    push(
+      d
+        .update(userInfoTable)
+        .set({ phone: desiredPhone })
+        .where(
+          and(
+            eq(userInfoTable.id, targetUserId),
+            sql`(${userInfoTable.phone} IS NULL OR ${userInfoTable.phone} = '')`,
+          ),
+        ),
+    );
+  }
 
   // Resolve the strongest role from the database at execution time (not from
   // the pre-read snapshot), unless an external admin-phone override is given.
-  const promotedAdmin =
-    options.finalRole === "admin" && targetUser?.role !== "admin";
+  let adminGrantUpdateIndex = -1;
   if (options.finalRole === "admin") {
-    // Decide at execution time: every admin grant bumps auth_version and
-    // revokes old credentials, regardless of the pre-read role snapshot.
-    for (const statement of adminGrantStatements(d, targetUserId))
-      push(statement as BatchStatement);
+    // Decide at execution time: adminGrantStatements only revokes/increments
+    // when the current role is not admin, and RETURNING exposes the exact new
+    // auth_version created by this transaction (never a pre-read guess).
+    const grantStatements = adminGrantStatements(d, targetUserId);
+    adminGrantUpdateIndex = statements.length + grantStatements.length - 1;
+    for (const statement of grantStatements) push(statement as BatchStatement);
   } else if (options.finalRole) {
     push(
       d
@@ -1007,9 +1080,28 @@ async function mergeUsersInto(
   );
   push(d.delete(accountMergeAssertions));
 
-  await d.batch(statements as unknown as Parameters<typeof d.batch>[0]);
+  const batchResults = await d.batch(
+    statements as unknown as Parameters<typeof d.batch>[0],
+  );
+  let promotedVersion: number | undefined;
+  if (adminGrantUpdateIndex >= 0) {
+    const raw = batchResults[adminGrantUpdateIndex] as unknown;
+    const rows = Array.isArray(raw)
+      ? raw
+      : ((raw as { results?: unknown[] } | null)?.results ?? []);
+    const first = rows[0] as
+      | { auth_version?: unknown; authVersion?: unknown }
+      | undefined;
+    const value = first?.auth_version ?? first?.authVersion;
+    if (typeof value === "number") promotedVersion = value;
+  }
 
-  return { mergedUserIds, highestRole, promoted: promotedAdmin };
+  return {
+    mergedUserIds,
+    highestRole,
+    promoted: promotedVersion !== undefined,
+    promotedVersion,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1185,7 +1277,7 @@ export async function mergeByPhone(
   // role inheritance from a source account cannot (see mergeUsersInto).
   const roleOverride = adminByPhone ? "admin" : undefined;
 
-  const { mergedUserIds, promoted } = await mergeUsersInto(
+  const { mergedUserIds, promoted, promotedVersion } = await mergeUsersInto(
     DB,
     targetUserId,
     sourceUserIds,
@@ -1209,6 +1301,7 @@ export async function mergeByPhone(
     mergedUserIds,
     role: finalRole,
     promoted,
+    promotedVersion,
   };
 }
 
@@ -1310,7 +1403,7 @@ export async function mergeByUnionid(
       ? "admin"
       : undefined;
 
-  const { mergedUserIds, promoted } = await mergeUsersInto(
+  const { mergedUserIds, promoted, promotedVersion } = await mergeUsersInto(
     DB,
     targetUserId,
     enabledSourceUserIds,
@@ -1333,6 +1426,7 @@ export async function mergeByUnionid(
     mergedUserIds,
     role: finalRole,
     promoted,
+    promotedVersion,
   };
 }
 

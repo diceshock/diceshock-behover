@@ -17,6 +17,7 @@ type Account = {
   phone: string | null;
   authVersion?: number;
   role?: string;
+  sessionToken?: string;
 };
 
 const tokenPrefix = "dsmini_";
@@ -393,7 +394,10 @@ export async function miniappAccount(db: Env["DB"], authorization?: string) {
   const token = bearer(authorization);
   if (!token) throw new HTTPException(401, { message: "请先微信登录" });
   const account = await dbFactory(db)
-    .select(accountFields)
+    .select({
+      ...accountFields,
+      sessionToken: sessions.sessionToken,
+    })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .innerJoin(userInfoTable, eq(userInfoTable.id, users.id))

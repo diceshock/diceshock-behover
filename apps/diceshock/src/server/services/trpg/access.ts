@@ -7,6 +7,7 @@ import {
   users,
 } from "@lib/db";
 import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm";
+import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { forbidden, unauthorized } from "../../graphql/errors";
 import { type ManagedRole, roleChangeStatements } from "../privilege";
 
@@ -91,6 +92,10 @@ export async function setMember(
   }
 }
 
+const accessGate = sqliteTable("account_merge_assertions", {
+  ok: integer("ok").notNull(),
+});
+
 async function permissionStatements(
   db: Database,
   id: string,
@@ -161,6 +166,91 @@ export async function setHost(
   statements.push(...(await permissionStatements(db, id, nextRole)));
   await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
 }
+/**
+ * Admin role edit with host-access synchronization in ONE batch. This avoids
+ * the previous two-transaction setHost + setUserRole sequence and bumps
+ * auth_version exactly once per actual change.
+ */
+export async function updateUserRoleWithAccess(
+  db: Database,
+  actorId: string,
+  actorRole: string,
+  id: string,
+  nextRole: ManagedRole,
+) {
+  if (actorRole !== "admin" && actorRole !== "staff")
+    throw forbidden("没有角色管理权限");
+  const target = await operator(db, id);
+  if (
+    actorRole !== "admin" &&
+    (target.role === "admin" ||
+      target.role === "staff" ||
+      nextRole === "admin" ||
+      nextRole === "staff")
+  )
+    throw forbidden("不能管理高级账号");
+
+  const statements = [];
+  const grantHost = nextRole === "host";
+  const revokeHost = !grantHost && target.role === "host";
+  const accessChanged = grantHost
+    ? !target.access.every((a) => a.host)
+    : revokeHost
+      ? target.access.some((a) => a.host)
+      : false;
+  const roleChanged = target.role !== nextRole;
+  if (!accessChanged && !roleChanged) return false;
+
+  statements.push(
+    db.insert(accessGate).values({
+      ok: sql`CASE WHEN
+        EXISTS (
+          SELECT 1 FROM "user" a WHERE a.id = ${actorId}
+            AND a.disabled = 0 AND a.role IN ('admin','staff')
+        )
+        AND EXISTS (
+          SELECT 1 FROM "user" t WHERE t.id = ${id}
+            AND t.disabled = 0 AND t.role = ${target.role}
+        )
+      THEN 1 ELSE 0 END`,
+    }),
+  );
+  if (grantHost) {
+    const storeRows = await db.select({ id: storesTable.id }).from(storesTable);
+    for (const store of storeRows) {
+      statements.push(
+        db
+          .insert(trpgAccess)
+          .values({
+            userId: id,
+            storeId: store.id,
+            staff: false,
+            host: true,
+          })
+          .onConflictDoUpdate({
+            target: [trpgAccess.userId, trpgAccess.storeId],
+            set: { host: true },
+          }),
+      );
+    }
+  } else if (revokeHost) {
+    statements.push(
+      db
+        .update(trpgAccess)
+        .set({ host: false })
+        .where(eq(trpgAccess.userId, id)),
+    );
+  }
+  if (roleChanged) {
+    statements.push(...roleChangeStatements(db, id, nextRole));
+  } else if (accessChanged) {
+    statements.push(...(await permissionStatements(db, id, undefined)));
+  }
+  statements.push(db.delete(accessGate));
+  await db.batch(statements as unknown as Parameters<typeof db.batch>[0]);
+  return true;
+}
+
 export function requireHost(actor: Operator, storeId: string | null) {
   if (!canHost(actor, storeId)) throw forbidden("没有该门店的主持权限");
 }

@@ -7,9 +7,9 @@ import dbFactory, {
 } from "@lib/db";
 import { BoardGame } from "@lib/utils";
 import { z } from "zod/v4";
-import { setUserDisabled, setUserRole } from "@/server/services/privilege";
+import { setUserDisabled } from "@/server/services/privilege";
 import { mergeByPhone } from "@/server/utils/phoneMerge";
-import { operator, setHost } from "../../services/trpg/access";
+import { updateUserRoleWithAccess } from "../../services/trpg/access";
 import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -1099,29 +1099,19 @@ export const usersResolvers = {
       )
         throw forbidden("Cannot manage a privileged role");
 
-      if (input.role === "HOST") {
-        await setHost(
-          ctx.db,
-          await operator(ctx.db, ctx.userId!),
-          input.id,
-          true,
-        );
-      } else if (target.role === "host") {
-        await setHost(
-          ctx.db,
-          await operator(ctx.db, ctx.userId!),
-          input.id,
-          false,
-        );
-      }
-
       const nextRole = input.role.toLowerCase() as
         | "customer"
         | "member"
         | "host"
         | "staff"
         | "admin";
-      await setUserRole(ctx.env.DB, input.id, nextRole);
+      await updateUserRoleWithAccess(
+        ctx.db,
+        ctx.userId!,
+        ctx.role,
+        input.id,
+        nextRole,
+      );
 
       const userProfile = await getUserProfile(ctx, input.id);
       if (!userProfile) throw notFound("User not found");
