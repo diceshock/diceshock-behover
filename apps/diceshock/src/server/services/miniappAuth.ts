@@ -74,7 +74,7 @@ const lookupAccount = (db: Env["DB"], provider: string, openid: string) =>
     )
     .get();
 
-async function issueSession(
+export async function issueSession(
   db: Env["DB"],
   account: Account,
   identity: { provider: string; openid: string; phone: string },

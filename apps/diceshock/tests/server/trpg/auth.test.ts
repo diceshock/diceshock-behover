@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { miniappAccount, miniappLogin, miniappLogout, miniappVerify } from "@/server/services/miniappAuth";
+import {
+  issueSession,
+  miniappAccount,
+  miniappLogin,
+  miniappLogout,
+  miniappVerify,
+} from "@/server/services/miniappAuth";
 import { grantAdminRole } from "@/server/services/privilege";
 import {
   IdentityConflictError,
@@ -1094,6 +1100,29 @@ describe("miniapp identity", () => {
         token: { sub: "p1", authVersion: 1 },
       }))?.role,
     ).toBe("admin");
+  });
+
+  it("does not issue a fast-path session when another account owns the phone at insert time", async () => {
+    fixture.sqlite.exec(
+      `UPDATE user_info SET phone='13800000000' WHERE id='p2';
+       INSERT INTO account(userId,type,provider,providerAccountId)
+       VALUES ('p1','oauth','${MINIAPP_PROVIDER}','openid-race');`,
+    );
+    const session = await issueSession(
+      env.DB,
+      { id: "p1", nickname: "p1", phone: "13800000000" },
+      {
+        provider: MINIAPP_PROVIDER,
+        openid: "openid-race",
+        phone: "13800000000",
+      },
+    );
+    expect(session).toBeNull();
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM session WHERE userId='p1'")
+        .get()?.n,
+    ).toBe(0);
   });
 
   it("does not overwrite a concurrently created UnionID claim", async () => {
