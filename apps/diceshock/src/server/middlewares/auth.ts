@@ -9,7 +9,7 @@ import db, {
   userInfoTable,
   users,
 } from "@lib/db";
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { integer, sqliteTable } from "drizzle-orm/sqlite-core";
 import { createSelectSchema } from "drizzle-zod";
 import type { Context } from "hono";
@@ -293,7 +293,74 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
 
   const baseAdapter = DrizzleAdapter(db(c.env.DB));
   const tdb = db(c.env.DB);
-  const oauthFlow = { createdUser: false, linked: false };
+  const oauthFlow: {
+    createdUserId: string | null;
+    linked: {
+      provider: string;
+      providerAccountId: string;
+      userId: string;
+    } | null;
+    identityCommitted: boolean;
+  } = { createdUserId: null, linked: null, identityCommitted: false };
+
+  const cleanupOAuthAttempt = async (
+    account:
+      | {
+          provider?: string;
+          providerAccountId?: string;
+          userId?: string;
+          type?: string;
+        }
+      | null
+      | undefined,
+  ) => {
+    if (
+      !account?.provider ||
+      !account.providerAccountId ||
+      account.type === "credentials" ||
+      oauthFlow.identityCommitted
+    )
+      return;
+    if (oauthFlow.linked) {
+      const linked = oauthFlow.linked;
+      try {
+        await c.env.DB.prepare(
+          `DELETE FROM account WHERE userId = ? AND provider = ? AND providerAccountId = ?`,
+        )
+          .bind(linked.userId, linked.provider, linked.providerAccountId)
+          .run();
+        oauthFlow.linked = null;
+      } catch (error) {
+        console.error("[auth:oauth-cleanup] account cleanup failed", error);
+      }
+    }
+    if (oauthFlow.createdUserId) {
+      const id = oauthFlow.createdUserId;
+      const counts = await c.env.DB.prepare(
+        `SELECT
+          (SELECT count(*) FROM account WHERE userId = ?) AS accounts,
+          (SELECT count(*) FROM user_info WHERE id = ?) AS profiles,
+          (SELECT count(*) FROM wechat_unionid_claims WHERE user_id = ?) AS claims`,
+      )
+        .bind(id, id, id)
+        .first<{ accounts: number; profiles: number; claims: number }>();
+      if (counts && counts.accounts === 0 && counts.profiles === 0) {
+        try {
+          await c.env.DB.prepare(
+            "DELETE FROM wechat_unionid_claims WHERE user_id = ?",
+          )
+            .bind(id)
+            .run();
+          await c.env.DB.prepare('DELETE FROM "user" WHERE id = ?')
+            .bind(id)
+            .run();
+          oauthFlow.createdUserId = null;
+        } catch (error) {
+          console.error("[auth:oauth-cleanup] user cleanup failed", error);
+        }
+      }
+    }
+  };
   type AdapterAccountUser = Awaited<
     ReturnType<NonNullable<typeof baseAdapter.getUserByAccount>>
   >;
@@ -302,8 +369,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
     async createUser(
       user: Parameters<NonNullable<typeof baseAdapter.createUser>>[0],
     ) {
-      oauthFlow.createdUser = true;
       const created = await baseAdapter.createUser!(user);
+      oauthFlow.createdUserId = created.id;
       const row = await tdb.query.users.findFirst({
         where: (u, { eq }) => eq(u.id, created.id),
         columns: { role: true, auth_version: true },
@@ -419,47 +486,65 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       // Conditional write: re-check target version/enabled and provider
       // ownership in the same batch as the account INSERT. A concurrent
       // promotion/disable or a conflicting provider owner rolls back the link.
-      const linkBatchResults = await tdb.batch([
-        tdb.insert(oauthLinkAssertions).values({
-          ok: sql`CASE WHEN EXISTS (
+      let linkBatchResults: readonly unknown[] = [];
+      try {
+        linkBatchResults = await tdb.batch([
+          tdb.insert(oauthLinkAssertions).values({
+            ok: sql`CASE WHEN EXISTS (
             SELECT 1 FROM "user" WHERE id = ${account.userId}
               AND disabled = 0 AND auth_version = ${expectedVersion}
           ) THEN 1 ELSE 0 END`,
-        }),
-        tdb
-          .insert(accounts)
-          .values({
-            userId: account.userId,
-            type: account.type,
-            provider: account.provider,
-            providerAccountId: account.providerAccountId,
-            refresh_token: (account.refresh_token as string | null) ?? null,
-            access_token: (account.access_token as string | null) ?? null,
-            expires_at:
-              typeof account.expires_at === "number"
-                ? account.expires_at
-                : null,
-            token_type: (account.token_type as string | null) ?? null,
-            scope: (account.scope as string | null) ?? null,
-            id_token: (account.id_token as string | null) ?? null,
-            session_state: (account.session_state as string | null) ?? null,
-          })
-          .onConflictDoNothing()
-          .returning({ userId: accounts.userId }),
-        tdb.insert(oauthLinkAssertions).values({
-          ok: sql`CASE WHEN (
+          }),
+          tdb
+            .insert(accounts)
+            .values({
+              userId: account.userId,
+              type: account.type,
+              provider: account.provider,
+              providerAccountId: account.providerAccountId,
+              refresh_token: (account.refresh_token as string | null) ?? null,
+              access_token: (account.access_token as string | null) ?? null,
+              expires_at:
+                typeof account.expires_at === "number"
+                  ? account.expires_at
+                  : null,
+              token_type: (account.token_type as string | null) ?? null,
+              scope: (account.scope as string | null) ?? null,
+              id_token: (account.id_token as string | null) ?? null,
+              session_state: (account.session_state as string | null) ?? null,
+            })
+            .onConflictDoNothing()
+            .returning({ userId: accounts.userId }),
+          tdb.insert(oauthLinkAssertions).values({
+            ok: sql`CASE WHEN (
             SELECT userId FROM account
             WHERE provider = ${account.provider}
               AND providerAccountId = ${account.providerAccountId}
           ) = ${account.userId} THEN 1 ELSE 0 END`,
-        }),
-        tdb.delete(oauthLinkAssertions),
-      ] as unknown as Parameters<typeof tdb.batch>[0]);
+          }),
+          tdb.delete(oauthLinkAssertions),
+        ] as unknown as Parameters<typeof tdb.batch>[0]);
+      } catch (error) {
+        await cleanupOAuthAttempt({
+          provider: account.provider,
+          providerAccountId: account.providerAccountId,
+          userId: account.userId,
+          type: account.type,
+        });
+        throw error;
+      }
       const rawInsert = linkBatchResults[1] as unknown;
       const insertedRows = Array.isArray(rawInsert)
         ? rawInsert
         : ((rawInsert as { results?: unknown[] } | null)?.results ?? []);
-      oauthFlow.linked = insertedRows.length > 0;
+      oauthFlow.linked =
+        insertedRows.length > 0
+          ? {
+              provider: account.provider,
+              providerAccountId: account.providerAccountId,
+              userId: account.userId,
+            }
+          : null;
     },
   };
 
@@ -519,273 +604,254 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         });
         return true; // 允许登录
       },
-      async jwt({ token, user, account, profile, isNewUser }) {
-        if (user) {
-          token.sub = user.id;
-          token.name = user.name;
-          if ("phone" in user && user.phone) token.phone = user.phone;
-        }
-        let promotedVersion: number | undefined;
-        const oauthBinding =
-          account &&
-          token.sub &&
-          account.type !== "credentials" &&
-          account.providerAccountId
-            ? {
-                provider: account.provider,
-                providerAccountId: account.providerAccountId,
-                userId: token.sub as string,
-              }
-            : undefined;
-
-        // Revoke stale JWTs whenever the account auth_version was bumped (for
-        // example after an admin role grant or credential reset).
-        if (token.sub) {
-          const dbUser = await db(c.env.DB).query.users.findFirst({
-            where: (u, { eq }) => eq(u.id, token.sub as string),
-            columns: { role: true, disabled: true, auth_version: true },
-          });
-          if (dbUser) {
-            const tokenVersion =
-              typeof token.authVersion === "number" ? token.authVersion : 0;
-            const rawUser = user as
-              | { authVersion?: unknown; auth_version?: unknown }
-              | null
-              | undefined;
-            const signInVersion =
-              typeof rawUser?.authVersion === "number"
-                ? rawUser.authVersion
-                : typeof rawUser?.auth_version === "number"
-                  ? rawUser.auth_version
-                  : null;
-            if (
-              dbUser.disabled ||
-              (!account && tokenVersion !== dbUser.auth_version) ||
-              (account &&
-                signInVersion !== null &&
-                signInVersion !== dbUser.auth_version) ||
-              (account &&
-                account.type !== "credentials" &&
-                signInVersion === null)
-            )
-              return null;
-            token.authVersion = dbUser.auth_version;
-            token.role = dbUser.role;
-          }
-        }
-
-        if (account && profile && token.sub) {
-          try {
-            console.log("[auth:jwt] START merge block", {
-              provider: account.provider,
-              sub: (token.sub as string).slice(-8),
-            });
-            const unionid = getWechatProfileString(profile, "unionid");
-            if (unionid) {
-              console.log("[auth:jwt] calling mergeByUnionid", {
-                unionid: unionid.slice(0, 8),
-              });
-              const unionidResult = await mergeByUnionid(
-                c.env.DB,
-                c.env.KV,
-                token.sub as string,
-                unionid,
-                {
-                  expectedAuthVersion:
-                    typeof token.authVersion === "number"
-                      ? token.authVersion
-                      : undefined,
-                  oauthBinding,
-                },
-              );
-              console.log("[auth:jwt] mergeByUnionid RETURNED", {
-                merged: unionidResult.merged,
-              });
-              if (unionidResult.promotedVersion !== undefined)
-                promotedVersion = unionidResult.promotedVersion;
-              if (unionidResult.merged) {
-                console.log("[auth:unionid-merge]", {
-                  userId: (token.sub as string).slice(-8),
-                  unionid: unionid.slice(0, 8),
-                  mergedUserIds: unionidResult.mergedUserIds,
-                });
-              }
+      async jwt({ token, user, account, profile }) {
+        try {
+          const result = await (async () => {
+            if (user) {
+              token.sub = user.id;
+              token.name = user.name;
+              if ("phone" in user && user.phone) token.phone = user.phone;
             }
-
-            console.log("[auth:jwt] checking phone merge");
-            const tdbPhone = db(c.env.DB);
-            const userInfoForMerge =
-              await tdbPhone.query.userInfoTable.findFirst({
-                where: (ui, { eq }) => eq(ui.id, token.sub as string),
-                columns: { phone: true },
-              });
-            if (userInfoForMerge?.phone) {
-              console.log("[auth:jwt] calling mergeByPhone", {
-                phone: userInfoForMerge.phone,
-              });
-              const phoneResult = await mergeByPhone(
-                c.env.DB,
-                c.env.KV,
-                token.sub as string,
-                userInfoForMerge.phone,
-                {
-                  expectedAuthVersion:
-                    typeof token.authVersion === "number"
-                      ? token.authVersion
-                      : undefined,
-                  oauthBinding,
-                },
-              );
-              console.log("[auth:jwt] mergeByPhone RETURNED", {
-                merged: phoneResult.merged,
-              });
-              if (phoneResult.promotedVersion !== undefined)
-                promotedVersion = phoneResult.promotedVersion;
-              if (phoneResult.merged) {
-                console.log("[auth:wechat-phone-merge]", {
-                  userId: (token.sub as string).slice(-8),
-                  phone: userInfoForMerge.phone,
-                  mergedUserIds: phoneResult.mergedUserIds,
-                });
-              }
-            }
-            console.log("[auth:jwt] END merge block OK");
-          } catch (mergeErr) {
-            // Identity, privilege and transaction-assertion failures are
-            // terminal for this login. KV cache errors are already isolated
-            // inside phoneMerge and never reach this catch.
-            console.error("[auth:merge-failed] Refusing login:", mergeErr);
-            if (
-              (isNewUser || oauthFlow.createdUser || oauthFlow.linked) &&
+            let promotedVersion: number | undefined;
+            const oauthBinding =
               account &&
-              token.sub
-            ) {
-              const targetId = token.sub as string;
-              const linkedExisting = oauthFlow.linked && !oauthFlow.createdUser;
-              const committed = linkedExisting
-                ? null
-                : await c.env.DB.prepare(
-                    `SELECT 1 AS ok FROM user_info WHERE id = ?
-                     UNION ALL
-                     SELECT 1 AS ok FROM wechat_unionid_claims WHERE user_id = ?
-                     LIMIT 1`,
-                  )
-                    .bind(targetId, targetId)
-                    .first<{ ok: number }>();
-              if (linkedExisting || !committed) {
-                const cleanupDb = db(c.env.DB);
-                await cleanupDb
-                  .delete(accounts)
-                  .where(
-                    and(
-                      eq(accounts.userId, targetId),
-                      eq(accounts.provider, account.provider),
-                      eq(accounts.providerAccountId, account.providerAccountId),
-                    ),
-                  )
-                  .run();
-                if (!linkedExisting) {
-                  await cleanupDb
-                    .delete(users)
-                    .where(
-                      and(
-                        eq(users.id, targetId),
-                        sql`NOT EXISTS (SELECT 1 FROM account WHERE userId = ${targetId})`,
-                        sql`NOT EXISTS (SELECT 1 FROM user_info WHERE id = ${targetId})`,
-                      ),
-                    )
-                    .run();
-                }
+              token.sub &&
+              account.type !== "credentials" &&
+              account.providerAccountId
+                ? {
+                    provider: account.provider,
+                    providerAccountId: account.providerAccountId,
+                    userId: token.sub as string,
+                  }
+                : undefined;
+
+            // Revoke stale JWTs whenever the account auth_version was bumped (for
+            // example after an admin role grant or credential reset).
+            if (token.sub) {
+              const dbUser = await db(c.env.DB).query.users.findFirst({
+                where: (u, { eq }) => eq(u.id, token.sub as string),
+                columns: { role: true, disabled: true, auth_version: true },
+              });
+              if (dbUser) {
+                const tokenVersion =
+                  typeof token.authVersion === "number" ? token.authVersion : 0;
+                const rawUser = user as
+                  | { authVersion?: unknown; auth_version?: unknown }
+                  | null
+                  | undefined;
+                const signInVersion =
+                  typeof rawUser?.authVersion === "number"
+                    ? rawUser.authVersion
+                    : typeof rawUser?.auth_version === "number"
+                      ? rawUser.auth_version
+                      : null;
+                if (
+                  dbUser.disabled ||
+                  (!account && tokenVersion !== dbUser.auth_version) ||
+                  (account &&
+                    signInVersion !== null &&
+                    signInVersion !== dbUser.auth_version) ||
+                  (account &&
+                    account.type !== "credentials" &&
+                    signInVersion === null)
+                )
+                  return null;
+                token.authVersion = dbUser.auth_version;
+                token.role = dbUser.role;
               }
             }
-            throw mergeErr;
-          }
-        }
 
-        // Phone-based merge for SMS login (Auth.js provider id is "sms")
-        if (
-          account?.provider === SMS_AUTH_PROVIDER_ID &&
-          token.sub &&
-          token.phone
-        ) {
-          try {
-            const phone = token.phone as string;
-            const mergeResult = await mergeByPhone(
-              c.env.DB,
-              c.env.KV,
-              token.sub as string,
-              phone,
-              {
-                manageSmsAccount: true,
-                requireExistingSmsAccount: true,
-                expectedAuthVersion:
-                  typeof token.authVersion === "number"
-                    ? token.authVersion
-                    : undefined,
-              },
-            );
-            if (mergeResult.promotedVersion !== undefined)
-              promotedVersion = mergeResult.promotedVersion;
-            if (mergeResult.merged) {
-              console.log("[auth:phone-merge] SMS login triggered merge", {
-                userId: (token.sub as string).slice(-8),
-                phone,
-                mergedUserIds: mergeResult.mergedUserIds,
-                finalRole: mergeResult.role,
-              });
+            if (account && profile && token.sub) {
+              try {
+                console.log("[auth:jwt] START merge block", {
+                  provider: account.provider,
+                  sub: (token.sub as string).slice(-8),
+                });
+                const unionid = getWechatProfileString(profile, "unionid");
+                if (unionid) {
+                  console.log("[auth:jwt] calling mergeByUnionid", {
+                    unionid: unionid.slice(0, 8),
+                  });
+                  const unionidResult = await mergeByUnionid(
+                    c.env.DB,
+                    c.env.KV,
+                    token.sub as string,
+                    unionid,
+                    {
+                      expectedAuthVersion:
+                        typeof token.authVersion === "number"
+                          ? token.authVersion
+                          : undefined,
+                      oauthBinding,
+                    },
+                  );
+                  console.log("[auth:jwt] mergeByUnionid RETURNED", {
+                    merged: unionidResult.merged,
+                  });
+                  if (
+                    unionidResult.merged ||
+                    unionidResult.promotedVersion !== undefined
+                  )
+                    oauthFlow.identityCommitted = true;
+                  if (unionidResult.promotedVersion !== undefined)
+                    promotedVersion = unionidResult.promotedVersion;
+                  if (unionidResult.merged) {
+                    console.log("[auth:unionid-merge]", {
+                      userId: (token.sub as string).slice(-8),
+                      unionid: unionid.slice(0, 8),
+                      mergedUserIds: unionidResult.mergedUserIds,
+                    });
+                  }
+                }
+
+                console.log("[auth:jwt] checking phone merge");
+                const tdbPhone = db(c.env.DB);
+                const userInfoForMerge =
+                  await tdbPhone.query.userInfoTable.findFirst({
+                    where: (ui, { eq }) => eq(ui.id, token.sub as string),
+                    columns: { phone: true },
+                  });
+                if (userInfoForMerge?.phone) {
+                  console.log("[auth:jwt] calling mergeByPhone", {
+                    phone: userInfoForMerge.phone,
+                  });
+                  const phoneResult = await mergeByPhone(
+                    c.env.DB,
+                    c.env.KV,
+                    token.sub as string,
+                    userInfoForMerge.phone,
+                    {
+                      expectedAuthVersion:
+                        typeof token.authVersion === "number"
+                          ? token.authVersion
+                          : undefined,
+                      oauthBinding,
+                    },
+                  );
+                  console.log("[auth:jwt] mergeByPhone RETURNED", {
+                    merged: phoneResult.merged,
+                  });
+                  if (
+                    phoneResult.merged ||
+                    phoneResult.promotedVersion !== undefined
+                  )
+                    oauthFlow.identityCommitted = true;
+                  if (phoneResult.promotedVersion !== undefined)
+                    promotedVersion = phoneResult.promotedVersion;
+                  if (phoneResult.merged) {
+                    console.log("[auth:wechat-phone-merge]", {
+                      userId: (token.sub as string).slice(-8),
+                      phone: userInfoForMerge.phone,
+                      mergedUserIds: phoneResult.mergedUserIds,
+                    });
+                  }
+                }
+                console.log("[auth:jwt] END merge block OK");
+              } catch (mergeErr) {
+                // Identity, privilege and transaction-assertion failures are
+                // terminal for this login. The outer JWT wrapper performs exact
+                // compensation for any unfinished OAuth user/association.
+                console.error("[auth:merge-failed] Refusing login:", mergeErr);
+                throw mergeErr;
+              }
             }
-            token.role = mergeResult.role as UserRole;
-          } catch (mergeErr) {
-            console.error(
-              "[auth:sms-merge-failed] Refusing SMS login after merge failure:",
-              mergeErr,
-            );
-            throw mergeErr;
-          }
-        }
 
-        if (token.sub) {
-          const tokenSub = token.sub;
-          const tdb = db(c.env.DB);
-          const dbUser = await tdb.query.users.findFirst({
-            where: (u, { eq }) => eq(u.id, tokenSub),
-            columns: { role: true, disabled: true, auth_version: true },
-          });
-          if (!dbUser || dbUser.disabled) return null;
-          const startVersion =
-            typeof token.authVersion === "number" ? token.authVersion : null;
-          const allowedVersion = promotedVersion ?? startVersion;
-          if (allowedVersion !== null && dbUser.auth_version !== allowedVersion)
-            return null;
-          token.role = dbUser.role as UserRole;
-          // Only the exact version produced by this transaction (or the
-          // trusted starting version) may be signed into the new JWT.
-          token.authVersion = allowedVersion ?? dbUser.auth_version;
-        }
-        if (
-          account &&
-          token.sub &&
-          account.type !== "credentials" &&
-          account.providerAccountId
-        ) {
-          const bound = await c.env.DB.prepare(
-            `SELECT 1 AS ok FROM account
+            // Phone-based merge for SMS login (Auth.js provider id is "sms")
+            if (
+              account?.provider === SMS_AUTH_PROVIDER_ID &&
+              token.sub &&
+              token.phone
+            ) {
+              try {
+                const phone = token.phone as string;
+                const mergeResult = await mergeByPhone(
+                  c.env.DB,
+                  c.env.KV,
+                  token.sub as string,
+                  phone,
+                  {
+                    manageSmsAccount: true,
+                    requireExistingSmsAccount: true,
+                    expectedAuthVersion:
+                      typeof token.authVersion === "number"
+                        ? token.authVersion
+                        : undefined,
+                  },
+                );
+                if (mergeResult.promotedVersion !== undefined)
+                  promotedVersion = mergeResult.promotedVersion;
+                if (mergeResult.merged) {
+                  console.log("[auth:phone-merge] SMS login triggered merge", {
+                    userId: (token.sub as string).slice(-8),
+                    phone,
+                    mergedUserIds: mergeResult.mergedUserIds,
+                    finalRole: mergeResult.role,
+                  });
+                }
+                token.role = mergeResult.role as UserRole;
+              } catch (mergeErr) {
+                console.error(
+                  "[auth:sms-merge-failed] Refusing SMS login after merge failure:",
+                  mergeErr,
+                );
+                throw mergeErr;
+              }
+            }
+
+            if (token.sub) {
+              const tokenSub = token.sub;
+              const tdb = db(c.env.DB);
+              const dbUser = await tdb.query.users.findFirst({
+                where: (u, { eq }) => eq(u.id, tokenSub),
+                columns: { role: true, disabled: true, auth_version: true },
+              });
+              if (!dbUser || dbUser.disabled) return null;
+              const startVersion =
+                typeof token.authVersion === "number"
+                  ? token.authVersion
+                  : null;
+              const allowedVersion = promotedVersion ?? startVersion;
+              if (
+                allowedVersion !== null &&
+                dbUser.auth_version !== allowedVersion
+              )
+                return null;
+              token.role = dbUser.role as UserRole;
+              // Only the exact version produced by this transaction (or the
+              // trusted starting version) may be signed into the new JWT.
+              token.authVersion = allowedVersion ?? dbUser.auth_version;
+            }
+            if (
+              account &&
+              token.sub &&
+              account.type !== "credentials" &&
+              account.providerAccountId
+            ) {
+              const bound = await c.env.DB.prepare(
+                `SELECT 1 AS ok FROM account
              WHERE provider = ? AND providerAccountId = ? AND userId = ?`,
-          )
-            .bind(account.provider, account.providerAccountId, token.sub)
-            .first<{ ok: number }>();
-          if (!bound) return null;
-        }
+              )
+                .bind(account.provider, account.providerAccountId, token.sub)
+                .first<{ ok: number }>();
+              if (!bound) return null;
+            }
 
-        if (
-          account?.provider === "wechat-mp" &&
-          profile &&
-          getWechatProfileString(profile, "nickname")
-        ) {
-          token.name = getWechatProfileString(profile, "nickname");
-        }
+            if (
+              account?.provider === "wechat-mp" &&
+              profile &&
+              getWechatProfileString(profile, "nickname")
+            ) {
+              token.name = getWechatProfileString(profile, "nickname");
+            }
 
-        return token;
+            return token;
+          })();
+          if (result === null) await cleanupOAuthAttempt(account);
+          return result;
+        } catch (error) {
+          await cleanupOAuthAttempt(account);
+          throw error;
+        }
       },
       async session({ session, token }) {
         if (!session.user || !token.sub) return session;
