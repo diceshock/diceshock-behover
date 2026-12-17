@@ -336,6 +336,7 @@ export const accounts = sqlite.sqliteTable(
     scope: sqlite.text("scope"),
     id_token: sqlite.text("id_token"),
     session_state: sqlite.text("session_state"),
+    write_token: sqlite.text("write_token"),
   },
   (account) => [
     sqlite.primaryKey({

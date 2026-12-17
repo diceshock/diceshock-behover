@@ -299,9 +299,9 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       provider: string;
       providerAccountId: string;
       userId: string;
-      rowId: number;
+      writeToken: string;
     } | null;
-    newClaim: { rowId: number; unionid: string; userId: string } | null;
+    newClaim: { writeToken: string; unionid: string; userId: string } | null;
     identityCommitted: boolean;
   } = {
     createdUserId: null,
@@ -324,58 +324,71 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
     if (
       account?.type === "credentials" ||
       oauthFlow.identityCommitted ||
-      (!oauthFlow.createdUserId && !oauthFlow.linked)
+      (!oauthFlow.createdUserId && !oauthFlow.linked && !oauthFlow.newClaim)
     )
       return;
-    const statements: D1PreparedStatement[] = [];
-    if (oauthFlow.linked) {
-      const linked = oauthFlow.linked;
-      statements.push(
-        c.env.DB.prepare(
-          `DELETE FROM account
-           WHERE rowid = ? AND userId = ? AND provider = ? AND providerAccountId = ?`,
-        ).bind(
-          linked.rowId,
-          linked.userId,
-          linked.provider,
-          linked.providerAccountId,
-        ),
-      );
-    }
-    if (oauthFlow.newClaim) {
-      statements.push(
-        c.env.DB.prepare(
-          `DELETE FROM wechat_unionid_claims
-           WHERE rowid = ? AND unionid = ? AND user_id = ?`,
-        ).bind(
-          oauthFlow.newClaim.rowId,
-          oauthFlow.newClaim.unionid,
-          oauthFlow.newClaim.userId,
-        ),
-      );
-    }
-    if (oauthFlow.createdUserId) {
-      const id = oauthFlow.createdUserId;
-      statements.push(
-        c.env.DB.prepare(
-          `DELETE FROM "user"
+    try {
+      const statements: D1PreparedStatement[] = [];
+      if (oauthFlow.linked) {
+        const linked = oauthFlow.linked;
+        statements.push(
+          c.env.DB.prepare(
+            `DELETE FROM account
+           WHERE write_token = ? AND userId = ? AND provider = ? AND providerAccountId = ?`,
+          ).bind(
+            linked.writeToken,
+            linked.userId,
+            linked.provider,
+            linked.providerAccountId,
+          ),
+        );
+      }
+      if (oauthFlow.newClaim) {
+        statements.push(
+          c.env.DB.prepare(
+            `DELETE FROM wechat_unionid_claims
+           WHERE write_token = ? AND unionid = ? AND user_id = ?`,
+          ).bind(
+            oauthFlow.newClaim.writeToken,
+            oauthFlow.newClaim.unionid,
+            oauthFlow.newClaim.userId,
+          ),
+        );
+      }
+      if (oauthFlow.createdUserId) {
+        const id = oauthFlow.createdUserId;
+        statements.push(
+          c.env.DB.prepare(
+            `DELETE FROM "user"
            WHERE id = ?
              AND NOT EXISTS (SELECT 1 FROM account WHERE userId = ?)
              AND NOT EXISTS (SELECT 1 FROM user_info WHERE id = ?)
              AND NOT EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE user_id = ?)`,
-        ).bind(id, id, id, id),
-      );
-    }
-    if (statements.length === 0) return;
-    try {
-      await c.env.DB.batch(statements);
-      oauthFlow.linked = null;
-      oauthFlow.newClaim = null;
-      oauthFlow.createdUserId = null;
+          ).bind(id, id, id, id),
+        );
+      }
+      if (statements.length === 0) return;
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await c.env.DB.batch(statements);
+          oauthFlow.linked = null;
+          oauthFlow.newClaim = null;
+          oauthFlow.createdUserId = null;
+          return;
+        } catch (error) {
+          lastError = error;
+          console.error(
+            `[auth:oauth-cleanup] atomic cleanup failed (attempt ${attempt}/3)`,
+            error,
+          );
+        }
+      }
+      throw lastError;
     } catch (error) {
-      // Keep the flow markers so a later retry can attempt cleanup again.
-      // The original authentication error is rethrown by the caller.
-      console.error("[auth:oauth-cleanup] atomic cleanup failed", error);
+      // Statement construction errors and exhausted retries are logged here;
+      // the original authentication error remains the one thrown to callers.
+      console.error("[auth:oauth-cleanup] cleanup exhausted or invalid", error);
     }
   };
   type AdapterAccountUser = Awaited<
@@ -540,11 +553,12 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                 scope: (account.scope as string | null) ?? null,
                 id_token: (account.id_token as string | null) ?? null,
                 session_state: (account.session_state as string | null) ?? null,
+                write_token: crypto.randomUUID(),
               })
               .onConflictDoNothing()
               .returning({
                 userId: accounts.userId,
-                rowId: sql<number>`rowid`,
+                writeToken: accounts.write_token,
               }),
             tdb.insert(oauthLinkAssertions).values({
               ok: sql`CASE WHEN (
@@ -556,12 +570,7 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
             tdb.delete(oauthLinkAssertions),
           ] as unknown as Parameters<typeof tdb.batch>[0]);
         } catch (error) {
-          await cleanupOAuthAttempt({
-            provider: account.provider,
-            providerAccountId: account.providerAccountId,
-            userId: account.userId,
-            type: account.type,
-          });
+          // The outer linkAccount catch performs one unified compensation.
           throw error;
         }
         const rawInsert = linkBatchResults[1] as unknown;
@@ -569,14 +578,14 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
           ? rawInsert
           : ((rawInsert as { results?: unknown[] } | null)?.results ?? []);
         const inserted = insertedRows[0] as
-          | { userId?: unknown; rowId?: unknown; rowid?: unknown }
+          | { userId?: unknown; writeToken?: unknown }
           | undefined;
-        oauthFlow.linked = inserted
+        oauthFlow.linked = inserted?.writeToken
           ? {
               provider: account.provider,
               providerAccountId: account.providerAccountId,
               userId: account.userId,
-              rowId: Number(inserted.rowId ?? inserted.rowid),
+              writeToken: String(inserted.writeToken),
             }
           : null;
       } catch (error) {
@@ -726,6 +735,9 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                           ? token.authVersion
                           : undefined,
                       oauthBinding,
+                      onClaimInserted: (claim) => {
+                        oauthFlow.newClaim = claim;
+                      },
                     },
                   );
                   console.log("[auth:jwt] mergeByUnionid RETURNED", {

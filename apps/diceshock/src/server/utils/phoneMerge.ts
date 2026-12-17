@@ -53,6 +53,7 @@ const wechatUnionidClaims = sqliteTable("wechat_unionid_claims", {
   unionid: text("unionid").primaryKey(),
   userId: text("user_id").notNull(),
   updatedAt: integer("updated_at").notNull(),
+  writeToken: text("write_token"),
 });
 
 export interface MergeResult {
@@ -65,8 +66,8 @@ export interface MergeResult {
   promoted?: boolean;
   /** Exact auth_version returned by this transaction's promotion UPDATE. */
   promotedVersion?: number;
-  /** First-claim INSERT row identity created by this transaction. */
-  newClaim?: { rowId: number; unionid: string; userId: string };
+  /** Durable token returned by this transaction's first-claim INSERT. */
+  newClaim?: { writeToken: string; unionid: string; userId: string };
 }
 
 // ---------------------------------------------------------------------------
@@ -1381,6 +1382,11 @@ export async function mergeByUnionid(
       providerAccountId: string;
       userId: string;
     };
+    onClaimInserted?: (claim: {
+      writeToken: string;
+      unionid: string;
+      userId: string;
+    }) => void;
   } = {},
 ): Promise<MergeResult> {
   const d = db(DB);
@@ -1427,37 +1433,51 @@ export async function mergeByUnionid(
         );
     }
     let newClaim:
-      | { rowId: number; unionid: string; userId: string }
+      | { writeToken: string; unionid: string; userId: string }
       | undefined;
     if (!claim) {
       const now = Date.now();
+      const writeToken = crypto.randomUUID();
+      let inserted: { results?: Array<{ write_token: string }> };
       if (options.oauthBinding && options.expectedAuthVersion !== undefined) {
-        const inserted = await DB.prepare(
-          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
-           SELECT ?,?,? WHERE EXISTS (
+        inserted = await DB.prepare(
+          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at,write_token)
+           SELECT ?,?,?,? WHERE EXISTS (
              SELECT 1 FROM account a JOIN "user" u ON u.id = a.userId
              WHERE a.provider = ? AND a.providerAccountId = ? AND a.userId = ?
                AND u.disabled = 0 AND u.auth_version = ?
            )
-           RETURNING rowid`,
+           RETURNING write_token`,
         )
           .bind(
             unionid,
             targetUserId,
             now,
+            writeToken,
             options.oauthBinding.provider,
             options.oauthBinding.providerAccountId,
             options.oauthBinding.userId,
             options.expectedAuthVersion,
           )
-          .all<{ rowid: number }>();
-        const row = inserted.results?.[0];
-        if (row) newClaim = { rowId: row.rowid, unionid, userId: targetUserId };
+          .all<{ write_token: string }>();
       } else {
-        await d
-          .insert(wechatUnionidClaims)
-          .values({ unionid, userId: targetUserId, updatedAt: now })
-          .onConflictDoNothing();
+        inserted = await DB.prepare(
+          `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at,write_token)
+           VALUES (?,?,?,?)
+           RETURNING write_token`,
+        )
+          .bind(unionid, targetUserId, now, writeToken)
+          .all<{ write_token: string }>();
+      }
+      const row = inserted.results?.[0];
+      if (row) {
+        newClaim = {
+          writeToken: row.write_token,
+          unionid,
+          userId: targetUserId,
+        };
+        // Record immediately, before any owner/role query can throw.
+        options.onClaimInserted?.(newClaim);
       }
       const owner = await d
         .select({ userId: wechatUnionidClaims.userId })
@@ -1466,15 +1486,6 @@ export async function mergeByUnionid(
         .get();
       if (!owner || owner.userId !== targetUserId)
         throw new IdentityConflictError("UnionID 归属发生并发变化");
-      if (!newClaim) {
-        const exact = await DB.prepare(
-          "SELECT rowid FROM wechat_unionid_claims WHERE unionid = ? AND user_id = ?",
-        )
-          .bind(unionid, targetUserId)
-          .first<{ rowid: number }>();
-        if (exact)
-          newClaim = { rowId: exact.rowid, unionid, userId: targetUserId };
-      }
     }
     await putUnionidCache(KV, unionid, targetUserId);
     const targetUser = await d.query.users.findFirst({

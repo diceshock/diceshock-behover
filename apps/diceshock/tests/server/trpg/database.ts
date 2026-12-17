@@ -20,12 +20,12 @@ export function createDatabase() {
  CREATE TABLE user_credentials (user_id TEXT PRIMARY KEY,password_hash TEXT,algorithm TEXT,salt TEXT,iterations INTEGER,created_at INTEGER,updated_at INTEGER);
  CREATE TABLE qr_login_sessions (id TEXT PRIMARY KEY,creator_token TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',user_id TEXT,confirm_token TEXT,expires_at INTEGER NOT NULL,create_at INTEGER NOT NULL,auth_version INTEGER);
  CREATE TABLE account_merge_assertions (ok INTEGER NOT NULL CHECK (ok = 1));
- CREATE TABLE wechat_unionid_claims (unionid TEXT PRIMARY KEY,user_id TEXT NOT NULL,updated_at INTEGER NOT NULL);
+ CREATE TABLE wechat_unionid_claims (unionid TEXT PRIMARY KEY,user_id TEXT NOT NULL,updated_at INTEGER NOT NULL,write_token TEXT);
  CREATE TABLE user_badges (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,badge_type TEXT,badge_rank INTEGER,category TEXT,period_label TEXT,title TEXT,awarded_at INTEGER,created_at INTEGER);
  CREATE TABLE user_preferences (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,raw_text TEXT,rrule TEXT,categories TEXT,player_count INTEGER,enabled INTEGER DEFAULT 1);
  CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER,auth_version INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE sms_codes (phone TEXT PRIMARY KEY,code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,consumed_at INTEGER);
- CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,PRIMARY KEY(provider,providerAccountId));
+ CREATE TABLE account (userId TEXT REFERENCES "user"(id),type TEXT NOT NULL,provider TEXT NOT NULL,providerAccountId TEXT NOT NULL,refresh_token TEXT,access_token TEXT,expires_at INTEGER,token_type TEXT,scope TEXT,id_token TEXT,session_state TEXT,write_token TEXT,PRIMARY KEY(provider,providerAccountId));
  `);
   sqlite.exec(
     readFileSync(
