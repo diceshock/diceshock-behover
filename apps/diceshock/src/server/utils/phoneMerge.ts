@@ -65,6 +65,8 @@ export interface MergeResult {
   promoted?: boolean;
   /** Exact auth_version returned by this transaction's promotion UPDATE. */
   promotedVersion?: number;
+  /** First-claim INSERT row identity created by this transaction. */
+  newClaim?: { rowId: number; unionid: string; userId: string };
 }
 
 // ---------------------------------------------------------------------------
@@ -1424,16 +1426,20 @@ export async function mergeByUnionid(
           "OAuth 绑定已失效，拒绝建立 UnionID claim",
         );
     }
+    let newClaim:
+      | { rowId: number; unionid: string; userId: string }
+      | undefined;
     if (!claim) {
       const now = Date.now();
       if (options.oauthBinding && options.expectedAuthVersion !== undefined) {
-        await DB.prepare(
+        const inserted = await DB.prepare(
           `INSERT OR IGNORE INTO wechat_unionid_claims(unionid,user_id,updated_at)
            SELECT ?,?,? WHERE EXISTS (
              SELECT 1 FROM account a JOIN "user" u ON u.id = a.userId
              WHERE a.provider = ? AND a.providerAccountId = ? AND a.userId = ?
                AND u.disabled = 0 AND u.auth_version = ?
-           )`,
+           )
+           RETURNING rowid`,
         )
           .bind(
             unionid,
@@ -1444,7 +1450,9 @@ export async function mergeByUnionid(
             options.oauthBinding.userId,
             options.expectedAuthVersion,
           )
-          .run();
+          .all<{ rowid: number }>();
+        const row = inserted.results?.[0];
+        if (row) newClaim = { rowId: row.rowid, unionid, userId: targetUserId };
       } else {
         await d
           .insert(wechatUnionidClaims)
@@ -1458,6 +1466,15 @@ export async function mergeByUnionid(
         .get();
       if (!owner || owner.userId !== targetUserId)
         throw new IdentityConflictError("UnionID 归属发生并发变化");
+      if (!newClaim) {
+        const exact = await DB.prepare(
+          "SELECT rowid FROM wechat_unionid_claims WHERE unionid = ? AND user_id = ?",
+        )
+          .bind(unionid, targetUserId)
+          .first<{ rowid: number }>();
+        if (exact)
+          newClaim = { rowId: exact.rowid, unionid, userId: targetUserId };
+      }
     }
     await putUnionidCache(KV, unionid, targetUserId);
     const targetUser = await d.query.users.findFirst({
@@ -1468,6 +1485,7 @@ export async function mergeByUnionid(
       merged: false,
       mergedUserIds: [],
       role: targetUser?.role ?? "customer",
+      newClaim,
     };
   }
 

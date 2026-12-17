@@ -299,9 +299,16 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       provider: string;
       providerAccountId: string;
       userId: string;
+      rowId: number;
     } | null;
+    newClaim: { rowId: number; unionid: string; userId: string } | null;
     identityCommitted: boolean;
-  } = { createdUserId: null, linked: null, identityCommitted: false };
+  } = {
+    createdUserId: null,
+    linked: null,
+    newClaim: null,
+    identityCommitted: false,
+  };
 
   const cleanupOAuthAttempt = async (
     account:
@@ -315,50 +322,60 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       | undefined,
   ) => {
     if (
-      !account?.provider ||
-      !account.providerAccountId ||
-      account.type === "credentials" ||
-      oauthFlow.identityCommitted
+      account?.type === "credentials" ||
+      oauthFlow.identityCommitted ||
+      (!oauthFlow.createdUserId && !oauthFlow.linked)
     )
       return;
+    const statements: D1PreparedStatement[] = [];
     if (oauthFlow.linked) {
       const linked = oauthFlow.linked;
-      try {
-        await c.env.DB.prepare(
-          `DELETE FROM account WHERE userId = ? AND provider = ? AND providerAccountId = ?`,
-        )
-          .bind(linked.userId, linked.provider, linked.providerAccountId)
-          .run();
-        oauthFlow.linked = null;
-      } catch (error) {
-        console.error("[auth:oauth-cleanup] account cleanup failed", error);
-      }
+      statements.push(
+        c.env.DB.prepare(
+          `DELETE FROM account
+           WHERE rowid = ? AND userId = ? AND provider = ? AND providerAccountId = ?`,
+        ).bind(
+          linked.rowId,
+          linked.userId,
+          linked.provider,
+          linked.providerAccountId,
+        ),
+      );
+    }
+    if (oauthFlow.newClaim) {
+      statements.push(
+        c.env.DB.prepare(
+          `DELETE FROM wechat_unionid_claims
+           WHERE rowid = ? AND unionid = ? AND user_id = ?`,
+        ).bind(
+          oauthFlow.newClaim.rowId,
+          oauthFlow.newClaim.unionid,
+          oauthFlow.newClaim.userId,
+        ),
+      );
     }
     if (oauthFlow.createdUserId) {
       const id = oauthFlow.createdUserId;
-      const counts = await c.env.DB.prepare(
-        `SELECT
-          (SELECT count(*) FROM account WHERE userId = ?) AS accounts,
-          (SELECT count(*) FROM user_info WHERE id = ?) AS profiles,
-          (SELECT count(*) FROM wechat_unionid_claims WHERE user_id = ?) AS claims`,
-      )
-        .bind(id, id, id)
-        .first<{ accounts: number; profiles: number; claims: number }>();
-      if (counts && counts.accounts === 0 && counts.profiles === 0) {
-        try {
-          await c.env.DB.prepare(
-            "DELETE FROM wechat_unionid_claims WHERE user_id = ?",
-          )
-            .bind(id)
-            .run();
-          await c.env.DB.prepare('DELETE FROM "user" WHERE id = ?')
-            .bind(id)
-            .run();
-          oauthFlow.createdUserId = null;
-        } catch (error) {
-          console.error("[auth:oauth-cleanup] user cleanup failed", error);
-        }
-      }
+      statements.push(
+        c.env.DB.prepare(
+          `DELETE FROM "user"
+           WHERE id = ?
+             AND NOT EXISTS (SELECT 1 FROM account WHERE userId = ?)
+             AND NOT EXISTS (SELECT 1 FROM user_info WHERE id = ?)
+             AND NOT EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE user_id = ?)`,
+        ).bind(id, id, id, id),
+      );
+    }
+    if (statements.length === 0) return;
+    try {
+      await c.env.DB.batch(statements);
+      oauthFlow.linked = null;
+      oauthFlow.newClaim = null;
+      oauthFlow.createdUserId = null;
+    } catch (error) {
+      // Keep the flow markers so a later retry can attempt cleanup again.
+      // The original authentication error is rethrown by the caller.
+      console.error("[auth:oauth-cleanup] atomic cleanup failed", error);
     }
   };
   type AdapterAccountUser = Awaited<
@@ -371,17 +388,27 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
     ) {
       const created = await baseAdapter.createUser!(user);
       oauthFlow.createdUserId = created.id;
-      const row = await tdb.query.users.findFirst({
-        where: (u, { eq }) => eq(u.id, created.id),
-        columns: { role: true, auth_version: true },
-      });
-      return {
-        ...created,
-        authVersion: row?.auth_version ?? 0,
-        role: row?.role ?? "customer",
-      } as unknown as Awaited<
-        ReturnType<NonNullable<typeof baseAdapter.createUser>>
-      >;
+      try {
+        const row = await tdb.query.users.findFirst({
+          where: (u, { eq }) => eq(u.id, created.id),
+          columns: { role: true, auth_version: true },
+        });
+        return {
+          ...created,
+          authVersion: row?.auth_version ?? 0,
+          role: row?.role ?? "customer",
+        } as unknown as Awaited<
+          ReturnType<NonNullable<typeof baseAdapter.createUser>>
+        >;
+      } catch (error) {
+        await cleanupOAuthAttempt({
+          provider: "pending",
+          providerAccountId: "pending",
+          userId: created.id,
+          type: "oauth",
+        });
+        throw error;
+      }
     },
     async getUser(id: Parameters<NonNullable<typeof baseAdapter.getUser>>[0]) {
       const base = await baseAdapter.getUser!(id);
@@ -452,78 +479,106 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
     async linkAccount(
       account: Parameters<NonNullable<typeof baseAdapter.linkAccount>>[0],
     ) {
-      // Auth.js links OAuth accounts before the JWT callback. Re-check the
-      // target account/version here so a guard-pass then promotion cannot
-      // attach a new credential to the old identity.
-      const target = await tdb.query.users.findFirst({
-        where: (u, { eq }) => eq(u.id, account.userId),
-        columns: { disabled: true, auth_version: true },
-      });
-      if (!target || target.disabled)
-        throw new Error("OAuth link target is unavailable");
-      const cookieHeader = c.req.header("cookie") ?? "";
-      let expectedVersion = target.auth_version;
-      if (hasAuthSessionCookie(cookieHeader)) {
-        const authUser = await getAuthUser(c);
-        const authId =
-          authUser?.user?.id ??
-          (authUser?.token?.sub as string | undefined) ??
-          null;
-        const tokenVersion = (
-          authUser as { token?: { authVersion?: unknown } } | null
-        )?.token?.authVersion;
-        if (
-          !authUser ||
-          authId !== account.userId ||
-          typeof tokenVersion !== "number" ||
-          tokenVersion !== target.auth_version
-        ) {
-          throw new Error("OAuth link session is no longer valid");
-        }
-        expectedVersion = tokenVersion;
-      }
-
-      // Conditional write: re-check target version/enabled and provider
-      // ownership in the same batch as the account INSERT. A concurrent
-      // promotion/disable or a conflicting provider owner rolls back the link.
-      let linkBatchResults: readonly unknown[] = [];
       try {
-        linkBatchResults = await tdb.batch([
-          tdb.insert(oauthLinkAssertions).values({
-            ok: sql`CASE WHEN EXISTS (
+        // Auth.js links OAuth accounts before the JWT callback. Re-check the
+        // target account/version here so a guard-pass then promotion cannot
+        // attach a new credential to the old identity.
+        const target = await tdb.query.users.findFirst({
+          where: (u, { eq }) => eq(u.id, account.userId),
+          columns: { disabled: true, auth_version: true },
+        });
+        if (!target || target.disabled)
+          throw new Error("OAuth link target is unavailable");
+        const cookieHeader = c.req.header("cookie") ?? "";
+        let expectedVersion = target.auth_version;
+        if (hasAuthSessionCookie(cookieHeader)) {
+          const authUser = await getAuthUser(c);
+          const authId =
+            authUser?.user?.id ??
+            (authUser?.token?.sub as string | undefined) ??
+            null;
+          const tokenVersion = (
+            authUser as { token?: { authVersion?: unknown } } | null
+          )?.token?.authVersion;
+          if (
+            !authUser ||
+            authId !== account.userId ||
+            typeof tokenVersion !== "number" ||
+            tokenVersion !== target.auth_version
+          ) {
+            throw new Error("OAuth link session is no longer valid");
+          }
+          expectedVersion = tokenVersion;
+        }
+
+        // Conditional write: re-check target version/enabled and provider
+        // ownership in the same batch as the account INSERT. A concurrent
+        // promotion/disable or a conflicting provider owner rolls back the link.
+        let linkBatchResults: readonly unknown[] = [];
+        try {
+          linkBatchResults = await tdb.batch([
+            tdb.insert(oauthLinkAssertions).values({
+              ok: sql`CASE WHEN EXISTS (
             SELECT 1 FROM "user" WHERE id = ${account.userId}
               AND disabled = 0 AND auth_version = ${expectedVersion}
           ) THEN 1 ELSE 0 END`,
-          }),
-          tdb
-            .insert(accounts)
-            .values({
-              userId: account.userId,
-              type: account.type,
-              provider: account.provider,
-              providerAccountId: account.providerAccountId,
-              refresh_token: (account.refresh_token as string | null) ?? null,
-              access_token: (account.access_token as string | null) ?? null,
-              expires_at:
-                typeof account.expires_at === "number"
-                  ? account.expires_at
-                  : null,
-              token_type: (account.token_type as string | null) ?? null,
-              scope: (account.scope as string | null) ?? null,
-              id_token: (account.id_token as string | null) ?? null,
-              session_state: (account.session_state as string | null) ?? null,
-            })
-            .onConflictDoNothing()
-            .returning({ userId: accounts.userId }),
-          tdb.insert(oauthLinkAssertions).values({
-            ok: sql`CASE WHEN (
+            }),
+            tdb
+              .insert(accounts)
+              .values({
+                userId: account.userId,
+                type: account.type,
+                provider: account.provider,
+                providerAccountId: account.providerAccountId,
+                refresh_token: (account.refresh_token as string | null) ?? null,
+                access_token: (account.access_token as string | null) ?? null,
+                expires_at:
+                  typeof account.expires_at === "number"
+                    ? account.expires_at
+                    : null,
+                token_type: (account.token_type as string | null) ?? null,
+                scope: (account.scope as string | null) ?? null,
+                id_token: (account.id_token as string | null) ?? null,
+                session_state: (account.session_state as string | null) ?? null,
+              })
+              .onConflictDoNothing()
+              .returning({
+                userId: accounts.userId,
+                rowId: sql<number>`rowid`,
+              }),
+            tdb.insert(oauthLinkAssertions).values({
+              ok: sql`CASE WHEN (
             SELECT userId FROM account
             WHERE provider = ${account.provider}
               AND providerAccountId = ${account.providerAccountId}
           ) = ${account.userId} THEN 1 ELSE 0 END`,
-          }),
-          tdb.delete(oauthLinkAssertions),
-        ] as unknown as Parameters<typeof tdb.batch>[0]);
+            }),
+            tdb.delete(oauthLinkAssertions),
+          ] as unknown as Parameters<typeof tdb.batch>[0]);
+        } catch (error) {
+          await cleanupOAuthAttempt({
+            provider: account.provider,
+            providerAccountId: account.providerAccountId,
+            userId: account.userId,
+            type: account.type,
+          });
+          throw error;
+        }
+        const rawInsert = linkBatchResults[1] as unknown;
+        const insertedRows = Array.isArray(rawInsert)
+          ? rawInsert
+          : ((rawInsert as { results?: unknown[] } | null)?.results ?? []);
+        const inserted = insertedRows[0] as
+          | { userId?: unknown; rowId?: unknown; rowid?: unknown }
+          | undefined;
+        oauthFlow.linked = inserted
+          ? {
+              provider: account.provider,
+              providerAccountId: account.providerAccountId,
+              userId: account.userId,
+              rowId: Number(inserted.rowId ?? inserted.rowid),
+            }
+          : null;
       } catch (error) {
         await cleanupOAuthAttempt({
           provider: account.provider,
@@ -533,18 +588,6 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
         });
         throw error;
       }
-      const rawInsert = linkBatchResults[1] as unknown;
-      const insertedRows = Array.isArray(rawInsert)
-        ? rawInsert
-        : ((rawInsert as { results?: unknown[] } | null)?.results ?? []);
-      oauthFlow.linked =
-        insertedRows.length > 0
-          ? {
-              provider: account.provider,
-              providerAccountId: account.providerAccountId,
-              userId: account.userId,
-            }
-          : null;
     },
   };
 
@@ -693,6 +736,8 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
                     unionidResult.promotedVersion !== undefined
                   )
                     oauthFlow.identityCommitted = true;
+                  if (unionidResult.newClaim)
+                    oauthFlow.newClaim = unionidResult.newClaim;
                   if (unionidResult.promotedVersion !== undefined)
                     promotedVersion = unionidResult.promotedVersion;
                   if (unionidResult.merged) {
