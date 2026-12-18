@@ -22,6 +22,7 @@ import { FACTORY } from "../factory";
 import { WechatMP, WechatMPSilent, WechatOpen } from "../providers/wechat";
 import {
   enqueueOAuthCleanup,
+  processOAuthCleanupCursor,
   processPendingOAuthCleanups,
 } from "../services/oauthCleanup";
 import { consumeSmsCode } from "../services/smsCode";
@@ -278,6 +279,7 @@ export async function oauthCallbackSessionGuard(
 ) {
   try {
     await processPendingOAuthCleanups(c.env.DB);
+    await processOAuthCleanupCursor(c.env.DB);
   } catch (error) {
     console.error("[auth:oauth-cleanup] pending recovery failed", error);
   }

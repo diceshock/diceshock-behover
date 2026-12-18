@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { processPendingOAuthCleanups } from "@/server/services/oauthCleanup";
+import {
+  processOAuthCleanupCursor,
+  processPendingOAuthCleanups,
+} from "@/server/services/oauthCleanup";
 import { createDatabase } from "../trpg/database";
 
 let fixture: ReturnType<typeof createDatabase>;
@@ -65,6 +68,22 @@ it("deletes only the exact token row and removes the job", async () => {
       .prepare("SELECT count(*) AS n FROM wechat_unionid_claims WHERE unionid='union-1'")
       .get()?.n,
   ).toBe(1);
+});
+
+it("cursor inspection advances past jobs in stable batches", async () => {
+  addJob("cursor-1", { userId: "cleanup-u" });
+  addJob("cursor-2", { userId: "cleanup-u" });
+  addJob("cursor-3", { userId: "cleanup-u" });
+  await processOAuthCleanupCursor(fixture.d1, 2);
+  expect(
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
+      ?.n,
+  ).toBe(1);
+  await processOAuthCleanupCursor(fixture.d1, 2);
+  expect(
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
+      ?.n,
+  ).toBe(0);
 });
 
 it("keeps a user that gained a profile before recovery ran", async () => {

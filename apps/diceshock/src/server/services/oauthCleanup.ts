@@ -44,6 +44,124 @@ export async function enqueueOAuthCleanup(
   }
 }
 
+/**
+ * Independent inspection pass with a persistent cursor. Unlike the scheduled
+ * pass it advances past failed heads, so a job whose attempt bookkeeping is
+ * broken cannot block later jobs forever. It still only touches exact tokens.
+ */
+export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
+  const state = await DB.prepare(
+    "SELECT cursor_created_at, cursor_id FROM oauth_cleanup_state WHERE id = 1",
+  ).first<{ cursor_created_at: number; cursor_id: string }>();
+  const cursorAt = state?.cursor_created_at ?? 0;
+  const cursorId = state?.cursor_id ?? "";
+  const jobs = await DB.prepare(
+    `SELECT id, account_write_token, account_user_id, account_provider,
+      account_provider_id, claim_write_token, claim_unionid, claim_user_id,
+      created_user_id, attempts, created_at
+     FROM oauth_cleanup_jobs
+     WHERE attempts < 10 AND (
+       created_at > ? OR (created_at = ? AND id > ?)
+     )
+     ORDER BY created_at ASC, id ASC LIMIT ?`,
+  )
+    .bind(cursorAt, cursorAt, cursorId, limit)
+    .all<CleanupJob & { created_at: number }>();
+  const list = jobs.results ?? [];
+  if (list.length === 0) {
+    await DB.prepare(
+      "UPDATE oauth_cleanup_state SET cursor_created_at=0, cursor_id='' WHERE id=1",
+    ).run();
+    return;
+  }
+  const last = list[list.length - 1];
+  await DB.prepare(
+    "UPDATE oauth_cleanup_state SET cursor_created_at=?, cursor_id=? WHERE id=1",
+  )
+    .bind(
+      list.length < limit ? 0 : last.created_at,
+      list.length < limit ? "" : last.id,
+    )
+    .run();
+  for (const job of list) {
+    try {
+      const statements: D1PreparedStatement[] = [];
+      if (
+        job.account_write_token &&
+        job.account_user_id &&
+        job.account_provider &&
+        job.account_provider_id
+      ) {
+        statements.push(
+          DB.prepare(
+            `DELETE FROM account WHERE write_token = ? AND userId = ? AND provider = ? AND providerAccountId = ?`,
+          ).bind(
+            job.account_write_token,
+            job.account_user_id,
+            job.account_provider,
+            job.account_provider_id,
+          ),
+        );
+      }
+      if (job.claim_write_token && job.claim_unionid && job.claim_user_id) {
+        statements.push(
+          DB.prepare(
+            `DELETE FROM wechat_unionid_claims WHERE write_token = ? AND unionid = ? AND user_id = ?`,
+          ).bind(job.claim_write_token, job.claim_unionid, job.claim_user_id),
+        );
+      }
+      if (job.created_user_id) {
+        const id = job.created_user_id;
+        statements.push(
+          DB.prepare(
+            `DELETE FROM "user" WHERE id = ? AND NOT EXISTS (SELECT 1 FROM account WHERE userId = ?) AND NOT EXISTS (SELECT 1 FROM user_info WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE user_id = ?)`,
+          ).bind(id, id, id, id),
+        );
+      }
+      statements.push(
+        DB.prepare("DELETE FROM oauth_cleanup_jobs WHERE id = ?").bind(job.id),
+      );
+      await DB.batch(statements);
+    } catch (error) {
+      console.error(
+        `[oauth-cleanup:alert] cursor pass job ${job.id} failed`,
+        error,
+      );
+      try {
+        await DB.prepare(
+          `UPDATE oauth_cleanup_jobs SET attempts = attempts + 1,
+           next_attempt_at = ?, last_error = ? WHERE id = ?`,
+        )
+          .bind(Date.now() + 1000, String(error).slice(0, 1000), job.id)
+          .run();
+      } catch (bookkeepingError) {
+        console.error(
+          `[oauth-cleanup:alert] cursor pass bookkeeping failed for ${job.id}`,
+          bookkeepingError,
+        );
+      }
+    }
+  }
+}
+
+export async function getOAuthCleanupHealth(DB: D1Database) {
+  return DB.prepare(
+    `SELECT
+      SUM(CASE WHEN attempts >= 10 THEN 1 ELSE 0 END) AS quarantined,
+      SUM(CASE WHEN next_attempt_at <= ? THEN 1 ELSE 0 END) AS due,
+      MIN(next_attempt_at) AS oldest_next_attempt_at,
+      MIN(CASE WHEN attempts > 0 THEN last_error END) AS last_error
+     FROM oauth_cleanup_jobs`,
+  )
+    .bind(Date.now())
+    .first<{
+      quarantined: number;
+      due: number;
+      oldest_next_attempt_at: number | null;
+      last_error: string | null;
+    }>();
+}
+
 type CleanupJob = {
   id: string;
   account_write_token: string | null;

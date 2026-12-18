@@ -22,6 +22,8 @@ export function createDatabase() {
  CREATE TABLE account_merge_assertions (ok INTEGER NOT NULL CHECK (ok = 1));
  CREATE TABLE wechat_unionid_claims (unionid TEXT PRIMARY KEY,user_id TEXT NOT NULL,updated_at INTEGER NOT NULL,write_token TEXT);
  CREATE TABLE oauth_cleanup_jobs (id TEXT PRIMARY KEY,account_write_token TEXT,account_user_id TEXT,account_provider TEXT,account_provider_id TEXT,claim_write_token TEXT,claim_unionid TEXT,claim_user_id TEXT,created_user_id TEXT,created_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT,next_attempt_at INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE oauth_cleanup_state (id INTEGER PRIMARY KEY CHECK (id = 1),cursor_created_at INTEGER NOT NULL DEFAULT 0,cursor_id TEXT NOT NULL DEFAULT '');
+ INSERT INTO oauth_cleanup_state(id,cursor_created_at,cursor_id) VALUES (1,0,'');
  CREATE TABLE user_badges (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,badge_type TEXT,badge_rank INTEGER,category TEXT,period_label TEXT,title TEXT,awarded_at INTEGER,created_at INTEGER);
  CREATE TABLE user_preferences (id TEXT PRIMARY KEY,user_id TEXT NOT NULL,raw_text TEXT,rrule TEXT,categories TEXT,player_count INTEGER,enabled INTEGER DEFAULT 1);
  CREATE TABLE session (sessionToken TEXT PRIMARY KEY,userId TEXT REFERENCES "user"(id),expires INTEGER,auth_version INTEGER NOT NULL DEFAULT 0);
