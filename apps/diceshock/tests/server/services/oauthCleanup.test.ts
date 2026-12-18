@@ -40,6 +40,9 @@ function addJob(
 }
 
 it("guard attempts a job at most once per request and retries next request", async () => {
+  fixture.sqlite.exec(
+    `INSERT INTO "user"(id,name,role) VALUES ('cleanup-u','Cleanup','customer');`,
+  );
   addJob("guard-job", { userId: "cleanup-u" });
   const original = fixture.d1 as unknown as {
     prepare: (q: string) => {
@@ -90,6 +93,11 @@ it("guard attempts a job at most once per request and retries next request", asy
       )
       .get()?.attempts,
   ).toBe(0);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT count(*) AS n FROM \"user\" WHERE id='cleanup-u'")
+      .get()?.n,
+  ).toBe(1);
   const second = await app.request("http://localhost/api/auth/ok", {}, {
     DB: fixture.d1,
   } as never);
@@ -97,6 +105,11 @@ it("guard attempts a job at most once per request and retries next request", asy
   expect(
     fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
       ?.n,
+  ).toBe(0);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT count(*) AS n FROM \"user\" WHERE id='cleanup-u'")
+      .get()?.n,
   ).toBe(0);
 });
 
