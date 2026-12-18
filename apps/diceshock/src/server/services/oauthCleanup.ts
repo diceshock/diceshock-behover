@@ -60,73 +60,87 @@ type CleanupJob = {
  * carrying the exact per-insert write token recorded by the failed request;
  * user deletion is still guarded by absence of account/profile/claim rows.
  */
-export async function processPendingOAuthCleanups(DB: D1Database, limit = 20) {
+export async function processPendingOAuthCleanups(
+  DB: D1Database,
+  limit = 5,
+  maxMs = 30,
+) {
+  const startedAt = Date.now();
+  // Failed jobs accumulate attempts, so newly enqueued (attempts=0) jobs are
+  // selected first. Jobs quarantined at 10 attempts need manual reset/alert.
   const jobs = await DB.prepare(
     `SELECT id, account_write_token, account_user_id, account_provider,
       account_provider_id, claim_write_token, claim_unionid, claim_user_id,
       created_user_id, attempts
-     FROM oauth_cleanup_jobs ORDER BY created_at ASC LIMIT ?`,
+     FROM oauth_cleanup_jobs
+     WHERE attempts < 10
+     ORDER BY attempts ASC, created_at ASC LIMIT ?`,
   )
     .bind(limit)
     .all<CleanupJob>();
   for (const job of jobs.results ?? []) {
-    const statements: D1PreparedStatement[] = [];
-    if (
-      job.account_write_token &&
-      job.account_user_id &&
-      job.account_provider &&
-      job.account_provider_id
-    ) {
-      statements.push(
-        DB.prepare(
-          `DELETE FROM account WHERE write_token = ? AND userId = ?
-            AND provider = ? AND providerAccountId = ?`,
-        ).bind(
-          job.account_write_token,
-          job.account_user_id,
-          job.account_provider,
-          job.account_provider_id,
-        ),
-      );
-    }
-    if (job.claim_write_token && job.claim_unionid && job.claim_user_id) {
-      statements.push(
-        DB.prepare(
-          `DELETE FROM wechat_unionid_claims WHERE write_token = ?
-            AND unionid = ? AND user_id = ?`,
-        ).bind(job.claim_write_token, job.claim_unionid, job.claim_user_id),
-      );
-    }
-    if (job.created_user_id) {
-      const id = job.created_user_id;
-      statements.push(
-        DB.prepare(
-          `DELETE FROM "user" WHERE id = ?
-            AND NOT EXISTS (SELECT 1 FROM account WHERE userId = ?)
-            AND NOT EXISTS (SELECT 1 FROM user_info WHERE id = ?)
-            AND NOT EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE user_id = ?)`,
-        ).bind(id, id, id, id),
-      );
-    }
-    if (statements.length === 0) {
-      await DB.prepare("DELETE FROM oauth_cleanup_jobs WHERE id = ?")
-        .bind(job.id)
-        .run();
-      continue;
-    }
+    if (Date.now() - startedAt >= maxMs) break;
     try {
+      const statements: D1PreparedStatement[] = [];
+      if (
+        job.account_write_token &&
+        job.account_user_id &&
+        job.account_provider &&
+        job.account_provider_id
+      ) {
+        statements.push(
+          DB.prepare(
+            `DELETE FROM account WHERE write_token = ? AND userId = ?
+              AND provider = ? AND providerAccountId = ?`,
+          ).bind(
+            job.account_write_token,
+            job.account_user_id,
+            job.account_provider,
+            job.account_provider_id,
+          ),
+        );
+      }
+      if (job.claim_write_token && job.claim_unionid && job.claim_user_id) {
+        statements.push(
+          DB.prepare(
+            `DELETE FROM wechat_unionid_claims WHERE write_token = ?
+              AND unionid = ? AND user_id = ?`,
+          ).bind(job.claim_write_token, job.claim_unionid, job.claim_user_id),
+        );
+      }
+      if (job.created_user_id) {
+        const id = job.created_user_id;
+        statements.push(
+          DB.prepare(
+            `DELETE FROM "user" WHERE id = ?
+              AND NOT EXISTS (SELECT 1 FROM account WHERE userId = ?)
+              AND NOT EXISTS (SELECT 1 FROM user_info WHERE id = ?)
+              AND NOT EXISTS (SELECT 1 FROM wechat_unionid_claims WHERE user_id = ?)`,
+          ).bind(id, id, id, id),
+        );
+      }
+      // Completion is committed in the same batch as the cleanup.
+      statements.push(
+        DB.prepare("DELETE FROM oauth_cleanup_jobs WHERE id = ?").bind(job.id),
+      );
       await DB.batch(statements);
-      await DB.prepare("DELETE FROM oauth_cleanup_jobs WHERE id = ?")
-        .bind(job.id)
-        .run();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      await DB.prepare(
-        `UPDATE oauth_cleanup_jobs
-         SET attempts = ?, last_error = ? WHERE id = ?`,
-      )
-        .bind(job.attempts + 1, message.slice(0, 1000), job.id)
-        .run();
+      console.error(`[oauth-cleanup] job ${job.id} failed`, error);
+      try {
+        // Atomic increment avoids lost updates when consumers race.
+        await DB.prepare(
+          `UPDATE oauth_cleanup_jobs
+           SET attempts = attempts + 1, last_error = ? WHERE id = ?`,
+        )
+          .bind(message.slice(0, 1000), job.id)
+          .run();
+      } catch (bookkeepingError) {
+        console.error(
+          `[oauth-cleanup] job ${job.id} attempt bookkeeping failed`,
+          bookkeepingError,
+        );
+      }
     }
   }
 }
