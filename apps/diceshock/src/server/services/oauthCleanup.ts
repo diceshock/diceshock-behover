@@ -49,7 +49,12 @@ export async function enqueueOAuthCleanup(
  * pass it advances past failed heads, so a job whose attempt bookkeeping is
  * broken cannot block later jobs forever. It still only touches exact tokens.
  */
+function retryBackoffMs(attempts: number) {
+  return Math.min(300_000, 1000 * 2 ** Math.min(attempts, 8));
+}
+
 export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
+  const now = Date.now();
   const state = await DB.prepare(
     "SELECT cursor_created_at, cursor_id FROM oauth_cleanup_state WHERE id = 1",
   ).first<{ cursor_created_at: number; cursor_id: string }>();
@@ -60,18 +65,20 @@ export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
       account_provider_id, claim_write_token, claim_unionid, claim_user_id,
       created_user_id, attempts, created_at
      FROM oauth_cleanup_jobs
-     WHERE attempts < 10 AND (
+     WHERE attempts < 10 AND next_attempt_at <= ? AND (
        created_at > ? OR (created_at = ? AND id > ?)
      )
      ORDER BY created_at ASC, id ASC LIMIT ?`,
   )
-    .bind(cursorAt, cursorAt, cursorId, limit)
+    .bind(now, cursorAt, cursorAt, cursorId, limit)
     .all<CleanupJob & { created_at: number }>();
   const list = jobs.results ?? [];
   if (list.length === 0) {
-    await DB.prepare(
-      "UPDATE oauth_cleanup_state SET cursor_created_at=0, cursor_id='' WHERE id=1",
-    ).run();
+    if (cursorAt !== 0 || cursorId !== "") {
+      await DB.prepare(
+        "UPDATE oauth_cleanup_state SET cursor_created_at=0, cursor_id='' WHERE id=1",
+      ).run();
+    }
     return;
   }
   const last = list[list.length - 1];
@@ -132,7 +139,11 @@ export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
           `UPDATE oauth_cleanup_jobs SET attempts = attempts + 1,
            next_attempt_at = ?, last_error = ? WHERE id = ?`,
         )
-          .bind(Date.now() + 1000, String(error).slice(0, 1000), job.id)
+          .bind(
+            Date.now() + retryBackoffMs(job.attempts),
+            String(error).slice(0, 1000),
+            job.id,
+          )
           .run();
       } catch (bookkeepingError) {
         console.error(
@@ -145,15 +156,18 @@ export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
 }
 
 export async function getOAuthCleanupHealth(DB: D1Database) {
+  const now = Date.now();
   return DB.prepare(
     `SELECT
-      SUM(CASE WHEN attempts >= 10 THEN 1 ELSE 0 END) AS quarantined,
-      SUM(CASE WHEN next_attempt_at <= ? THEN 1 ELSE 0 END) AS due,
-      MIN(next_attempt_at) AS oldest_next_attempt_at,
-      MIN(CASE WHEN attempts > 0 THEN last_error END) AS last_error
+      COALESCE(SUM(CASE WHEN attempts >= 10 THEN 1 ELSE 0 END), 0) AS quarantined,
+      COALESCE(SUM(CASE WHEN attempts < 10 AND next_attempt_at <= ? THEN 1 ELSE 0 END), 0) AS due,
+      MIN(CASE WHEN attempts < 10 THEN next_attempt_at END) AS oldest_next_attempt_at,
+      (SELECT last_error FROM oauth_cleanup_jobs
+        WHERE last_error IS NOT NULL
+        ORDER BY next_attempt_at DESC, created_at DESC LIMIT 1) AS last_error
      FROM oauth_cleanup_jobs`,
   )
-    .bind(Date.now())
+    .bind(now)
     .first<{
       quarantined: number;
       due: number;
@@ -254,10 +268,7 @@ export async function processPendingOAuthCleanups(
         // Atomic increment avoids lost updates when consumers race. Backoff
         // uses the pre-read attempt number only for scheduling, never as the
         // count of record.
-        const backoffMs = Math.min(
-          300_000,
-          1000 * 2 ** Math.min(job.attempts, 8),
-        );
+        const backoffMs = retryBackoffMs(job.attempts);
         await DB.prepare(
           `UPDATE oauth_cleanup_jobs
            SET attempts = attempts + 1, next_attempt_at = ?, last_error = ?

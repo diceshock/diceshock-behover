@@ -279,9 +279,15 @@ export async function oauthCallbackSessionGuard(
 ) {
   try {
     await processPendingOAuthCleanups(c.env.DB);
+  } catch (error) {
+    console.error("[auth:oauth-cleanup] scheduled recovery failed", error);
+  }
+  // Cursor inspection has its own error boundary so a failed scheduled pass
+  // cannot prevent progress past a poisoned due head.
+  try {
     await processOAuthCleanupCursor(c.env.DB);
   } catch (error) {
-    console.error("[auth:oauth-cleanup] pending recovery failed", error);
+    console.error("[auth:oauth-cleanup] cursor recovery failed", error);
   }
   const path = c.req.path;
   if (
