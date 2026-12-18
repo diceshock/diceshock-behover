@@ -20,6 +20,10 @@ import type { HonoCtxEnv } from "@/shared/types";
 import type { WechatUserInfoResponse } from "@/types/wechat";
 import { FACTORY } from "../factory";
 import { WechatMP, WechatMPSilent, WechatOpen } from "../providers/wechat";
+import {
+  enqueueOAuthCleanup,
+  processPendingOAuthCleanups,
+} from "../services/oauthCleanup";
 import { consumeSmsCode } from "../services/smsCode";
 import { injectCrossDataToCtx } from "../utils";
 import { genNickname } from "../utils/auth";
@@ -272,6 +276,11 @@ export async function oauthCallbackSessionGuard(
   c: Context<HonoCtxEnv>,
   next: () => Promise<void>,
 ) {
+  try {
+    await processPendingOAuthCleanups(c.env.DB);
+  } catch (error) {
+    console.error("[auth:oauth-cleanup] pending recovery failed", error);
+  }
   const path = c.req.path;
   if (
     !path.startsWith("/api/auth/callback/") ||
@@ -386,9 +395,10 @@ export const authInit = initAuthConfig(async (c: Context<HonoCtxEnv>) => {
       }
       throw lastError;
     } catch (error) {
-      // Statement construction errors and exhausted retries are logged here;
-      // the original authentication error remains the one thrown to callers.
+      // Statement construction errors and exhausted retries are logged and
+      // persisted for idempotent recovery on a later auth request.
       console.error("[auth:oauth-cleanup] cleanup exhausted or invalid", error);
+      await enqueueOAuthCleanup(c.env.DB, oauthFlow, error);
     }
   };
   type AdapterAccountUser = Awaited<
