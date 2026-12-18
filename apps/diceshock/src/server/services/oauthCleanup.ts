@@ -15,13 +15,14 @@ export async function enqueueOAuthCleanup(
   error: unknown,
 ) {
   const message = error instanceof Error ? error.message : String(error);
+  const now = Date.now();
   try {
     await DB.prepare(
       `INSERT INTO oauth_cleanup_jobs(
         id, account_write_token, account_user_id, account_provider,
         account_provider_id, claim_write_token, claim_unionid, claim_user_id,
-        created_user_id, created_at, attempts, last_error
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)`,
+        created_user_id, created_at, attempts, last_error, next_attempt_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?)`,
     )
       .bind(
         crypto.randomUUID(),
@@ -33,8 +34,9 @@ export async function enqueueOAuthCleanup(
         marker.newClaim?.unionid ?? null,
         marker.newClaim?.userId ?? null,
         marker.createdUserId,
-        Date.now(),
+        now,
         message.slice(0, 1000),
+        now,
       )
       .run();
   } catch (enqueueError) {
@@ -63,21 +65,24 @@ type CleanupJob = {
 export async function processPendingOAuthCleanups(
   DB: D1Database,
   limit = 5,
-  maxMs = 30,
+  maxMs = 25,
 ) {
   const startedAt = Date.now();
-  // Failed jobs accumulate attempts, so newly enqueued (attempts=0) jobs are
-  // selected first. Jobs quarantined at 10 attempts need manual reset/alert.
+  const now = startedAt;
+  // Retry jobs are scheduled by next_attempt_at. A due old job always sorts
+  // before newly enqueued jobs (whose next_attempt_at equals created_at at a
+  // later instant), so continuous new failures cannot starve retries.
   const jobs = await DB.prepare(
     `SELECT id, account_write_token, account_user_id, account_provider,
       account_provider_id, claim_write_token, claim_unionid, claim_user_id,
       created_user_id, attempts
      FROM oauth_cleanup_jobs
-     WHERE attempts < 10
-     ORDER BY attempts ASC, created_at ASC LIMIT ?`,
+     WHERE attempts < 10 AND next_attempt_at <= ?
+     ORDER BY next_attempt_at ASC, created_at ASC LIMIT ?`,
   )
-    .bind(limit)
+    .bind(now, limit)
     .all<CleanupJob>();
+  if (Date.now() - startedAt >= maxMs) return;
   for (const job of jobs.results ?? []) {
     if (Date.now() - startedAt >= maxMs) break;
     try {
@@ -128,16 +133,23 @@ export async function processPendingOAuthCleanups(
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[oauth-cleanup] job ${job.id} failed`, error);
       try {
-        // Atomic increment avoids lost updates when consumers race.
+        // Atomic increment avoids lost updates when consumers race. Backoff
+        // uses the pre-read attempt number only for scheduling, never as the
+        // count of record.
+        const backoffMs = Math.min(
+          300_000,
+          1000 * 2 ** Math.min(job.attempts, 8),
+        );
         await DB.prepare(
           `UPDATE oauth_cleanup_jobs
-           SET attempts = attempts + 1, last_error = ? WHERE id = ?`,
+           SET attempts = attempts + 1, next_attempt_at = ?, last_error = ?
+           WHERE id = ?`,
         )
-          .bind(message.slice(0, 1000), job.id)
+          .bind(Date.now() + backoffMs, message.slice(0, 1000), job.id)
           .run();
       } catch (bookkeepingError) {
         console.error(
-          `[oauth-cleanup] job ${job.id} attempt bookkeeping failed`,
+          `[oauth-cleanup:alert] job ${job.id} attempt bookkeeping failed`,
           bookkeepingError,
         );
       }
