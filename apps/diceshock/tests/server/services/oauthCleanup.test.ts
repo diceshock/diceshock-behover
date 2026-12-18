@@ -1,4 +1,6 @@
+import { Hono } from "hono";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { oauthCallbackSessionGuard } from "@/server/middlewares/auth";
 import {
   processOAuthCleanupCursor,
   processPendingOAuthCleanups,
@@ -36,6 +38,67 @@ function addJob(
       Date.now(),
     );
 }
+
+it("guard attempts a job at most once per request and retries next request", async () => {
+  addJob("guard-job", { userId: "cleanup-u" });
+  const original = fixture.d1 as unknown as {
+    prepare: (q: string) => {
+      run: () => Promise<unknown>;
+      bind: (...args: unknown[]) => { run: () => Promise<unknown> };
+    };
+    batch: (statements: unknown[]) => Promise<unknown[]>;
+  };
+  let batches = 0;
+  let bookkeeping = 0;
+  const db = {
+    prepare(query: string) {
+      const stmt = original.prepare(query);
+      if (query.includes("SET attempts = attempts + 1")) {
+        const fail = async () => {
+          bookkeeping++;
+          throw new Error("bookkeeping unavailable");
+        };
+        stmt.run = fail;
+        const originalBind = stmt.bind.bind(stmt);
+        stmt.bind = (...args: unknown[]) => {
+          const bound = originalBind(...args);
+          bound.run = fail;
+          return bound;
+        };
+      }
+      return stmt;
+    },
+    batch(statements: unknown[]) {
+      batches++;
+      if (batches === 1) throw new Error("cleanup batch unavailable");
+      return original.batch(statements);
+    },
+  } as unknown as D1Database;
+  const app = new Hono();
+  app.use("/api/auth/*", oauthCallbackSessionGuard);
+  app.get("/api/auth/ok", (c) => c.text("ok"));
+  const first = await app.request("http://localhost/api/auth/ok", {}, {
+    DB: db,
+  } as never);
+  expect(first.status).toBe(200);
+  expect(batches).toBe(1);
+  expect(bookkeeping).toBe(1);
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT attempts FROM oauth_cleanup_jobs WHERE id='guard-job'",
+      )
+      .get()?.attempts,
+  ).toBe(0);
+  const second = await app.request("http://localhost/api/auth/ok", {}, {
+    DB: fixture.d1,
+  } as never);
+  expect(second.status).toBe(200);
+  expect(
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
+      ?.n,
+  ).toBe(0);
+});
 
 it("deletes only the exact token row and removes the job", async () => {
   fixture.sqlite.exec(
