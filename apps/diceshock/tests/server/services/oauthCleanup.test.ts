@@ -70,6 +70,24 @@ it("deletes only the exact token row and removes the job", async () => {
   ).toBe(1);
 });
 
+it("cursor skips jobs already attempted in the same request", async () => {
+  addJob("same-request", { userId: "cleanup-u" });
+  await processOAuthCleanupCursor(
+    fixture.d1,
+    2,
+    new Set(["same-request"]),
+  );
+  expect(
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
+      ?.n,
+  ).toBe(1);
+  await processOAuthCleanupCursor(fixture.d1, 2, new Set());
+  expect(
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM oauth_cleanup_jobs").get()
+      ?.n,
+  ).toBe(0);
+});
+
 it("cursor skips jobs whose backoff has not elapsed", async () => {
   addJob("future-retry", { userId: "cleanup-u" });
   fixture.sqlite.exec(

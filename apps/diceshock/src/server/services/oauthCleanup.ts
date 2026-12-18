@@ -53,7 +53,11 @@ function retryBackoffMs(attempts: number) {
   return Math.min(300_000, 1000 * 2 ** Math.min(attempts, 8));
 }
 
-export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
+export async function processOAuthCleanupCursor(
+  DB: D1Database,
+  limit = 2,
+  attemptedIds?: ReadonlySet<string>,
+) {
   const now = Date.now();
   const state = await DB.prepare(
     "SELECT cursor_created_at, cursor_id FROM oauth_cleanup_state WHERE id = 1",
@@ -91,6 +95,9 @@ export async function processOAuthCleanupCursor(DB: D1Database, limit = 2) {
     )
     .run();
   for (const job of list) {
+    // The scheduled pass and cursor share one request-scoped attempted set.
+    // Skipped jobs still advance the cursor so they cannot block later jobs.
+    if (attemptedIds?.has(job.id)) continue;
     try {
       const statements: D1PreparedStatement[] = [];
       if (
@@ -198,6 +205,7 @@ export async function processPendingOAuthCleanups(
   DB: D1Database,
   limit = 5,
   maxMs = 25,
+  attemptedIds?: Set<string>,
 ) {
   const startedAt = Date.now();
   const now = startedAt;
@@ -217,6 +225,7 @@ export async function processPendingOAuthCleanups(
   if (Date.now() - startedAt >= maxMs) return;
   for (const job of jobs.results ?? []) {
     if (Date.now() - startedAt >= maxMs) break;
+    attemptedIds?.add(job.id);
     try {
       const statements: D1PreparedStatement[] = [];
       if (

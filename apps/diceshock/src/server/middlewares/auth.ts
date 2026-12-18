@@ -277,15 +277,16 @@ export async function oauthCallbackSessionGuard(
   c: Context<HonoCtxEnv>,
   next: () => Promise<void>,
 ) {
+  const attemptedCleanupIds = new Set<string>();
   try {
-    await processPendingOAuthCleanups(c.env.DB);
+    await processPendingOAuthCleanups(c.env.DB, 5, 25, attemptedCleanupIds);
   } catch (error) {
     console.error("[auth:oauth-cleanup] scheduled recovery failed", error);
   }
   // Cursor inspection has its own error boundary so a failed scheduled pass
   // cannot prevent progress past a poisoned due head.
   try {
-    await processOAuthCleanupCursor(c.env.DB);
+    await processOAuthCleanupCursor(c.env.DB, 2, attemptedCleanupIds);
   } catch (error) {
     console.error("[auth:oauth-cleanup] cursor recovery failed", error);
   }
