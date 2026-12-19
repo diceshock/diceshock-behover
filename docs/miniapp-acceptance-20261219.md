@@ -91,8 +91,46 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 6. 在真机按新用户、已有会员、停用账号、取消手机号授权、隐私拒绝、重复点击登录分别验收；每项记录测试手机号类别、时间、截图/日志和结果。
 7. 不在正式包 `dist/miniapp-release` 中加入测试 Origin、测试 token、绕过登录入口或本地配置。
 
-## 5. 当前状态
+## 5. 隔离验收环境资源配置清单（待部署，尚未创建）
 
-- DSH 已完成：客户端认证失效处理、手机号授权错误分类、登录防重复提交、验收构建目标与回归测试。
-- 待伙伴完成：创建隔离 Cloudflare 资源、部署验收 Worker、执行验收库迁移、设置验收 secrets、配置微信合法域名与管理员。
+以下为建议命名，**DSH 本轮未创建任何云资源、未部署 Worker、未执行迁移**；执行人需先确认 Cloudflare 账号/计费/权限，再逐项落表。
+
+| 资源 | 建议名称 | 配置/绑定 | 隔离要求 |
+|---|---|---|---|
+| Worker | `diceshock-behover-acceptance` | 独立脚本、`workers_dev=true` | 不部署生产 worker，不复用生产路由 |
+| D1 | `diceshock-acceptance` | `binding = "DB"`，`migrations_dir = "../../drizzle"` | 禁止绑定 `diceshock` 生产库 |
+| KV | `diceshock-acceptance-kv` | `binding = "KV"` | 禁止绑定生产 KV id |
+| R2 | `diceshock-acceptance-media` | `binding = "R2"` | 头像/媒体写入只到验收桶，禁止 `diceshock` 桶 |
+| R2 | `ds-acceptance-raw-feed` | `binding = "RAW_FEED"` | 独立桶；若验收不涉及该功能可只读空桶 |
+| R2 | `ds-acceptance-library` | `binding = "LIBRARY"` | 独立桶；禁止生产 library |
+| Queue | `diceshock-acceptance-image-processing` | `binding = "IMAGE_QUEUE"` | 独立队列；不接受生产消费者 |
+| Queue | `diceshock-acceptance-notifications` | `binding = "NOTIFICATION_QUEUE"` | 独立队列；验收不启用生产 cron |
+| Durable Objects | 同 worker 类名 | `DS_SUBSCRIPTION/PUBSUB/WECHAT_AGENT` 绑定到验收 worker | 由 acceptance 部署生成独立命名空间，禁止指向生产 worker |
+| 可选 AI | 不启用或单独验收绑定 | `AI_SEARCH`/`AI` | 不依赖生产 AI 实例；如启用需单独计费确认 |
+| 变量 `AUTH_URL` | `https://diceshock-behover-acceptance.hndppt.workers.dev` | 验收 Origin | 禁止 `https://diceshock.com` |
+| Secret `AUTH_SECRET` | 验收专用 | `wrangler secret put AUTH_SECRET --env acceptance` | 不进仓库；与生产不同 |
+| Secret `DS_WECHAT_MINI_APP_SECRET` | 与 AppID 对应 | `wrangler secret put ... --env acceptance` | 由伙伴通过 secret 管理注入，不写入配置/仓库 |
+| 变量 `DS_WECHAT_MINI_APP_ID` | `wx2dea4e74c1ecc1c5` | 验收 env vars | 保持与验收小程序包 AppID 一致 |
+| 微信 request 合法域名 | 验收 Origin | 微信公众平台开发设置 | 必须 HTTPS；与验收 `AUTH_URL` 完全一致 |
+
+执行前先确认：只使用测试微信、测试手机号和验收测试数据；不得复制生产 D1/KV/R2 数据；验收结束可按资源清单整体回收，不影响生产。
+
+## 6. 部署方案（待伙伴执行，本轮不实际部署）
+
+1. 冻结生产变更与生产数据操作；记录生产 Worker 当前版本与 D1 bookmark（只做记录，不改生产）。
+2. 在 Cloudflare 创建上表独立资源；确认 D1/KV/R2/Queue id 后，在 `apps/diceshock/wrangler.toml` 增加独立 `env.acceptance`（或拆分独立配置），不修改生产 env 绑定。
+3. 对验收库执行迁移：空库按 `drizzle/` 顺序执行全部 0000–0077；已有 0062 基线仅升级 0063–0077。记录迁移输出与库 id。
+4. 设置验收 secrets（`AUTH_SECRET`、`DS_WECHAT_MINI_APP_SECRET`）与 vars；不要打印 secret 值。
+5. 构建验收 Worker（使用正式 `vite.config.ts`，不要用本地预览配置），部署到 `diceshock-behover-acceptance`；确认生产 Worker 未被修改。
+6. 执行文档第 3 节独立测试数据 SQL（替换占位手机号），核对用户、会员储值、积分、停用状态与历史报名记录；记录验收 D1 id 与测试账号类别。
+7. 配置微信 request 合法域名、隐私保护指引；使用验收配置构建 `dist/miniapp-acceptance`，在微信开发者工具导入正确项目并用安卓真机调试/预览。
+8. 按新用户、已有会员、停用账号、隐私拒绝、手机号拒绝、取消授权、重复点击、扫码失败、历史报名逐项验收，记录截图/日志/结果；不要上传正式版、提交审核或发布。
+9. 验收结束：保留或按伙伴流程回收验收资源；确认生产 Worker/D1/KV/R2 未被触碰，提交验收报告。
+
+**回滚**：验收环境为独立资源，直接停止/删除验收 Worker 与独立资源即可，不需要生产回滚；任何情况下不要把验收 `AUTH_URL` 或验收数据库指向生产。
+
+## 7. 当前状态
+
+- DSH 已完成：客户端认证失效处理、手机号授权错误分类、登录防重复提交、验收构建目标与回归测试、运行时响应类型校验、异步回调回归。
+- 待伙伴完成：按第 5、6 节创建隔离资源、部署验收 Worker、执行验收库迁移、设置验收 secrets、配置微信合法域名。
 - 待安卓真机完成：真实微信手机号授权、新/老/停用账号流程、历史报名展示、退出重登与网络异常验收。

@@ -70,6 +70,70 @@ describe("miniapp client", () => {
     expect(wx.removeStorageSync).not.toHaveBeenCalled();
   });
 
+  it("rejects an asynchronous malformed 403 without clearing the session", async () => {
+    wx.request.mockImplementation((options) =>
+      setTimeout(
+        () =>
+          options.success({
+            statusCode: 403,
+            data: { message: "服务端提示", errors: { field: "err" } },
+          }),
+        0,
+      ),
+    );
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "服务端提示",
+    );
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+  });
+
+  it("prefers a top-level message on non-2xx over GraphQL errors asynchronously", async () => {
+    wx.request.mockImplementation((options) =>
+      setTimeout(
+        () =>
+          options.success({
+            statusCode: 403,
+            data: {
+              message: "服务端提示",
+              errors: [{ message: "另一条提示" }],
+            },
+          }),
+        0,
+      ),
+    );
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "服务端提示",
+    );
+  });
+
+  it("rejects an asynchronous 500 body containing [null] errors", async () => {
+    wx.request.mockImplementation((options) =>
+      setTimeout(
+        () => options.success({ statusCode: 500, data: { errors: [null] } }),
+        0,
+      ),
+    );
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "请求失败，请稍后重试",
+    );
+  });
+
+  it("rejects invalid 200 GraphQL response shapes", async () => {
+    for (const data of [
+      { errors: { field: "err" } },
+      { errors: [null] },
+      { data: "not-an-object" },
+      {},
+    ]) {
+      wx.request.mockImplementation((options) =>
+        setTimeout(() => options.success({ statusCode: 200, data }), 0),
+      );
+      await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+        "服务端返回异常，请稍后重试",
+      );
+    }
+  });
+
   it("rejects a non-JSON 502 with a generic error", async () => {
     wx.request.mockImplementation((options) =>
       options.success({ statusCode: 502, data: "Bad Gateway" }),

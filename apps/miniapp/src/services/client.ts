@@ -14,6 +14,26 @@ interface ResponseBody {
   errors?: (GraphQLErrorEntry | string)[];
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validMessage(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function parseResponseBody(data: unknown): Record<string, unknown> | null {
+  let value = data;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return isRecord(value) ? value : null;
+}
+
 export const token = (): string => wx.getStorageSync<string>(tokenKey);
 export const saveToken = (value: string) => wx.setStorageSync(tokenKey, value);
 export const clearToken = () => wx.removeStorageSync(tokenKey);
@@ -53,21 +73,28 @@ export function uploadAvatar(filePath: string): Promise<string> {
       name: "file",
       header: { Authorization: `Bearer ${sessionToken}` },
       success(result) {
-        if (result.statusCode === 401) {
-          if (token() === sessionToken) expireSession();
-          return reject(new Error("登录已过期，请重新登录"));
-        }
-        let body: { url?: string; error?: string; message?: string } = {};
         try {
-          body = JSON.parse(result.data);
+          if (result.statusCode === 401) {
+            if (token() === sessionToken) expireSession();
+            return reject(new Error("登录已过期，请重新登录"));
+          }
+          const body = parseResponseBody(result.data);
+          const message =
+            validMessage(body?.error) ??
+            validMessage(body?.message) ??
+            "头像上传失败，请重试";
+          const url = body?.url;
+          if (
+            result.statusCode < 200 ||
+            result.statusCode >= 300 ||
+            typeof url !== "string" ||
+            !url.trim()
+          )
+            return reject(new Error(message));
+          resolve(mediaUrl(url));
         } catch {
-          return reject(new Error("头像上传失败，请重试"));
+          reject(new Error("头像上传失败，请重试"));
         }
-        if (result.statusCode < 200 || result.statusCode >= 300 || !body.url)
-          return reject(
-            new Error(body.error || body.message || "头像上传失败，请重试"),
-          );
-        resolve(mediaUrl(body.url));
       },
       fail: () => reject(new Error("网络连接失败，请重试")),
     }),
@@ -87,32 +114,60 @@ function request<T>(path: string, data: object): Promise<T> {
         ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       },
       success(result) {
-        const body = typeof result.data === "object" ? result.data : undefined;
-        if (result.statusCode === 401) {
-          if (token() === sessionToken) expireSession();
-          return reject(new Error(body?.message || "登录已过期，请重新登录"));
-        }
-        const errors = body?.errors ?? [];
-        if (
-          errors.some(
-            (e) =>
-              typeof e !== "string" && e.extensions?.code === "UNAUTHORIZED",
-          )
-        ) {
-          if (token() === sessionToken) expireSession();
-          return reject(new Error("登录已过期，请重新登录"));
-        }
-        if (errors.length)
-          return reject(
-            new Error(
-              errors
-                .map((e) => (typeof e === "string" ? e : e.message))
-                .join("；"),
-            ),
+        try {
+          const status =
+            typeof result.statusCode === "number" ? result.statusCode : 0;
+          const body = parseResponseBody(result.data);
+          if (status === 401) {
+            if (token() === sessionToken) expireSession();
+            return reject(
+              new Error(
+                validMessage(body?.message) || "登录已过期，请重新登录",
+              ),
+            );
+          }
+          const rawErrors = Array.isArray(body?.errors) ? body.errors : [];
+          const errorObjects = rawErrors.filter(isRecord);
+          const unauthorized = errorObjects.some(
+            (entry) =>
+              isRecord(entry.extensions) &&
+              entry.extensions.code === "UNAUTHORIZED",
           );
-        if (result.statusCode < 200 || result.statusCode >= 300)
-          return reject(new Error(body?.message || "请求失败，请稍后重试"));
-        resolve(body as T);
+          if (unauthorized) {
+            if (token() === sessionToken) expireSession();
+            return reject(new Error("登录已过期，请重新登录"));
+          }
+          if (status < 200 || status >= 300)
+            return reject(
+              new Error(validMessage(body?.message) || "请求失败，请稍后重试"),
+            );
+          if (
+            !body ||
+            (body.errors !== undefined && !Array.isArray(body.errors))
+          )
+            return reject(new Error("服务端返回异常，请稍后重试"));
+          const messages = rawErrors
+            .map((entry) =>
+              typeof entry === "string"
+                ? validMessage(entry)
+                : isRecord(entry)
+                  ? validMessage(entry.message)
+                  : null,
+            )
+            .filter((message): message is string => Boolean(message));
+          if (messages.length) return reject(new Error(messages.join("；")));
+          if (rawErrors.length)
+            return reject(new Error("服务端返回异常，请稍后重试"));
+          if (path === "/graphql") {
+            if (!("data" in body))
+              return reject(new Error("服务端返回异常，请稍后重试"));
+            if (body.data !== null && !isRecord(body.data))
+              return reject(new Error("服务端返回异常，请稍后重试"));
+          }
+          resolve(body as T);
+        } catch {
+          reject(new Error("服务端返回异常，请稍后重试"));
+        }
       },
       fail: () => reject(new Error("网络连接失败，请重试")),
     }),

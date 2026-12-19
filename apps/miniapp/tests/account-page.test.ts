@@ -54,6 +54,7 @@ async function loadAccountPage() {
       hasMore: boolean;
       nicknameDraft: string;
       error: string;
+      busy: boolean;
     };
     onLoad: () => void;
     onShow: () => void;
@@ -274,6 +275,75 @@ describe("miniapp account page auth invalidation", () => {
     await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
     await vi.waitFor(() => expect(page.data.error).toBe(""));
     expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(4);
+    page.onUnload();
+  });
+
+  it.each([
+    500, 200,
+  ])("clears busy after an asynchronous null avatar response %i and allows retry", async (status) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    wx.uploadFile.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: string }) => void;
+      }) =>
+        setTimeout(
+          () => options.success({ statusCode: status, data: "null" }),
+          0,
+        ),
+    );
+    page.chooseAvatar({ detail: { avatarUrl: "/tmp/a.png" } });
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toContain("头像上传失败");
+    expect(wx.uploadFile).toHaveBeenCalledTimes(1);
+    wx.uploadFile.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: string }) => void;
+      }) =>
+        setTimeout(
+          () =>
+            options.success({
+              statusCode: 200,
+              data: '{"url":"/cdn/new-avatar.png"}',
+            }),
+          0,
+        ),
+    );
+    wx.request.mockImplementation((options: RequestOptions) => {
+      if (options.data.query?.includes("trpgProfile")) {
+        options.success({
+          statusCode: 200,
+          data: {
+            data: {
+              trpgProfile: {
+                id: "p1",
+                nickname: "旧昵称",
+                avatarUrl: "/cdn/new-avatar.png",
+                balanceCents: 12300,
+                points: 88,
+                canHost: false,
+                canManage: false,
+              },
+            },
+          },
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.chooseAvatar({ detail: { avatarUrl: "/tmp/b.png" } });
+    await vi.waitFor(() =>
+      expect(page.data.profile?.avatarUrl).toBe(
+        "https://example.test/cdn/new-avatar.png",
+      ),
+    );
+    expect(page.data.busy).toBe(false);
+    expect(page.data.error).toBe("");
+    expect(wx.uploadFile).toHaveBeenCalledTimes(2);
     page.onUnload();
   });
 

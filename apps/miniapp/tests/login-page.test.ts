@@ -241,6 +241,31 @@ describe("miniapp phone login page", () => {
     expect(wx.navigateBack).not.toHaveBeenCalled();
   });
 
+  it("recovers from an asynchronous malformed verify failure and allows retry", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    let requests = 0;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests += 1;
+      const attempt = requests;
+      setTimeout(() => {
+        if (attempt === 1) {
+          options.success({ statusCode: 500, data: { errors: [null] } });
+        } else {
+          options.success({ statusCode: 200, data: { accessToken: "token" } });
+        }
+      }, 0);
+    });
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+    expect(page.data.error).toBe("请求失败，请稍后重试");
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(requests).toBe(2);
+  });
+
   it("does not redirect after unload when navigateBack fails late", async () => {
     const page = await loadPage();
     page.onLoad();
