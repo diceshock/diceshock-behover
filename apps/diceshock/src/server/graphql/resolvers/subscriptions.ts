@@ -1,5 +1,7 @@
 import dbFactory from "@lib/db";
+import { authorizeSubscriptionChannel } from "@/server/apis/graphqlStream";
 import { fetchTableStateForDOByCode } from "@/server/utils/seatTimer";
+import { resolveSubscriptionChannel } from "@/server/utils/subscriptionChannels";
 import type { GQLContext } from "../context";
 import { forbidden } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -45,9 +47,20 @@ export async function* createPubSubIterator(
 ): AsyncGenerator<PubSubEvent> {
   const id = pubsub.idFromName(channel);
   const stub = pubsub.get(id);
-  const response = await stub.fetch("https://internal/subscribe");
+  const abort = new AbortController();
+  const response = await stub.fetch("https://internal/subscribe", {
+    signal: abort.signal,
+  });
   const reader = response.body?.getReader();
   if (!reader) return;
+
+  const timer = setTimeout(
+    () => {
+      abort.abort();
+      void reader.cancel().catch(() => {});
+    },
+    5 * 60 * 1000,
+  );
 
   const decoder = new TextDecoder();
   let buffer = "";
@@ -71,6 +84,8 @@ export async function* createPubSubIterator(
       }
     }
   } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -165,10 +180,19 @@ export const subscriptionResolvers: {
     },
 
     orderStatusChanged: {
-      subscribe(_source, args, ctx) {
+      async subscribe(_source, args, ctx) {
         requireStaff(ctx);
-        const orderId = args.orderId ? String(args.orderId) : "";
-        const channel = orderId ? `order:${orderId}` : "order:all";
+        const allowed = await authorizeSubscriptionChannel(
+          ctx.env.DB,
+          { id: String(ctx.userId), role: ctx.role },
+          "orderStatusChanged",
+          args as Record<string, unknown>,
+        );
+        if (!allowed) throw forbidden("Forbidden subscription channel");
+        const channel = resolveSubscriptionChannel(
+          "orderStatusChanged",
+          args as Record<string, unknown>,
+        );
         return createPubSubIterator(pubsub(ctx), channel);
       },
       resolve(event) {

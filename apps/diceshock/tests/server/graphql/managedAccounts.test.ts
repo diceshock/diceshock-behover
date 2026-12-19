@@ -68,10 +68,6 @@ describe("managed account creation permissions", () => {
   it("creates a host with credentials and global store access, and rejects a duplicate phone", async () => {
     const fixture = createDatabase();
     try {
-      fixture.sqlite.exec(`CREATE TABLE user_credentials (
-        user_id TEXT PRIMARY KEY, password_hash TEXT NOT NULL, salt TEXT NOT NULL,
-        iterations INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-      )`);
       const ctx = {
         db: fixture.db,
         env: { DB: fixture.d1 },

@@ -1,15 +1,13 @@
-import type { AdapterAccountType } from "@auth/core/adapters";
 import dbFactory, {
-  accounts,
   drizzle,
   storesTable,
   userCredentialsTable,
   userInfoTable,
-  users,
 } from "@lib/db";
 import { customAlphabet } from "nanoid";
 import { z } from "zod";
-import { getSmsTmpCodeKey } from "@/server/utils/auth";
+import { grantAdminRole } from "@/server/services/privilege";
+import { consumeSmsCode, issueSmsCode } from "@/server/services/smsCode";
 import { verifyCaptchaToken } from "@/server/utils/captcha";
 import { hashPassword, verifyPassword } from "@/server/utils/password";
 import { ADMIN_PHONES_KV_KEY, mergeByPhone } from "@/server/utils/phoneMerge";
@@ -262,9 +260,13 @@ export const authResolvers = {
         await sendSms(input.phone, verificationCode, ctx);
       }
 
-      await ctx.env.KV.put(getSmsTmpCodeKey(input.phone), verificationCode, {
+      await issueSmsCode(
+        ctx.env.DB,
+        ctx.env.KV,
+        input.phone,
+        verificationCode,
         expirationTtl,
-      });
+      );
 
       return { success: true, expiresInMs: expirationTtl * 1000 };
     },
@@ -304,9 +306,13 @@ export const authResolvers = {
         await sendSms(input.phone, verificationCode, ctx);
       }
 
-      await ctx.env.KV.put(getSmsTmpCodeKey(input.phone), verificationCode, {
+      await issueSmsCode(
+        ctx.env.DB,
+        ctx.env.KV,
+        input.phone,
+        verificationCode,
         expirationTtl,
-      });
+      );
 
       return { success: true, expiresInMs: expirationTtl * 1000 };
     },
@@ -318,28 +324,19 @@ export const authResolvers = {
     ) {
       requireAuth(ctx);
       const input = zodToGraphQLError(verifyPhoneSchema, args.input);
-      const kvKey = getSmsTmpCodeKey(input.phone);
-      const storedCode = await ctx.env.KV.get(kvKey);
-      if (!storedCode || storedCode !== input.code) {
+      if (
+        !(await consumeSmsCode(ctx.env.DB, ctx.env.KV, input.phone, input.code))
+      ) {
         throw validationError("code", "SMS code is invalid or expired");
       }
 
-      const tdb = dbFactory(ctx.env.DB);
-
-      // Update phone on current user's info
-      await tdb
-        .update(userInfoTable)
-        .set({ phone: input.phone })
-        .where(drizzle.eq(userInfoTable.id, ctx.userId));
-
-      // Merge any other accounts with the same phone into this user
-      // (must happen BEFORE updating the SMS account to avoid unique constraint
-      // conflicts when the phone is already another user's providerAccountId)
+      // Phone update, merge and SMS credential management commit in one batch.
       const mergeResult = await mergeByPhone(
         ctx.env.DB,
         ctx.env.KV,
         ctx.userId,
         input.phone,
+        { rebindPhone: true, manageSmsAccount: true },
       );
 
       if (mergeResult.merged) {
@@ -351,65 +348,6 @@ export const authResolvers = {
         });
       }
 
-      // Ensure exactly one SMS account with the new phone exists for this user.
-      // After merge, the user may have multiple SMS accounts (old phone + absorbed phone).
-      // Strategy: check if the correct one already exists; if so, delete stale ones.
-      // If not, upsert it.
-      const smsWithNewPhone = await tdb.query.accounts.findFirst({
-        where: (account, { and, eq }) =>
-          and(
-            eq(account.userId, ctx.userId),
-            eq(account.provider, "SMS"),
-            eq(account.providerAccountId, input.phone),
-          ),
-      });
-
-      if (smsWithNewPhone) {
-        // The correct account exists (likely moved from source user).
-        // Delete any OTHER SMS accounts for this user (stale phones).
-        await tdb
-          .delete(accounts)
-          .where(
-            drizzle.and(
-              drizzle.eq(accounts.userId, ctx.userId),
-              drizzle.eq(accounts.provider, "SMS"),
-              drizzle.ne(accounts.providerAccountId, input.phone),
-            ),
-          );
-      } else {
-        // No SMS account with the new phone. Update existing or insert.
-        const anySmS = await tdb.query.accounts.findFirst({
-          where: (account, { and, eq }) =>
-            and(eq(account.userId, ctx.userId), eq(account.provider, "SMS")),
-        });
-        if (anySmS) {
-          await tdb
-            .update(accounts)
-            .set({ providerAccountId: input.phone })
-            .where(
-              drizzle.and(
-                drizzle.eq(accounts.userId, ctx.userId),
-                drizzle.eq(accounts.provider, "SMS"),
-                drizzle.eq(
-                  accounts.providerAccountId,
-                  anySmS.providerAccountId,
-                ),
-              ),
-            );
-        } else {
-          await tdb
-            .insert(accounts)
-            .values({
-              userId: ctx.userId,
-              type: "credentials" as AdapterAccountType,
-              provider: "SMS",
-              providerAccountId: input.phone,
-            })
-            .onConflictDoNothing();
-        }
-      }
-
-      await ctx.env.KV.delete(kvKey);
       return { success: true, user: await getUserProfile(ctx, ctx.userId) };
     },
 
@@ -537,32 +475,28 @@ export const authResolvers = {
       const input = zodToGraphQLError(schema, args.input);
 
       // Verify SMS code for the phone being added
-      const kvKey = getSmsTmpCodeKey(input.phone);
-      const storedCode = await ctx.env.KV.get(kvKey);
-      if (!storedCode || storedCode !== input.code) {
+      if (
+        !(await consumeSmsCode(ctx.env.DB, ctx.env.KV, input.phone, input.code))
+      ) {
         throw validationError("code", "SMS code is invalid or expired");
       }
-      await ctx.env.KV.delete(kvKey);
 
-      // Add to admin phone list
-      const raw = await ctx.env.KV.get(ADMIN_PHONES_KV_KEY);
-      const phones: string[] = raw ? JSON.parse(raw) : [];
-      if (!phones.includes(input.phone)) {
-        phones.push(input.phone);
-        await ctx.env.KV.put(ADMIN_PHONES_KV_KEY, JSON.stringify(phones));
-      }
-
-      // Upgrade the user with this phone to admin
+      // Unified elevation: role + auth_version + credential/session revocation.
       const tdb = dbFactory(ctx.env.DB);
       const userWithPhone = await tdb.query.userInfoTable.findFirst({
         where: (ui, { eq }) => eq(ui.phone, input.phone),
         columns: { id: true },
       });
       if (userWithPhone) {
-        await tdb
-          .update(users)
-          .set({ role: "admin" })
-          .where(drizzle.eq(users.id, userWithPhone.id));
+        await grantAdminRole(ctx.env.DB, userWithPhone.id, input.phone);
+      }
+
+      // Add to admin phone list after the role grant succeeds.
+      const raw = await ctx.env.KV.get(ADMIN_PHONES_KV_KEY);
+      const phones: string[] = raw ? JSON.parse(raw) : [];
+      if (!phones.includes(input.phone)) {
+        phones.push(input.phone);
+        await ctx.env.KV.put(ADMIN_PHONES_KV_KEY, JSON.stringify(phones));
       }
 
       return phones;
@@ -581,12 +515,11 @@ export const authResolvers = {
       const input = zodToGraphQLError(schema, args.input);
 
       // Verify SMS code for authorization
-      const kvKey = getSmsTmpCodeKey(input.phone);
-      const storedCode = await ctx.env.KV.get(kvKey);
-      if (!storedCode || storedCode !== input.code) {
+      if (
+        !(await consumeSmsCode(ctx.env.DB, ctx.env.KV, input.phone, input.code))
+      ) {
         throw validationError("code", "SMS code is invalid or expired");
       }
-      await ctx.env.KV.delete(kvKey);
 
       // Remove from admin phone list
       const raw = await ctx.env.KV.get(ADMIN_PHONES_KV_KEY);
@@ -634,74 +567,22 @@ export const authResolvers = {
             "SMS code is required when updating phone",
           );
         }
-        const kvKey = getSmsTmpCodeKey(input.phone);
-        const storedCode = await ctx.env.KV.get(kvKey);
-        if (!storedCode || storedCode !== input.code) {
+        if (
+          !(await consumeSmsCode(
+            ctx.env.DB,
+            ctx.env.KV,
+            input.phone,
+            input.code,
+          ))
+        ) {
           throw validationError("code", "SMS code is invalid or expired");
         }
 
-        // Update phone on user info
-        await tdb
-          .update(userInfoTable)
-          .set({ phone: input.phone })
-          .where(drizzle.eq(userInfoTable.id, ctx.userId));
-
-        // Merge any other accounts with the same phone
-        await mergeByPhone(ctx.env.DB, ctx.env.KV, ctx.userId, input.phone);
-
-        // Ensure exactly one SMS account with the new phone
-        const smsWithNewPhone = await tdb.query.accounts.findFirst({
-          where: (account, { and, eq }) =>
-            and(
-              eq(account.userId, ctx.userId),
-              eq(account.provider, "SMS"),
-              eq(account.providerAccountId, input.phone!),
-            ),
+        // Phone update, merge and SMS credential management commit in one batch.
+        await mergeByPhone(ctx.env.DB, ctx.env.KV, ctx.userId, input.phone, {
+          rebindPhone: true,
+          manageSmsAccount: true,
         });
-
-        if (smsWithNewPhone) {
-          await tdb
-            .delete(accounts)
-            .where(
-              drizzle.and(
-                drizzle.eq(accounts.userId, ctx.userId),
-                drizzle.eq(accounts.provider, "SMS"),
-                drizzle.ne(accounts.providerAccountId, input.phone!),
-              ),
-            );
-        } else {
-          const anySms = await tdb.query.accounts.findFirst({
-            where: (account, { and, eq }) =>
-              and(eq(account.userId, ctx.userId), eq(account.provider, "SMS")),
-          });
-          if (anySms) {
-            await tdb
-              .update(accounts)
-              .set({ providerAccountId: input.phone })
-              .where(
-                drizzle.and(
-                  drizzle.eq(accounts.userId, ctx.userId),
-                  drizzle.eq(accounts.provider, "SMS"),
-                  drizzle.eq(
-                    accounts.providerAccountId,
-                    anySms.providerAccountId,
-                  ),
-                ),
-              );
-          } else {
-            await tdb
-              .insert(accounts)
-              .values({
-                userId: ctx.userId,
-                type: "credentials" as AdapterAccountType,
-                provider: "SMS",
-                providerAccountId: input.phone,
-              })
-              .onConflictDoNothing();
-          }
-        }
-
-        await ctx.env.KV.delete(kvKey);
       }
 
       return { success: true, user: await getUserProfile(ctx, ctx.userId) };

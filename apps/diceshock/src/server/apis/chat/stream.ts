@@ -9,6 +9,7 @@ import db, {
 import { type CoreMessage, streamText, type ToolInvocation } from "ai";
 import { and, eq } from "drizzle-orm";
 import { type Context, Hono } from "hono";
+import { currentAccount } from "@/server/utils/currentUser";
 import type { HonoCtxEnv } from "@/shared/types";
 import { createChatTools } from "./tools";
 
@@ -323,16 +324,13 @@ async function resolveAuthIdentity(
   c: Context<HonoCtxEnv>,
 ): Promise<AuthIdentity | null> {
   const authUser = await getAuthUser(c).catch(() => null);
-  const role =
-    authUser?.token?.role ??
-    (authUser?.user as { role?: string } | undefined)?.role;
-  const userId =
-    resolveString(authUser?.token?.sub) ?? resolveString(authUser?.user?.id);
-
-  if (!userId || !isStaffRole(role)) return null;
+  // Re-read role/disabled from the database; the token role is only a hint.
+  const account = await currentAccount(c.env.DB, authUser);
+  const role = account?.role;
+  if (!account || !isStaffRole(role)) return null;
 
   return {
-    userId,
+    userId: account.id,
     role,
     name:
       resolveString(authUser?.token?.name) ??

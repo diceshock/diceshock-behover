@@ -34,6 +34,7 @@ export interface GraphQLContext {
   /** For custom resolver compatibility */
   role: Role;
   preferredStoreId: string | null;
+  authVersion?: number;
 }
 
 type BuiltSchema = ReturnType<typeof buildSchema>;

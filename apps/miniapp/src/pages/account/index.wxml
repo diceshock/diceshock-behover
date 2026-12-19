@@ -2,7 +2,7 @@
   <view class="section">我的账户</view>
   <view wx:if="{{!loggedIn}}" class="panel">
     <view class="muted">登录后查看报名进度与已结团记录。</view>
-    <button class="primary" bindtap="login">微信登录</button>
+    <button class="primary" bindtap="login">手机号登录</button>
     <navigator url="/pages/pricing/index" class="label">收费说明 ›</navigator>
   </view>
   <view wx:if="{{error}}" class="error" role="alert">{{error}}<button bindtap="reload">重试</button>

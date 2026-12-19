@@ -21,8 +21,6 @@ const requirePrivacy = () =>
 
 definePage({
   data: {
-    phoneNeeded: false,
-    nickname: "",
     privacyNeeded: false,
   },
   resolvePrivacy: null as WechatMiniprogram.PrivacyResolve | null,
@@ -37,6 +35,12 @@ definePage({
     };
     this.privacyListener = listener;
     wx.onNeedPrivacyAuthorization(listener);
+    // Ask up front so the single phone-login button works on first tap.
+    wx.getPrivacySetting?.({
+      success: (setting) => {
+        if (setting.needAuthorization) this.setData({ privacyNeeded: true });
+      },
+    });
   },
   onUnload() {
     if (this.privacyListener)
@@ -59,28 +63,19 @@ definePage({
     this.resolvePrivacy = null;
     this.setData({ privacyNeeded: false });
   },
-  login() {
+  phoneLogin(e: WechatMiniprogram.ButtonGetPhoneNumber) {
+    const phoneCode = e.detail.code;
+    if (!phoneCode) {
+      this.setData({
+        error: "请先同意隐私保护指引，再点击一次手机号登录",
+      });
+      return;
+    }
     this.run(async () => {
       await requirePrivacy();
-      const result = await auth("login", { code: await code() });
-      if (this.disposed) return;
-      if (!result.accessToken) this.setData({ phoneNeeded: true });
-      else this.finish(result.accessToken);
-    });
-  },
-  nickname(e: WechatMiniprogram.Input) {
-    this.setData({ nickname: e.detail.value });
-  },
-  verify(e: WechatMiniprogram.ButtonGetPhoneNumber) {
-    const phoneCode = e.detail.code;
-    if (!phoneCode) return this.setData({ error: "未获得手机号授权，请重试" });
-    const nickname = this.data.nickname.trim();
-    if (!nickname) return this.setData({ error: "请先填写昵称" });
-    this.run(async () => {
       const result = await auth("verify", {
         code: await code(),
         phoneCode,
-        nickname,
       });
       if (this.disposed) return;
       if (!result.accessToken) throw new Error("登录失败，请重试");

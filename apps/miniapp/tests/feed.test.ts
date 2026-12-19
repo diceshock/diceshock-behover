@@ -3,7 +3,7 @@
  * use an inclusive one. Both lists must still cover the selected last day
  * (P1-01), and the cards must count seats without watchers (P2-06).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ActiveItem, buildFeed, dateTabFilters } from "../src/utils/feed";
 
 afterEach(() => vi.useRealTimers());
@@ -101,6 +101,8 @@ describe("date tab bounds", () => {
 });
 
 describe("active card seats", () => {
+  beforeEach(() => freeze("2026-12-12"));
+
   it("7 | watchers do not consume seats", () => {
     const card = feedCard(activeItem());
     expect(card?.typeLabel).toBe("2 / 4 人");

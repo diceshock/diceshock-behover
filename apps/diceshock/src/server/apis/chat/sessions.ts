@@ -2,6 +2,7 @@ import { getAuthUser } from "@hono/auth-js";
 import db, { chatMessagesTable, chatSessionsTable } from "@lib/db";
 import { and, desc, eq, gt, lt } from "drizzle-orm";
 import { type Context, Hono } from "hono";
+import { currentAccount } from "@/server/utils/currentUser";
 import type { HonoCtxEnv } from "@/shared/types";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -14,14 +15,11 @@ function resolveString(value: unknown): string | null {
 
 async function resolveStaffUserId(c: Context<HonoCtxEnv>) {
   const authUser = await getAuthUser(c).catch(() => null);
-  const role =
-    authUser?.token?.role ??
-    (authUser?.user as { role?: string } | undefined)?.role;
-  const userId =
-    resolveString(authUser?.token?.sub) ?? resolveString(authUser?.user?.id);
-
-  if (!userId || (role !== "admin" && role !== "staff")) return null;
-  return userId;
+  // Use the current database role, not the role cached in the login token.
+  const account = await currentAccount(c.env.DB, authUser);
+  if (!account || (account.role !== "admin" && account.role !== "staff"))
+    return null;
+  return account.id;
 }
 
 async function cleanupExpiredSessions(database: ReturnType<typeof db>) {

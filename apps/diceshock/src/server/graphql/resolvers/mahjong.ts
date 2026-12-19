@@ -6,7 +6,9 @@ import dbFactory, {
   userInfoTable,
 } from "@lib/db";
 import { z } from "zod/v4";
+import { consumeSmsCode } from "@/server/services/smsCode";
 import { gszFetch } from "@/server/utils/gszFetch";
+import { mergeByPhone } from "@/server/utils/phoneMerge";
 import {
   aggregatePP,
   PP_CATEGORY_LABELS,
@@ -1420,12 +1422,11 @@ export const mahjongResolvers = {
 
       const hasPhone = !!userInfo?.phone;
       if (!hasPhone) {
-        const kvKey = `sms_tmp_code:${input.phone}`;
-        const storedCode = await KV?.get(kvKey);
-        if (!storedCode || storedCode !== input.smsCode) {
+        if (
+          !(await consumeSmsCode(ctx.env.DB, KV, input.phone, input.smsCode))
+        ) {
           throw validationError("smsCode", "SMS code invalid or expired");
         }
-        await KV?.delete(kvKey);
       }
 
       const phoneToUse = hasPhone ? userInfo!.phone! : input.phone;
@@ -1461,34 +1462,51 @@ export const mahjongResolvers = {
           err instanceof Error ? err.message : "GSZ system unavailable";
       }
 
-      if (!hasPhone) {
-        await tdb
-          .update(userInfoTable)
-          .set({ phone: phoneToUse })
-          .where(eq(userInfoTable.id, ctx.userId));
-      }
-
-      const [reg] = await tdb
-        .insert(mahjongRegistrationsTable)
-        .values({
-          user_id: ctx.userId,
-          phone: phoneToUse,
-          gsz_id: gszId,
-          gsz_name: gszName,
-          gsz_synced: gszSynced,
-          gsz_error: gszError,
-          gsz_synced_at: gszSynced ? new Date() : null,
-        })
-        .returning();
-
+      const registrationValues = {
+        user_id: ctx.userId,
+        phone: phoneToUse,
+        gsz_id: gszId,
+        gsz_name: gszName,
+        gsz_synced: gszSynced,
+        gsz_error: gszError,
+        gsz_synced_at: gszSynced ? new Date() : null,
+      };
+      let reg: typeof mahjongRegistrationsTable.$inferSelect | undefined;
       let nicknameSynced = false;
-      if (input.syncNickname && gszName) {
-        await tdb
-          .update(userInfoTable)
-          .set({ nickname: gszName })
-          .where(eq(userInfoTable.id, ctx.userId));
-        nicknameSynced = true;
+
+      if (!hasPhone) {
+        // Phone ownership, SMS credential and the registration row commit or
+        // roll back together. Admin-phone whitelist promotion is not allowed
+        // from this self-service path.
+        await mergeByPhone(ctx.env.DB, ctx.env.KV, ctx.userId, phoneToUse, {
+          rebindPhone: true,
+          manageSmsAccount: true,
+          suppressAdminPromotion: true,
+          rejectConflicts: true,
+          profileUpdate:
+            input.syncNickname && gszName ? { nickname: gszName } : undefined,
+          extraStatements: [
+            tdb.insert(mahjongRegistrationsTable).values(registrationValues),
+          ],
+        });
+        reg = await tdb.query.mahjongRegistrationsTable.findFirst({
+          where: (r, { eq }) => eq(r.user_id, ctx.userId),
+        });
+        nicknameSynced = Boolean(input.syncNickname && gszName);
+      } else {
+        [reg] = await tdb
+          .insert(mahjongRegistrationsTable)
+          .values(registrationValues)
+          .returning();
+        if (input.syncNickname && gszName) {
+          await tdb
+            .update(userInfoTable)
+            .set({ nickname: gszName })
+            .where(eq(userInfoTable.id, ctx.userId));
+          nicknameSynced = true;
+        }
       }
+      if (!reg) throw new Error("mahjong registration failed");
 
       return {
         hasPhone: !!userInfo?.phone,

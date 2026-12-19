@@ -1,5 +1,6 @@
 import { getAuthUser } from "@hono/auth-js";
 import { type Context, Hono } from "hono";
+import { currentAccount } from "@/server/utils/currentUser";
 import type { HonoCtxEnv } from "@/shared/types";
 import { type ChatToolContext, executeConfirmedMutation } from "./tools";
 
@@ -9,22 +10,20 @@ function resolveString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
-function resolveToolContext(
+async function resolveToolContext(
   c: Context<HonoCtxEnv>,
   authUser: Awaited<ReturnType<typeof getAuthUser>>,
-): ChatToolContext | null {
-  const role =
-    authUser?.token?.role ??
-    (authUser?.user as { role?: string } | undefined)?.role;
-  const userId =
-    resolveString(authUser?.token?.sub) ?? resolveString(authUser?.user?.id);
-
-  if (!userId || (role !== "admin" && role !== "staff")) return null;
+): Promise<ChatToolContext | null> {
+  // Confirm mutations against the current database role, so a demoted or
+  // disabled staff member cannot keep using the old token's privileges.
+  const account = await currentAccount(c.env.DB, authUser);
+  const role = account?.role;
+  if (!account || (role !== "admin" && role !== "staff")) return null;
 
   return {
     env: c.env as ChatToolContext["env"],
     identity: {
-      userId,
+      userId: account.id,
       role,
       preferredStoreId:
         resolveString(
@@ -37,7 +36,7 @@ function resolveToolContext(
 
 confirmMutation.post("/", async (c) => {
   const authUser = await getAuthUser(c).catch(() => null);
-  const toolContext = resolveToolContext(c, authUser);
+  const toolContext = await resolveToolContext(c, authUser);
   if (!toolContext) return c.json({ error: "Unauthorized" }, 401);
 
   let body: { mutationId?: unknown };
