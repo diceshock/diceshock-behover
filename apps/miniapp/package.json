@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "wv dev",
     "build:local": "wv build --mode acceptance",
+    "build:acceptance": "wv build --mode staging",
     "build:release": "wv build",
     "codegen": "graphql-codegen --config codegen.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p tsconfig.test.json",

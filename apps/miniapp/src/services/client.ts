@@ -18,6 +18,28 @@ export const token = (): string => wx.getStorageSync<string>(tokenKey);
 export const saveToken = (value: string) => wx.setStorageSync(tokenKey, value);
 export const clearToken = () => wx.removeStorageSync(tokenKey);
 
+type SessionExpiredListener = () => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+
+/** Subscribe to an authoritative HTTP 401/GraphQL UNAUTHORIZED invalidation. */
+export function onSessionExpired(listener: SessionExpiredListener) {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function expireSession() {
+  clearToken();
+  for (const listener of [...sessionExpiredListeners]) {
+    try {
+      listener();
+    } catch {
+      // One page's cleanup must not prevent other pages from clearing state.
+    }
+  }
+}
+
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
   url?.startsWith("/") ? apiOrigin + url : (url ?? "");
@@ -36,7 +58,7 @@ export function uploadAvatar(filePath: string): Promise<string> {
         } catch {
           return reject(new Error("头像上传失败，请重试"));
         }
-        if (result.statusCode === 401) clearToken();
+        if (result.statusCode === 401) expireSession();
         if (result.statusCode < 200 || result.statusCode >= 300 || !body.url)
           return reject(
             new Error(body.error || body.message || "头像上传失败，请重试"),
@@ -61,7 +83,7 @@ function request<T>(path: string, data: object): Promise<T> {
       },
       success(result) {
         const body = typeof result.data === "object" ? result.data : undefined;
-        if (result.statusCode === 401) clearToken();
+        if (result.statusCode === 401) expireSession();
         if (result.statusCode < 200 || result.statusCode >= 300)
           return reject(
             new Error(
@@ -78,7 +100,7 @@ function request<T>(path: string, data: object): Promise<T> {
               typeof e !== "string" && e.extensions?.code === "UNAUTHORIZED",
           )
         ) {
-          clearToken();
+          expireSession();
           return reject(new Error("登录已过期，请重新登录"));
         }
         if (errors.length)

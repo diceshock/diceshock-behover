@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { StoreMedia } from "../src/types/store-media.ts";
 
-export type MiniappTarget = "local" | "release";
+export type MiniappTarget = "local" | "release" | "acceptance";
 
 export interface MiniappBuildConfig {
   appId: string;
@@ -17,9 +17,8 @@ interface LocalConfigFile {
 
 const LOCAL_API_ORIGIN = "http://127.0.0.1:5173";
 const LOCAL_APP_ID = "touristappid";
-const configFile = new URL("../config.local.json", import.meta.url);
-
-function readLocalConfig(): LocalConfigFile {
+function readLocalConfig(fileName: string): LocalConfigFile {
+  const configFile = new URL(`../${fileName}`, import.meta.url);
   if (!existsSync(configFile)) return {};
   return JSON.parse(readFileSync(configFile, "utf8").replace(/^\uFEFF/, ""));
 }
@@ -38,14 +37,22 @@ function validateMedia(media: Record<string, StoreMedia>) {
  * `local`: talks to the local Worker dev server; never uploadable.
  */
 export function loadMiniappConfig(target: MiniappTarget): MiniappBuildConfig {
-  const file = readLocalConfig();
+  const file = readLocalConfig(
+    target === "acceptance"
+      ? "config.acceptance.local.json"
+      : "config.local.json",
+  );
   const storeMedia = file.storeMedia ?? {};
   validateMedia(storeMedia);
   if (target === "local")
     return { appId: LOCAL_APP_ID, apiOrigin: LOCAL_API_ORIGIN, storeMedia };
 
   if (!file.apiOrigin)
-    throw new Error("请在 config.local.json 配置正式 apiOrigin 和 appId");
+    throw new Error(
+      target === "acceptance"
+        ? "请在 config.acceptance.local.json 配置验收 apiOrigin 和 appId"
+        : "请在 config.local.json 配置正式 apiOrigin 和 appId",
+    );
   const origin = new URL(file.apiOrigin);
   if (
     origin.protocol !== "https:" ||

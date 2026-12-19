@@ -9,6 +9,7 @@ import {
   clearToken,
   graphql,
   mediaUrl,
+  onSessionExpired,
   qrConfirm,
   token,
   uploadAvatar,
@@ -40,8 +41,29 @@ definePage({
     hasMore: false,
     nicknameDraft: "",
   },
+  sessionCleanup: null as (() => void) | null,
+  sessionEpoch: 0,
+  onLoad() {
+    this.sessionCleanup = onSessionExpired(() => {
+      this.sessionEpoch += 1;
+      if (this.disposed) return;
+      this.setData({
+        loggedIn: false,
+        profile: null,
+        records: [],
+        hasMore: false,
+        nicknameDraft: "",
+        error: "登录已过期，请重新登录",
+      });
+    });
+  },
+  onUnload() {
+    this.sessionCleanup?.();
+    this.sessionCleanup = null;
+  },
   onShow() {
     const loggedIn = !!token();
+    this.sessionEpoch += 1;
     this.setData({ loggedIn, profile: null, records: [], hasMore: false });
     if (loggedIn) this.reload();
   },
@@ -50,22 +72,36 @@ definePage({
   },
   reload() {
     return this.run(async () => {
+      const epoch = this.sessionEpoch;
       const { trpgProfile } = await graphql(ProfileDocument);
-      if (!this.disposed)
-        this.setData({
-          profile: profileView(trpgProfile),
-          nicknameDraft: trpgProfile.nickname,
-        });
-      await this.loadRecords(false);
-    });
-  },
-  async reloadProfile() {
-    const { trpgProfile } = await graphql(ProfileDocument);
-    if (!this.disposed)
+      if (
+        this.disposed ||
+        epoch !== this.sessionEpoch ||
+        !this.data.loggedIn ||
+        !token()
+      )
+        return;
       this.setData({
         profile: profileView(trpgProfile),
         nicknameDraft: trpgProfile.nickname,
       });
+      await this.loadRecords(false);
+    });
+  },
+  async reloadProfile() {
+    const epoch = this.sessionEpoch;
+    const { trpgProfile } = await graphql(ProfileDocument);
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
+    });
   },
   nicknameInput(e: WechatMiniprogram.Input) {
     this.setData({ nicknameDraft: e.detail.value });
@@ -92,16 +128,23 @@ definePage({
     });
   },
   async loadRecords(append: boolean) {
+    const epoch = this.sessionEpoch;
     const previous = append ? this.data.records : [];
     const { trpgMyRecords } = await graphql(RecordsDocument, {
       archive: this.data.archive,
       offset: previous.length,
     });
-    if (!this.disposed)
-      this.setData({
-        records: [...previous, ...trpgMyRecords.items.map(sessionView)],
-        hasMore: trpgMyRecords.hasMore,
-      });
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      records: [...previous, ...trpgMyRecords.items.map(sessionView)],
+      hasMore: trpgMyRecords.hasMore,
+    });
   },
   changeMode(
     e: WechatMiniprogram.TouchEvent<object, object, { archive?: string }>,
@@ -144,12 +187,14 @@ definePage({
         await auth("logout");
       } finally {
         clearToken();
+        this.sessionEpoch += 1;
         if (!this.disposed)
           this.setData({
             loggedIn: false,
             profile: null,
             records: [],
             hasMore: false,
+            nicknameDraft: "",
           });
       }
     });
