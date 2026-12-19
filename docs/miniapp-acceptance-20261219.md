@@ -13,7 +13,11 @@
   - 命令：`node node_modules/weapp-vite/bin/weapp-vite.js build --mode staging`
   - 模板：`apps/miniapp/config.acceptance.example.json`
 
-**现有 `env.preview` 不满足数据隔离要求**：它虽然使用独立 D1/KV，但 R2、Queues、AI、Durable Objects 仍引用生产资源。正式启用验收环境前，需要伙伴在 Cloudflare 创建并绑定独立资源（D1、KV、至少用于头像/品牌图像的 R2 桶、队列；不要复用生产 R2/生产队列），再部署 acceptance Worker、执行 0063–0077 迁移并设置验收环境 secrets。
+**现有 `env.preview` 不满足数据隔离要求**：它虽然使用独立 D1/KV，但 R2、Queues、AI、Durable Objects 仍引用生产资源。正式启用验收环境前，需要伙伴在 Cloudflare 创建并绑定独立资源（D1、KV、至少用于头像/品牌图像的 R2 桶、队列；不要复用生产 R2/生产队列），再部署 acceptance Worker、执行迁移并设置验收环境 secrets。
+
+迁移范围需按验收库基线区分：
+- **空库完整初始化**：按 `drizzle/` 顺序执行全部 0000–0077 迁移（包含 0063–0077）；不要只执行 0063–0077。
+- **已有 0062 基线升级**：先核对迁移历史确认已到 0062，再按顺序应用 0063–0077；不可跳过中间迁移或直接假定同名旧迁移结构一致。
 
 ## 2. 微信侧前置配置（需要伙伴/管理员）
 
@@ -28,17 +32,31 @@
 在验收 D1 中按实际测试手机号执行（不要在生产 D1 执行；手机号仅为本机验收占位）：
 
 ```sql
--- 已有会员（使用测试手机 A，登录前已有余额、积分、报名记录）
+-- 已有会员（使用测试手机 A，登录前已有储值余额、积分、报名记录）
 INSERT INTO "user"(id,name,role,disabled) VALUES ('accept-member','验收会员','customer',0);
-INSERT INTO user_info(id,uid,nickname,phone,points,balance_cents)
-VALUES ('accept-member','accept-member','验收会员','__PHONE_A__',188,12300);
+INSERT INTO user_info(id,uid,nickname,phone,points)
+VALUES ('accept-member','accept-member','验收会员','__PHONE_A__',188);
+-- 余额来自 user_membership_plans 中 stored_value 的 amount 合计（单位：分），
+-- user_info 表没有 balance_cents 列。
+INSERT INTO user_membership_plans(
+  id,user_id,plan_type,amount,points,note,start_date,create_at,update_at
+) VALUES (
+  'accept-stored-member','accept-member','stored_value',12300,NULL,'验收储值',
+  strftime('%s','now')*1000, strftime('%s','now')*1000, strftime('%s','now')*1000
+);
 INSERT INTO account(userId,type,provider,providerAccountId)
 VALUES ('accept-member','credentials','SMS','__PHONE_A__');
 
 -- 停用账号（使用测试手机 B）
 INSERT INTO "user"(id,name,role,disabled) VALUES ('accept-disabled','验收停用','customer',1);
-INSERT INTO user_info(id,uid,nickname,phone,points,balance_cents)
-VALUES ('accept-disabled','accept-disabled','验收停用','__PHONE_B__',66,500);
+INSERT INTO user_info(id,uid,nickname,phone,points)
+VALUES ('accept-disabled','accept-disabled','验收停用','__PHONE_B__',66);
+INSERT INTO user_membership_plans(
+  id,user_id,plan_type,amount,points,note,start_date,create_at,update_at
+) VALUES (
+  'accept-stored-disabled','accept-disabled','stored_value',500,NULL,'验收储值',
+  strftime('%s','now')*1000, strftime('%s','now')*1000, strftime('%s','now')*1000
+);
 INSERT INTO account(userId,type,provider,providerAccountId)
 VALUES ('accept-disabled','credentials','SMS','__PHONE_B__');
 

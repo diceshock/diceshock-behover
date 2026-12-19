@@ -43,9 +43,12 @@ definePage({
   },
   sessionCleanup: null as (() => void) | null,
   sessionEpoch: 0,
+  refreshWanted: false,
+  refreshDraining: false,
   onLoad() {
     this.sessionCleanup = onSessionExpired(() => {
       this.sessionEpoch += 1;
+      this.refreshWanted = false;
       if (this.disposed) return;
       this.setData({
         loggedIn: false,
@@ -58,6 +61,7 @@ definePage({
     });
   },
   onUnload() {
+    this.refreshWanted = false;
     this.sessionCleanup?.();
     this.sessionCleanup = null;
   },
@@ -65,28 +69,55 @@ definePage({
     const loggedIn = !!token();
     this.sessionEpoch += 1;
     this.setData({ loggedIn, profile: null, records: [], hasMore: false });
-    if (loggedIn) this.reload();
+    if (loggedIn) {
+      void this.reload();
+    } else {
+      this.refreshWanted = false;
+    }
   },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });
   },
   reload() {
-    return this.run(async () => {
-      const epoch = this.sessionEpoch;
-      const { trpgProfile } = await graphql(ProfileDocument);
-      if (
-        this.disposed ||
-        epoch !== this.sessionEpoch ||
-        !this.data.loggedIn ||
-        !token()
-      )
-        return;
-      this.setData({
-        profile: profileView(trpgProfile),
-        nicknameDraft: trpgProfile.nickname,
-      });
-      await this.loadRecords(false);
+    this.refreshWanted = true;
+    return this.drainRefresh();
+  },
+  async drainRefresh() {
+    if (this.refreshDraining) return;
+    this.refreshDraining = true;
+    try {
+      while (this.refreshWanted && !this.disposed) {
+        if (this.data.busy) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          continue;
+        }
+        this.refreshWanted = false;
+        await this.run(() => this.loadAccount());
+      }
+    } finally {
+      this.refreshDraining = false;
+      // A refresh requested just as the loop exits must not be stranded.
+      if (this.refreshWanted && !this.disposed) {
+        this.refreshDraining = false;
+        void this.drainRefresh();
+      }
+    }
+  },
+  async loadAccount() {
+    const epoch = this.sessionEpoch;
+    const { trpgProfile } = await graphql(ProfileDocument);
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
     });
+    await this.loadRecords(false);
   },
   async reloadProfile() {
     const epoch = this.sessionEpoch;

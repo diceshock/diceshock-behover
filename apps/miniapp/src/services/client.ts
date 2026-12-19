@@ -45,20 +45,24 @@ export const mediaUrl = (url: string | null | undefined): string =>
   url?.startsWith("/") ? apiOrigin + url : (url ?? "");
 
 export function uploadAvatar(filePath: string): Promise<string> {
+  const sessionToken = token();
   return new Promise((resolve, reject) =>
     wx.uploadFile({
       url: `${apiOrigin}/api/miniapp/avatar`,
       filePath,
       name: "file",
-      header: { Authorization: `Bearer ${token()}` },
+      header: { Authorization: `Bearer ${sessionToken}` },
       success(result) {
+        if (result.statusCode === 401) {
+          if (token() === sessionToken) expireSession();
+          return reject(new Error("登录已过期，请重新登录"));
+        }
         let body: { url?: string; error?: string; message?: string } = {};
         try {
           body = JSON.parse(result.data);
         } catch {
           return reject(new Error("头像上传失败，请重试"));
         }
-        if (result.statusCode === 401) expireSession();
         if (result.statusCode < 200 || result.statusCode >= 300 || !body.url)
           return reject(
             new Error(body.error || body.message || "头像上传失败，请重试"),
@@ -71,6 +75,7 @@ export function uploadAvatar(filePath: string): Promise<string> {
 }
 
 function request<T>(path: string, data: object): Promise<T> {
+  const sessionToken = token();
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({
       url: apiOrigin + path,
@@ -79,20 +84,14 @@ function request<T>(path: string, data: object): Promise<T> {
       timeout: 12000,
       header: {
         "Content-Type": "application/json",
-        ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       },
       success(result) {
         const body = typeof result.data === "object" ? result.data : undefined;
-        if (result.statusCode === 401) expireSession();
-        if (result.statusCode < 200 || result.statusCode >= 300)
-          return reject(
-            new Error(
-              body?.message ||
-                (result.statusCode === 401
-                  ? "登录已过期，请重新登录"
-                  : "请求失败，请稍后重试"),
-            ),
-          );
+        if (result.statusCode === 401) {
+          if (token() === sessionToken) expireSession();
+          return reject(new Error(body?.message || "登录已过期，请重新登录"));
+        }
         const errors = body?.errors ?? [];
         if (
           errors.some(
@@ -100,7 +99,7 @@ function request<T>(path: string, data: object): Promise<T> {
               typeof e !== "string" && e.extensions?.code === "UNAUTHORIZED",
           )
         ) {
-          expireSession();
+          if (token() === sessionToken) expireSession();
           return reject(new Error("登录已过期，请重新登录"));
         }
         if (errors.length)

@@ -28,6 +28,7 @@ definePage({
     privacyNeeded: false,
     privacyAuthorized: true,
     submitting: false,
+    navigationFailed: false,
   },
   verifyCompleted: false,
   resolvePrivacy: null as WechatMiniprogram.PrivacyResolve | null,
@@ -84,7 +85,7 @@ definePage({
     });
   },
   phoneLogin(e: WechatMiniprogram.ButtonGetPhoneNumber) {
-    if (this.data.submitting) return;
+    if (this.data.submitting || this.verifyCompleted) return;
     const privacyBlocked =
       this.data.privacyNeeded || !this.data.privacyAuthorized;
     const authError = phoneAuthError(e.detail, privacyBlocked);
@@ -110,8 +111,10 @@ definePage({
         throw new Error(PRIVACY_REQUIRED_MESSAGE);
       }
       if (this.disposed) return;
+      const wxCode = await code();
+      if (this.disposed) return;
       const result = await auth("verify", {
-        code: await code(),
+        code: wxCode,
         phoneCode,
       });
       if (this.disposed) return;
@@ -123,11 +126,52 @@ definePage({
     });
   },
   finish(accessToken: string) {
+    try {
+      saveToken(accessToken);
+    } catch {
+      this.verifyCompleted = false;
+      if (!this.disposed) this.setData({ submitting: false });
+      throw new Error("登录信息保存失败，请重试");
+    }
     this.verifyCompleted = true;
-    if (!this.disposed) this.setData({ submitting: true });
-    saveToken(accessToken);
-    wx.navigateBack({
-      fail: () => wx.redirectTo({ url: "/pages/account/index" }),
+    if (this.disposed) return;
+    this.setData({ submitting: true, navigationFailed: false });
+    this.navigateAfterLogin();
+  },
+  navigateAfterLogin() {
+    try {
+      wx.navigateBack({
+        fail: () => this.redirectAfterLogin(),
+      });
+    } catch {
+      this.redirectAfterLogin();
+    }
+  },
+  redirectAfterLogin() {
+    try {
+      wx.redirectTo({
+        url: "/pages/account/index",
+        fail: () => this.navigationFailed(),
+      });
+    } catch {
+      this.navigationFailed();
+    }
+  },
+  navigationFailed() {
+    if (this.disposed) return;
+    this.setData({
+      submitting: false,
+      navigationFailed: true,
+      error: "登录成功，但页面跳转失败，请点击进入账户重试",
     });
+  },
+  retryNavigation() {
+    if (!this.verifyCompleted || this.disposed || this.data.submitting) return;
+    this.setData({
+      submitting: true,
+      navigationFailed: false,
+      error: "",
+    });
+    this.navigateAfterLogin();
   },
 });

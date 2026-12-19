@@ -55,6 +55,19 @@ describe("miniapp client", () => {
     expect(wx.removeStorageSync).toHaveBeenCalled();
   });
 
+  it("does not clear a newer token when an old request returns 401", async () => {
+    wx.getStorageSync.mockReturnValue("old-token");
+    wx.request.mockImplementation((options) => {
+      wx.getStorageSync.mockReturnValue("new-token");
+      options.success({ statusCode: 401, data: {} });
+    });
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "登录已过期",
+    );
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    wx.getStorageSync.mockReturnValue("token");
+  });
+
   it("rejects GraphQL errors even when HTTP returns 200", async () => {
     wx.request.mockImplementation((options) =>
       options.success({ statusCode: 200, data: { errors: ["席位已满"] } }),

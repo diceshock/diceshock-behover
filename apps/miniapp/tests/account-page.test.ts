@@ -7,6 +7,7 @@ const { wx, Page } = vi.hoisted(() => {
     setStorageSync: vi.fn(),
     removeStorageSync: vi.fn(),
     request: vi.fn(),
+    uploadFile: vi.fn(),
   };
   const Page = vi.fn();
   Object.assign(
@@ -55,6 +56,7 @@ async function loadAccountPage() {
     onShow: () => void;
     onUnload: () => void;
     reload: () => Promise<void>;
+    chooseAvatar: (e: { detail: { avatarUrl?: string } }) => void;
   };
 }
 
@@ -177,6 +179,69 @@ describe("miniapp account page auth invalidation", () => {
     await work;
     expect(page.data.profile).toBeNull();
     expect(page.data.loggedIn).toBe(false);
+    page.onUnload();
+  });
+
+  it.each([
+    "",
+    "not-json",
+    "{bad",
+    '{"url":"/cdn/a.png"}',
+  ])("clears account data when avatar upload returns an invalid 401 body: %j", async (body) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    wx.uploadFile.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: string }) => void;
+      }) => options.success({ statusCode: 401, data: body }),
+    );
+    page.chooseAvatar({ detail: { avatarUrl: "/tmp/avatar.png" } });
+    await vi.waitFor(() => expect(page.data.loggedIn).toBe(false));
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.nicknameDraft).toBe("");
+    expect(page.data.error).toContain("登录已过期");
+    page.onUnload();
+  });
+
+  it("reloads again when onShow fires during an in-flight profile request", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    page.onShow();
+    await vi.waitFor(() => expect(pending.length).toBe(1));
+    page.onShow();
+    wx.request.mockImplementation(respond);
+    pending[0].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgProfile: {
+            id: "p1",
+            nickname: "过期昵称",
+            avatarUrl: "",
+            balanceCents: 1,
+            points: 1,
+            canHost: false,
+            canManage: false,
+          },
+        },
+      },
+    });
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.profile?.nickname).toBe("旧昵称"));
+    expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(page.data.loggedIn).toBe(true);
+    expect(page.data.error).toBe("");
     page.onUnload();
   });
 });
