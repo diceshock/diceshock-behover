@@ -18,25 +18,51 @@ export const token = (): string => wx.getStorageSync<string>(tokenKey);
 export const saveToken = (value: string) => wx.setStorageSync(tokenKey, value);
 export const clearToken = () => wx.removeStorageSync(tokenKey);
 
+type SessionExpiredListener = () => void;
+const sessionExpiredListeners = new Set<SessionExpiredListener>();
+
+/** Subscribe to an authoritative HTTP 401/GraphQL UNAUTHORIZED invalidation. */
+export function onSessionExpired(listener: SessionExpiredListener) {
+  sessionExpiredListeners.add(listener);
+  return () => {
+    sessionExpiredListeners.delete(listener);
+  };
+}
+
+export function expireSession() {
+  clearToken();
+  for (const listener of [...sessionExpiredListeners]) {
+    try {
+      listener();
+    } catch {
+      // One page's cleanup must not prevent other pages from clearing state.
+    }
+  }
+}
+
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
   url?.startsWith("/") ? apiOrigin + url : (url ?? "");
 
 export function uploadAvatar(filePath: string): Promise<string> {
+  const sessionToken = token();
   return new Promise((resolve, reject) =>
     wx.uploadFile({
       url: `${apiOrigin}/api/miniapp/avatar`,
       filePath,
       name: "file",
-      header: { Authorization: `Bearer ${token()}` },
+      header: { Authorization: `Bearer ${sessionToken}` },
       success(result) {
+        if (result.statusCode === 401) {
+          if (token() === sessionToken) expireSession();
+          return reject(new Error("登录已过期，请重新登录"));
+        }
         let body: { url?: string; error?: string; message?: string } = {};
         try {
           body = JSON.parse(result.data);
         } catch {
           return reject(new Error("头像上传失败，请重试"));
         }
-        if (result.statusCode === 401) clearToken();
         if (result.statusCode < 200 || result.statusCode >= 300 || !body.url)
           return reject(
             new Error(body.error || body.message || "头像上传失败，请重试"),
@@ -49,6 +75,7 @@ export function uploadAvatar(filePath: string): Promise<string> {
 }
 
 function request<T>(path: string, data: object): Promise<T> {
+  const sessionToken = token();
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({
       url: apiOrigin + path,
@@ -57,20 +84,14 @@ function request<T>(path: string, data: object): Promise<T> {
       timeout: 12000,
       header: {
         "Content-Type": "application/json",
-        ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
+        ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       },
       success(result) {
         const body = typeof result.data === "object" ? result.data : undefined;
-        if (result.statusCode === 401) clearToken();
-        if (result.statusCode < 200 || result.statusCode >= 300)
-          return reject(
-            new Error(
-              body?.message ||
-                (result.statusCode === 401
-                  ? "登录已过期，请重新登录"
-                  : "请求失败，请稍后重试"),
-            ),
-          );
+        if (result.statusCode === 401) {
+          if (token() === sessionToken) expireSession();
+          return reject(new Error(body?.message || "登录已过期，请重新登录"));
+        }
         const errors = body?.errors ?? [];
         if (
           errors.some(
@@ -78,7 +99,7 @@ function request<T>(path: string, data: object): Promise<T> {
               typeof e !== "string" && e.extensions?.code === "UNAUTHORIZED",
           )
         ) {
-          clearToken();
+          if (token() === sessionToken) expireSession();
           return reject(new Error("登录已过期，请重新登录"));
         }
         if (errors.length)
@@ -89,6 +110,8 @@ function request<T>(path: string, data: object): Promise<T> {
                 .join("；"),
             ),
           );
+        if (result.statusCode < 200 || result.statusCode >= 300)
+          return reject(new Error(body?.message || "请求失败，请稍后重试"));
         resolve(body as T);
       },
       fail: () => reject(new Error("网络连接失败，请重试")),
@@ -113,8 +136,16 @@ export interface AuthResult {
   accessToken?: string;
 }
 
-export const qrConfirm = (qrId: string) =>
-  request<{ ok: boolean; role?: string }>("/api/qr-login/confirm", { qrId });
+export const qrConfirm = async (qrId: string) => {
+  const result = await request<{
+    ok: boolean;
+    role?: string;
+    message?: string;
+  }>("/api/qr-login/confirm", { qrId });
+  if (result.ok !== true)
+    throw new Error(result.message || "扫码确认失败，请重试");
+  return result;
+};
 
 export const auth = (
   action: "login" | "verify" | "logout",

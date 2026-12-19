@@ -1,0 +1,297 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { saveToken } from "../src/services/client";
+
+const { wx, Page } = vi.hoisted(() => {
+  const wx = {
+    getStorageSync: vi.fn(() => ""),
+    setStorageSync: vi.fn(),
+    removeStorageSync: vi.fn(),
+    request: vi.fn(),
+    uploadFile: vi.fn(),
+    scanCode: vi.fn(),
+    showModal: vi.fn(),
+    showToast: vi.fn(),
+  };
+  const Page = vi.fn();
+  Object.assign(
+    globalThis,
+    { wx, Page },
+    {
+      __API_ORIGIN__: "https://example.test",
+      __STORE_MEDIA__: {},
+    },
+  );
+  return { wx, Page };
+});
+
+let optionsTemplate: Record<string, unknown> | undefined;
+async function loadAccountPage() {
+  if (!optionsTemplate) {
+    await import("../src/pages/account/index");
+    optionsTemplate = Page.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  }
+  const options = optionsTemplate as Record<string, unknown> & {
+    data: Record<string, unknown>;
+    run: (task: () => Promise<unknown>) => Promise<void>;
+  };
+  const page = {
+    ...options,
+    data: structuredClone(options.data),
+    disposed: false,
+    setData(patch: Record<string, unknown>) {
+      Object.assign(this.data, patch);
+    },
+  };
+  for (const [key, value] of Object.entries(options)) {
+    if (typeof value === "function")
+      (page as Record<string, unknown>)[key] = value.bind(page);
+  }
+  return page as unknown as {
+    data: Record<string, unknown> & {
+      loggedIn: boolean;
+      profile: Record<string, unknown> | null;
+      records: unknown[];
+      hasMore: boolean;
+      nicknameDraft: string;
+      error: string;
+    };
+    onLoad: () => void;
+    onShow: () => void;
+    onUnload: () => void;
+    reload: () => Promise<void>;
+    chooseAvatar: (e: { detail: { avatarUrl?: string } }) => void;
+    scanLogin: () => void;
+  };
+}
+
+type RequestOptions = {
+  data: { query?: string };
+  success: (result: { statusCode: number; data: object }) => void;
+};
+
+let mode: "ok" | "401" | "unauthorized" = "ok";
+
+function respond(options: RequestOptions) {
+  if (mode === "401") {
+    options.success({ statusCode: 401, data: {} });
+    return;
+  }
+  if (mode === "unauthorized") {
+    options.success({
+      statusCode: 200,
+      data: {
+        errors: [{ message: "未登录", extensions: { code: "UNAUTHORIZED" } }],
+      },
+    });
+    return;
+  }
+  if (options.data.query?.includes("trpgProfile")) {
+    options.success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgProfile: {
+            id: "p1",
+            nickname: "旧昵称",
+            avatarUrl: "",
+            balanceCents: 12300,
+            points: 88,
+            canHost: false,
+            canManage: false,
+          },
+        },
+      },
+    });
+    return;
+  }
+  options.success({
+    statusCode: 200,
+    data: { data: { trpgMyRecords: { items: [], hasMore: false } } },
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mode = "ok";
+  wx.getStorageSync.mockReturnValue("");
+  wx.request.mockImplementation(respond);
+});
+
+describe("miniapp account page auth invalidation", () => {
+  it.each([
+    "401",
+    "unauthorized",
+  ] as const)("clears old profile, balance, points and records on %s", async (failure) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    expect(page.data.profile).toMatchObject({
+      nickname: "旧昵称",
+      balanceText: "123.00",
+      points: 88,
+    });
+    mode = failure;
+    await page.reload();
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.hasMore).toBe(false);
+    expect(page.data.nicknameDraft).toBe("");
+    expect(page.data.error).toContain("登录已过期");
+    expect(wx.removeStorageSync).toHaveBeenCalled();
+    page.onUnload();
+  });
+
+  it("ignores an in-flight profile response after auth invalidation", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    const work = page.reload();
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+    mode = "401";
+    wx.request.mockImplementation(respond);
+    // Trigger auth invalidation while the first profile request is still open.
+    const { expireSession } = await import("../src/services/client");
+    expireSession();
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    // Now the stale success arrives; it must not restore the old profile.
+    pending[0].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgProfile: {
+            id: "p1",
+            nickname: "旧昵称",
+            avatarUrl: "",
+            balanceCents: 12300,
+            points: 88,
+            canHost: false,
+            canManage: false,
+          },
+        },
+      },
+    });
+    await work;
+    expect(page.data.profile).toBeNull();
+    expect(page.data.loggedIn).toBe(false);
+    page.onUnload();
+  });
+
+  it.each([
+    "",
+    "not-json",
+    "{bad",
+    '{"url":"/cdn/a.png"}',
+  ])("clears account data when avatar upload returns an invalid 401 body: %j", async (body) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    wx.uploadFile.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: string }) => void;
+      }) => options.success({ statusCode: 401, data: body }),
+    );
+    page.chooseAvatar({ detail: { avatarUrl: "/tmp/avatar.png" } });
+    await vi.waitFor(() => expect(page.data.loggedIn).toBe(false));
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.nicknameDraft).toBe("");
+    expect(page.data.error).toContain("登录已过期");
+    page.onUnload();
+  });
+
+  it("reloads again when onShow fires during an in-flight profile request", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    page.onShow();
+    await vi.waitFor(() => expect(pending.length).toBe(1));
+    page.onShow();
+    wx.request.mockImplementation(respond);
+    pending[0].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgProfile: {
+            id: "p1",
+            nickname: "过期昵称",
+            avatarUrl: "",
+            balanceCents: 1,
+            points: 1,
+            canHost: false,
+            canManage: false,
+          },
+        },
+      },
+    });
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.profile?.nickname).toBe("旧昵称"));
+    expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(page.data.loggedIn).toBe(true);
+    expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("reloads again when onShow fires while records are loading", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    let recordsPending: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      if (options.data.query?.includes("trpgProfile")) {
+        respond(options);
+      } else {
+        recordsPending = options;
+      }
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(recordsPending).toBeDefined());
+    page.onShow();
+    wx.request.mockImplementation(respond);
+    recordsPending?.success({
+      statusCode: 200,
+      data: { data: { trpgMyRecords: { items: [], hasMore: false } } },
+    });
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.error).toBe(""));
+    expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(4);
+    page.onUnload();
+  });
+
+  it("does not show login-success modal when QR confirmation fails", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    wx.scanCode.mockImplementation(
+      (options: { success: (result: { result: string }) => void }) =>
+        options.success({ result: "ds-login:qr-1" }),
+    );
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 403, data: { message: "二维码已过期" } }),
+    );
+    page.scanLogin();
+    await vi.waitFor(() => expect(page.data.error).toContain("二维码已过期"));
+    expect(wx.showModal).not.toHaveBeenCalled();
+    page.onUnload();
+  });
+});

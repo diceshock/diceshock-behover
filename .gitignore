@@ -61,5 +61,6 @@ apps/*/e2e/artifacts/
 
 # Local WeChat configuration and weapp-vite generated support files
 apps/miniapp/config.local.json
+apps/miniapp/config.acceptance.local.json
 apps/miniapp/project.private.config.json
 apps/miniapp/.weapp-vite/

@@ -1,5 +1,9 @@
 import { auth, saveToken } from "../../services/client";
 import { definePage } from "../../utils/page";
+import {
+  PRIVACY_REQUIRED_MESSAGE,
+  phoneAuthError,
+} from "../../utils/phone-auth";
 
 // Executor form: Promise.withResolvers is ES2024, beyond the WeChat baseline.
 const code = () =>
@@ -22,7 +26,11 @@ const requirePrivacy = () =>
 definePage({
   data: {
     privacyNeeded: false,
+    privacyAuthorized: true,
+    submitting: false,
+    navigationFailed: false,
   },
+  verifyCompleted: false,
   resolvePrivacy: null as WechatMiniprogram.PrivacyResolve | null,
   privacyListener:
     null as WechatMiniprogram.NeedPrivacyAuthorizationListener | null,
@@ -31,14 +39,19 @@ definePage({
       resolve,
     ) => {
       this.resolvePrivacy = resolve;
-      this.setData({ privacyNeeded: true });
+      this.setData({ privacyNeeded: true, privacyAuthorized: false });
     };
     this.privacyListener = listener;
     wx.onNeedPrivacyAuthorization(listener);
     // Ask up front so the single phone-login button works on first tap.
     wx.getPrivacySetting?.({
       success: (setting) => {
-        if (setting.needAuthorization) this.setData({ privacyNeeded: true });
+        if (!this.disposed) {
+          this.setData({
+            privacyNeeded: setting.needAuthorization,
+            privacyAuthorized: !setting.needAuthorization,
+          });
+        }
       },
     });
   },
@@ -56,36 +69,111 @@ definePage({
   agree() {
     this.resolvePrivacy?.({ buttonId: "agree-privacy", event: "agree" });
     this.resolvePrivacy = null;
-    this.setData({ privacyNeeded: false });
+    this.setData({
+      privacyNeeded: false,
+      privacyAuthorized: true,
+      error: "",
+    });
   },
   decline() {
     this.resolvePrivacy?.({ event: "disagree" });
     this.resolvePrivacy = null;
-    this.setData({ privacyNeeded: false });
+    this.setData({
+      privacyNeeded: false,
+      privacyAuthorized: false,
+      error: PRIVACY_REQUIRED_MESSAGE,
+    });
   },
   phoneLogin(e: WechatMiniprogram.ButtonGetPhoneNumber) {
-    const phoneCode = e.detail.code;
-    if (!phoneCode) {
+    if (this.data.submitting || this.verifyCompleted) return;
+    const privacyBlocked =
+      this.data.privacyNeeded || !this.data.privacyAuthorized;
+    const authError = phoneAuthError(e.detail, privacyBlocked);
+    if (authError) {
       this.setData({
-        error: "请先同意隐私保护指引，再点击一次手机号登录",
+        error: authError,
+        ...(privacyBlocked ? { privacyNeeded: true } : {}),
       });
       return;
     }
-    this.run(async () => {
-      await requirePrivacy();
+    const phoneCode = e.detail.code;
+    if (!phoneCode) return;
+    this.setData({ submitting: true });
+    void this.run(async () => {
+      try {
+        await requirePrivacy();
+      } catch {
+        if (!this.disposed)
+          this.setData({
+            privacyNeeded: true,
+            privacyAuthorized: false,
+          });
+        throw new Error(PRIVACY_REQUIRED_MESSAGE);
+      }
+      if (this.disposed) return;
+      const wxCode = await code();
+      if (this.disposed) return;
       const result = await auth("verify", {
-        code: await code(),
+        code: wxCode,
         phoneCode,
       });
       if (this.disposed) return;
       if (!result.accessToken) throw new Error("登录失败，请重试");
       this.finish(result.accessToken);
+    }).finally(() => {
+      if (!this.verifyCompleted && !this.disposed)
+        this.setData({ submitting: false });
     });
   },
   finish(accessToken: string) {
-    saveToken(accessToken);
-    wx.navigateBack({
-      fail: () => wx.redirectTo({ url: "/pages/account/index" }),
+    try {
+      saveToken(accessToken);
+    } catch {
+      this.verifyCompleted = false;
+      if (!this.disposed) this.setData({ submitting: false });
+      throw new Error("登录信息保存失败，请重试");
+    }
+    this.verifyCompleted = true;
+    if (this.disposed) return;
+    this.setData({ submitting: true, navigationFailed: false });
+    this.navigateAfterLogin();
+  },
+  navigateAfterLogin() {
+    if (this.disposed) return;
+    try {
+      wx.navigateBack({
+        fail: () => this.redirectAfterLogin(),
+      });
+    } catch {
+      this.redirectAfterLogin();
+    }
+  },
+  redirectAfterLogin() {
+    if (this.disposed) return;
+    try {
+      wx.redirectTo({
+        url: "/pages/account/index",
+        fail: () => this.navigationFailed(),
+      });
+    } catch {
+      this.navigationFailed();
+    }
+  },
+  navigationFailed() {
+    if (this.disposed) return;
+    this.setData({
+      submitting: false,
+      navigationFailed: true,
+      error: "登录成功，但页面跳转失败，请点击进入账户重试",
     });
+  },
+  retryNavigation() {
+    if (!this.verifyCompleted || this.disposed || this.data.submitting) return;
+    this.setData({
+      submitting: true,
+      navigationFailed: false,
+      error: "",
+    });
+    this.redirectAfterLogin();
   },
 });

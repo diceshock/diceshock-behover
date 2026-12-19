@@ -3,7 +3,8 @@
   <view class="muted subtitle">手机号登录后即可报名跑团，查看你的冒险记录。</view>
   <view wx:if="{{error}}" class="error" role="alert">{{error}}</view>
   <view class="panel">
-    <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="phoneLogin" loading="{{busy}}" disabled="{{busy}}">手机号快捷登录</button>
+    <button class="primary" open-type="getPhoneNumber" bindgetphonenumber="phoneLogin" loading="{{busy || submitting}}" disabled="{{busy || submitting || navigationFailed}}">手机号快捷登录</button>
+    <button wx:if="{{navigationFailed}}" class="primary" bindtap="retryNavigation" disabled="{{busy || submitting}}">进入我的账户</button>
     <view class="muted">首次登录会自动生成游客昵称和默认头像，可在「我的」里修改；手机号只用于关联会员和确认报名，不会公开。</view>
     <button class="link" bindtap="openPrivacy">查看隐私保护指引</button>
   </view>

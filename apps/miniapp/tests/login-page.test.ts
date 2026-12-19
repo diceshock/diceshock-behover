@@ -1,0 +1,261 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PRIVACY_REQUIRED_MESSAGE } from "../src/utils/phone-auth";
+
+type RequestOptions = {
+  success: (result: { statusCode: number; data: object }) => void;
+  fail: () => void;
+};
+
+const { wx, Page } = vi.hoisted(() => {
+  const wx = {
+    getStorageSync: vi.fn(() => ""),
+    setStorageSync: vi.fn(),
+    removeStorageSync: vi.fn(),
+    request: vi.fn(),
+    getPrivacySetting: vi.fn(),
+    onNeedPrivacyAuthorization: vi.fn(),
+    offNeedPrivacyAuthorization: vi.fn(),
+    login: vi.fn(),
+    requirePrivacyAuthorize: vi.fn(),
+    navigateBack: vi.fn(),
+    redirectTo: vi.fn(),
+  };
+  const Page = vi.fn();
+  Object.assign(
+    globalThis,
+    { wx, Page },
+    {
+      __API_ORIGIN__: "https://example.test",
+      __STORE_MEDIA__: {},
+    },
+  );
+  return { wx, Page };
+});
+
+let optionsTemplate: Record<string, unknown> | undefined;
+
+async function loadPage() {
+  if (!optionsTemplate) {
+    await import("../src/pages/login/index");
+    optionsTemplate = Page.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  }
+  const options = optionsTemplate as Record<string, unknown> & {
+    data: Record<string, unknown>;
+    run: (task: () => Promise<unknown>) => Promise<void>;
+    [key: string]: unknown;
+  };
+  const page = {
+    ...options,
+    data: structuredClone(options.data),
+    disposed: false,
+    verifyCompleted: false,
+    setData(patch: Record<string, unknown>) {
+      Object.assign(this.data, patch);
+    },
+  };
+  for (const [key, value] of Object.entries(options)) {
+    if (typeof value === "function") {
+      (page as Record<string, unknown>)[key] = value.bind(page);
+    }
+  }
+  return page as unknown as {
+    data: Record<string, unknown> & {
+      submitting: boolean;
+      error: string;
+      navigationFailed: boolean;
+    };
+    onLoad: () => void;
+    onUnload: () => void;
+    phoneLogin: (e: { detail: { code?: string; errMsg?: string } }) => void;
+    agree: () => void;
+    decline: () => void;
+    retryNavigation: () => void;
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  wx.getStorageSync.mockReturnValue("");
+  wx.setStorageSync.mockImplementation(() => {});
+  wx.navigateBack.mockImplementation(() => {});
+  wx.redirectTo.mockImplementation(() => {});
+  wx.getPrivacySetting.mockImplementation(
+    (options: { success: (setting: { needAuthorization: boolean }) => void }) =>
+      options.success({ needAuthorization: false }),
+  );
+  wx.requirePrivacyAuthorize.mockImplementation(
+    (options: { success: () => void }) => options.success(),
+  );
+  wx.login.mockImplementation(
+    (options: { success: (result: { code: string }) => void }) =>
+      options.success({ code: "wx-code" }),
+  );
+});
+
+describe("miniapp phone login page", () => {
+  it("ignores repeated callbacks while verification is pending and after success", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    const callback = { detail: { code: "phone-code" } };
+    page.phoneLogin(callback);
+    page.phoneLogin(callback);
+    await vi.waitFor(() => expect(wx.request).toHaveBeenCalledTimes(1));
+    pending[0].success({ statusCode: 200, data: { accessToken: "token" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    page.phoneLogin(callback);
+    expect(wx.request).toHaveBeenCalledTimes(1);
+    expect(page.data.submitting).toBe(true);
+  });
+
+  it("restores the button after failure and allows a retry", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 401, data: {} }),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+    expect(page.data.error).toContain("登录已过期");
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 200, data: { accessToken: "token" } }),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(wx.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("distinguishes privacy denial and phone denial without sending a request", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    page.decline();
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    expect(page.data.error).toBe(PRIVACY_REQUIRED_MESSAGE);
+    expect(wx.request).not.toHaveBeenCalled();
+
+    page.agree();
+    page.phoneLogin({
+      detail: { errMsg: "getPhoneNumber:fail user deny" },
+    });
+    expect(page.data.error).toContain("拒绝手机号授权");
+    expect(wx.request).not.toHaveBeenCalled();
+  });
+
+  it("does not send verify if the page unloads while wx.login is pending", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    let resolveLogin: ((result: { code: string }) => void) | undefined;
+    wx.login.mockImplementation(
+      (options: { success: (result: { code: string }) => void }) => {
+        resolveLogin = options.success;
+      },
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.login).toHaveBeenCalled());
+    page.onUnload();
+    resolveLogin?.({ code: "late-code" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wx.request).not.toHaveBeenCalled();
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+  });
+
+  it("does not store or navigate when unloaded after verify was sent", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    let resolveRequest:
+      | ((result: { statusCode: number; data: object }) => void)
+      | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      resolveRequest = options.success;
+    });
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.request).toHaveBeenCalled());
+    page.onUnload();
+    resolveRequest?.({ statusCode: 200, data: { accessToken: "token" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+  });
+
+  it("restores the button when saving the token fails", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 200, data: { accessToken: "token" } }),
+    );
+    wx.setStorageSync.mockImplementationOnce(() => {
+      throw new Error("storage full");
+    });
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+    expect(page.data.error).toContain("保存失败");
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(wx.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers navigation-only recovery when both navigation fallbacks fail", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 200, data: { accessToken: "token" } }),
+    );
+    wx.navigateBack.mockImplementation((options: { fail?: () => void }) =>
+      options.fail?.(),
+    );
+    wx.redirectTo.mockImplementation(
+      (options: { fail?: () => void; success?: () => void }) =>
+        options.fail?.(),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.navigationFailed).toBe(true));
+    expect(page.data.submitting).toBe(false);
+    expect(page.data.error).toContain("跳转失败");
+    expect(wx.request).toHaveBeenCalledTimes(1);
+    wx.redirectTo.mockImplementation((options: { success?: () => void }) =>
+      options.success?.(),
+    );
+    page.retryNavigation();
+    expect(wx.redirectTo).toHaveBeenCalledTimes(2);
+    expect(wx.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the original verify failure message and restores the button", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({
+        statusCode: 403,
+        data: { message: "手机号验证失败：账号已停用" },
+      }),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+    expect(page.data.error).toBe("手机号验证失败：账号已停用");
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+  });
+
+  it("does not redirect after unload when navigateBack fails late", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 200, data: { accessToken: "token" } }),
+    );
+    let failBack: (() => void) | undefined;
+    wx.navigateBack.mockImplementation((options: { fail?: () => void }) => {
+      failBack = options.fail;
+    });
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    page.onUnload();
+    failBack?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+  });
+});

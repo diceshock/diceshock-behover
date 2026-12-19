@@ -9,6 +9,7 @@ import {
   clearToken,
   graphql,
   mediaUrl,
+  onSessionExpired,
   qrConfirm,
   token,
   uploadAvatar,
@@ -40,32 +41,98 @@ definePage({
     hasMore: false,
     nicknameDraft: "",
   },
+  sessionCleanup: null as (() => void) | null,
+  sessionEpoch: 0,
+  refreshWanted: false,
+  refreshDraining: false,
+  onLoad() {
+    this.sessionCleanup = onSessionExpired(() => {
+      this.sessionEpoch += 1;
+      this.refreshWanted = false;
+      if (this.disposed) return;
+      this.setData({
+        loggedIn: false,
+        profile: null,
+        records: [],
+        hasMore: false,
+        nicknameDraft: "",
+        error: "登录已过期，请重新登录",
+      });
+    });
+  },
+  onUnload() {
+    this.refreshWanted = false;
+    this.sessionCleanup?.();
+    this.sessionCleanup = null;
+  },
   onShow() {
     const loggedIn = !!token();
+    this.sessionEpoch += 1;
     this.setData({ loggedIn, profile: null, records: [], hasMore: false });
-    if (loggedIn) this.reload();
+    if (loggedIn) {
+      void this.reload();
+    } else {
+      this.refreshWanted = false;
+    }
   },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });
   },
   reload() {
-    return this.run(async () => {
-      const { trpgProfile } = await graphql(ProfileDocument);
-      if (!this.disposed)
-        this.setData({
-          profile: profileView(trpgProfile),
-          nicknameDraft: trpgProfile.nickname,
-        });
-      await this.loadRecords(false);
+    this.refreshWanted = true;
+    return this.drainRefresh();
+  },
+  async drainRefresh() {
+    if (this.refreshDraining) return;
+    this.refreshDraining = true;
+    try {
+      while (this.refreshWanted && !this.disposed) {
+        if (this.data.busy) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          continue;
+        }
+        this.refreshWanted = false;
+        await this.run(() => this.loadAccount());
+      }
+    } finally {
+      this.refreshDraining = false;
+      // A refresh requested just as the loop exits must not be stranded.
+      if (this.refreshWanted && !this.disposed) {
+        this.refreshDraining = false;
+        void this.drainRefresh();
+      }
+    }
+  },
+  async loadAccount() {
+    const epoch = this.sessionEpoch;
+    const { trpgProfile } = await graphql(ProfileDocument);
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
     });
+    await this.loadRecords(false);
   },
   async reloadProfile() {
+    const epoch = this.sessionEpoch;
     const { trpgProfile } = await graphql(ProfileDocument);
-    if (!this.disposed)
-      this.setData({
-        profile: profileView(trpgProfile),
-        nicknameDraft: trpgProfile.nickname,
-      });
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
+    });
   },
   nicknameInput(e: WechatMiniprogram.Input) {
     this.setData({ nicknameDraft: e.detail.value });
@@ -92,16 +159,23 @@ definePage({
     });
   },
   async loadRecords(append: boolean) {
+    const epoch = this.sessionEpoch;
     const previous = append ? this.data.records : [];
     const { trpgMyRecords } = await graphql(RecordsDocument, {
       archive: this.data.archive,
       offset: previous.length,
     });
-    if (!this.disposed)
-      this.setData({
-        records: [...previous, ...trpgMyRecords.items.map(sessionView)],
-        hasMore: trpgMyRecords.hasMore,
-      });
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      records: [...previous, ...trpgMyRecords.items.map(sessionView)],
+      hasMore: trpgMyRecords.hasMore,
+    });
   },
   changeMode(
     e: WechatMiniprogram.TouchEvent<object, object, { archive?: string }>,
@@ -144,12 +218,14 @@ definePage({
         await auth("logout");
       } finally {
         clearToken();
+        this.sessionEpoch += 1;
         if (!this.disposed)
           this.setData({
             loggedIn: false,
             profile: null,
             records: [],
             hasMore: false,
+            nicknameDraft: "",
           });
       }
     });
