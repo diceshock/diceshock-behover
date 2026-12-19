@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { buildSchema, parse, validate } from "graphql";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as documents from "../src/graphql/__generated__/operations";
-import { graphql } from "../src/services/client";
+import { graphql, qrConfirm } from "../src/services/client";
 import { definePage } from "../src/utils/page";
 
 // Runtime globals of the WeChat JS engine and build-time `define`s; config.ts
@@ -55,11 +55,72 @@ describe("miniapp client", () => {
     expect(wx.removeStorageSync).toHaveBeenCalled();
   });
 
+  it.each([
+    403, 409, 410, 500,
+  ])("rejects HTTP %i with the server message and keeps the valid session", async (status) => {
+    wx.request.mockImplementation((options) =>
+      options.success({
+        statusCode: status,
+        data: { message: `服务端错误-${status}` },
+      }),
+    );
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      `服务端错误-${status}`,
+    );
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects a non-JSON 502 with a generic error", async () => {
+    wx.request.mockImplementation((options) =>
+      options.success({ statusCode: 502, data: "Bad Gateway" }),
+    );
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "请求失败，请稍后重试",
+    );
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 200 QR confirmation only when ok is true", async () => {
+    wx.request.mockImplementation((options) =>
+      options.success({ statusCode: 200, data: { ok: true } }),
+    );
+    await expect(qrConfirm("qr-1")).resolves.toMatchObject({ ok: true });
+    wx.request.mockImplementation((options) =>
+      options.success({ statusCode: 200, data: { ok: false } }),
+    );
+    await expect(qrConfirm("qr-1")).rejects.toThrow("扫码确认失败");
+  });
+
+  it("rejects a 403 QR confirmation with the server message", async () => {
+    wx.request.mockImplementation((options) =>
+      options.success({ statusCode: 403, data: { message: "二维码已过期" } }),
+    );
+    await expect(qrConfirm("qr-1")).rejects.toThrow("二维码已过期");
+  });
+
   it("does not clear a newer token when an old request returns 401", async () => {
     wx.getStorageSync.mockReturnValue("old-token");
     wx.request.mockImplementation((options) => {
       wx.getStorageSync.mockReturnValue("new-token");
       options.success({ statusCode: 401, data: {} });
+    });
+    await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+      "登录已过期",
+    );
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    wx.getStorageSync.mockReturnValue("token");
+  });
+
+  it("does not clear a newer token when an old request returns GraphQL UNAUTHORIZED", async () => {
+    wx.getStorageSync.mockReturnValue("old-token");
+    wx.request.mockImplementation((options) => {
+      wx.getStorageSync.mockReturnValue("new-token");
+      options.success({
+        statusCode: 200,
+        data: {
+          errors: [{ message: "未登录", extensions: { code: "UNAUTHORIZED" } }],
+        },
+      });
     });
     await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
       "登录已过期",

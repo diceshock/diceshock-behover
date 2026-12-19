@@ -139,6 +139,7 @@ definePage({
     this.navigateAfterLogin();
   },
   navigateAfterLogin() {
+    if (this.disposed) return;
     try {
       wx.navigateBack({
         fail: () => this.redirectAfterLogin(),
@@ -148,6 +149,7 @@ definePage({
     }
   },
   redirectAfterLogin() {
+    if (this.disposed) return;
     try {
       wx.redirectTo({
         url: "/pages/account/index",
@@ -172,6 +174,6 @@ definePage({
       navigationFailed: false,
       error: "",
     });
-    this.navigateAfterLogin();
+    this.redirectAfterLogin();
   },
 });

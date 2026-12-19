@@ -110,6 +110,8 @@ function request<T>(path: string, data: object): Promise<T> {
                 .join("；"),
             ),
           );
+        if (result.statusCode < 200 || result.statusCode >= 300)
+          return reject(new Error(body?.message || "请求失败，请稍后重试"));
         resolve(body as T);
       },
       fail: () => reject(new Error("网络连接失败，请重试")),
@@ -134,8 +136,16 @@ export interface AuthResult {
   accessToken?: string;
 }
 
-export const qrConfirm = (qrId: string) =>
-  request<{ ok: boolean; role?: string }>("/api/qr-login/confirm", { qrId });
+export const qrConfirm = async (qrId: string) => {
+  const result = await request<{
+    ok: boolean;
+    role?: string;
+    message?: string;
+  }>("/api/qr-login/confirm", { qrId });
+  if (result.ok !== true)
+    throw new Error(result.message || "扫码确认失败，请重试");
+  return result;
+};
 
 export const auth = (
   action: "login" | "verify" | "logout",

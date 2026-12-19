@@ -224,4 +224,38 @@ describe("miniapp phone login page", () => {
     expect(wx.redirectTo).toHaveBeenCalledTimes(2);
     expect(wx.request).toHaveBeenCalledTimes(1);
   });
+
+  it("shows the original verify failure message and restores the button", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({
+        statusCode: 403,
+        data: { message: "手机号验证失败：账号已停用" },
+      }),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+    expect(page.data.error).toBe("手机号验证失败：账号已停用");
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+  });
+
+  it("does not redirect after unload when navigateBack fails late", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 200, data: { accessToken: "token" } }),
+    );
+    let failBack: (() => void) | undefined;
+    wx.navigateBack.mockImplementation((options: { fail?: () => void }) => {
+      failBack = options.fail;
+    });
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    page.onUnload();
+    failBack?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+  });
 });

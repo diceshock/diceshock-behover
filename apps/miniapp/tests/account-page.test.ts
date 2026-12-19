@@ -8,6 +8,9 @@ const { wx, Page } = vi.hoisted(() => {
     removeStorageSync: vi.fn(),
     request: vi.fn(),
     uploadFile: vi.fn(),
+    scanCode: vi.fn(),
+    showModal: vi.fn(),
+    showToast: vi.fn(),
   };
   const Page = vi.fn();
   Object.assign(
@@ -57,6 +60,7 @@ async function loadAccountPage() {
     onUnload: () => void;
     reload: () => Promise<void>;
     chooseAvatar: (e: { detail: { avatarUrl?: string } }) => void;
+    scanLogin: () => void;
   };
 }
 
@@ -242,6 +246,52 @@ describe("miniapp account page auth invalidation", () => {
     expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(page.data.loggedIn).toBe(true);
     expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("reloads again when onShow fires while records are loading", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    let recordsPending: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      if (options.data.query?.includes("trpgProfile")) {
+        respond(options);
+      } else {
+        recordsPending = options;
+      }
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(recordsPending).toBeDefined());
+    page.onShow();
+    wx.request.mockImplementation(respond);
+    recordsPending?.success({
+      statusCode: 200,
+      data: { data: { trpgMyRecords: { items: [], hasMore: false } } },
+    });
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.error).toBe(""));
+    expect(wx.request.mock.calls.length).toBeGreaterThanOrEqual(4);
+    page.onUnload();
+  });
+
+  it("does not show login-success modal when QR confirmation fails", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    wx.scanCode.mockImplementation(
+      (options: { success: (result: { result: string }) => void }) =>
+        options.success({ result: "ds-login:qr-1" }),
+    );
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 403, data: { message: "二维码已过期" } }),
+    );
+    page.scanLogin();
+    await vi.waitFor(() => expect(page.data.error).toContain("二维码已过期"));
+    expect(wx.showModal).not.toHaveBeenCalled();
     page.onUnload();
   });
 });
