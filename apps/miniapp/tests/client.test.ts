@@ -123,6 +123,8 @@ describe("miniapp client", () => {
       { errors: { field: "err" } },
       { errors: [null] },
       { data: "not-an-object" },
+      { data: null },
+      { data: {} },
       {},
     ]) {
       wx.request.mockImplementation((options) =>

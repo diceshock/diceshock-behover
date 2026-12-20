@@ -21,7 +21,7 @@
 
 ## 2. 微信侧前置配置（需要伙伴/管理员）
 
-1. 微信公众平台 → 开发管理 → 开发设置 → 服务器域名：把验收 API Origin 加入 request 合法域名；若使用自定义域名，确保 HTTPS 证书和 DNS 已生效。
+1. 微信公众平台 → 开发管理 → 开发设置 → 服务器域名：把验收 API Origin 加入 **request 合法域名** 和 **uploadFile 合法域名**（头像上传使用 `wx.uploadFile`，仅配置 request 不够）；若使用自定义域名，确保 HTTPS 证书和 DNS 已生效。如头像/媒体使用独立域名，再将其加入 downloadFile 合法域名。
 2. 验收 Worker secret 配置 `AUTH_SECRET`、`DS_WECHAT_MINI_APP_SECRET`（与小程序 AppID 对应）；不要把密钥写入仓库或 `config.acceptance.local.json`。
 3. 验收 API 的 `AUTH_URL` 必须是验收 Origin，不能指回 `https://diceshock.com`。
 4. 微信后台确认隐私保护指引已声明手机号用途；真机微信需允许手机号授权。
@@ -112,6 +112,8 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 | Secret `DS_WECHAT_MINI_APP_SECRET` | 与 AppID 对应 | `wrangler secret put ... --env acceptance` | 由伙伴通过 secret 管理注入，不写入配置/仓库 |
 | 变量 `DS_WECHAT_MINI_APP_ID` | `wx2dea4e74c1ecc1c5` | 验收 env vars | 保持与验收小程序包 AppID 一致 |
 | 微信 request 合法域名 | 验收 Origin | 微信公众平台开发设置 | 必须 HTTPS；与验收 `AUTH_URL` 完全一致 |
+| 微信 uploadFile 合法域名 | 验收 Origin | 微信公众平台开发设置 → 服务器域名 → uploadFile 合法域名 | 头像上传使用 `wx.uploadFile`，必须单独配置；仅配置 request 域名不够 |
+| 微信 downloadFile 合法域名 | 验收媒体 Origin（如使用独立媒体域名） | 微信公众平台开发设置 → 服务器域名 → downloadFile 合法域名 | 若头像/图片从独立媒体域名加载，需一并配置 HTTPS 域名 |
 
 执行前先确认：只使用测试微信、测试手机号和验收测试数据；不得复制生产 D1/KV/R2 数据；验收结束可按资源清单整体回收，不影响生产。
 
@@ -123,7 +125,7 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 4. 设置验收 secrets（`AUTH_SECRET`、`DS_WECHAT_MINI_APP_SECRET`）与 vars；不要打印 secret 值。
 5. 构建验收 Worker（使用正式 `vite.config.ts`，不要用本地预览配置），部署到 `diceshock-behover-acceptance`；确认生产 Worker 未被修改。
 6. 执行文档第 3 节独立测试数据 SQL（替换占位手机号），核对用户、会员储值、积分、停用状态与历史报名记录；记录验收 D1 id 与测试账号类别。
-7. 配置微信 request 合法域名、隐私保护指引；使用验收配置构建 `dist/miniapp-acceptance`，在微信开发者工具导入正确项目并用安卓真机调试/预览。
+7. 配置微信 request 合法域名、uploadFile 合法域名（头像上传必须）及 downloadFile 合法域名（如使用独立媒体域名）、隐私保护指引；使用验收配置构建 `dist/miniapp-acceptance`，在微信开发者工具导入正确项目并用安卓真机调试/预览。
 8. 按新用户、已有会员、停用账号、隐私拒绝、手机号拒绝、取消授权、重复点击、扫码失败、历史报名逐项验收，记录截图/日志/结果；不要上传正式版、提交审核或发布。
 9. 验收结束：保留或按伙伴流程回收验收资源；确认生产 Worker/D1/KV/R2 未被触碰，提交验收报告。
 

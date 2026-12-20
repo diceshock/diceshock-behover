@@ -62,6 +62,8 @@ async function loadAccountPage() {
     reload: () => Promise<void>;
     chooseAvatar: (e: { detail: { avatarUrl?: string } }) => void;
     scanLogin: () => void;
+    logout: () => Promise<void>;
+    saveNickname: () => void;
   };
 }
 
@@ -362,6 +364,134 @@ describe("miniapp account page auth invalidation", () => {
     page.scanLogin();
     await vi.waitFor(() => expect(page.data.error).toContain("二维码已过期"));
     expect(wx.showModal).not.toHaveBeenCalled();
+    page.onUnload();
+  });
+
+  it.each([
+    ["empty", ""],
+    ["null", null],
+    ["missing", undefined],
+  ])("treats logout HTTP 204 %s response as success", async (_name, data) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    wx.request.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: unknown }) => void;
+      }) => setTimeout(() => options.success({ statusCode: 204, data }), 0),
+    );
+    page.logout();
+    await vi.waitFor(() => expect(page.data.loggedIn).toBe(false));
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.error).toBe("");
+    expect(page.data.busy).toBe(false);
+    expect(wx.removeStorageSync).toHaveBeenCalled();
+    page.onUnload();
+  });
+
+  it("keeps the logout error when HTTP 500 fails asynchronously", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    wx.request.mockImplementation(
+      (options: {
+        success: (result: { statusCode: number; data: object }) => void;
+      }) =>
+        setTimeout(
+          () =>
+            options.success({
+              statusCode: 500,
+              data: { message: "退出失败" },
+            }),
+          0,
+        ),
+    );
+    page.logout();
+    await vi.waitFor(() => expect(page.data.loggedIn).toBe(false));
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.error).toBe("退出失败");
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("rejects null GraphQL query data asynchronously and allows retry", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    wx.request.mockImplementation((options: RequestOptions) =>
+      setTimeout(
+        () => options.success({ statusCode: 200, data: { data: null } }),
+        0,
+      ),
+    );
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.profile).toBeNull();
+    expect(page.data.error).toBe("服务端返回异常，请稍后重试");
+    wx.request.mockImplementation(respond);
+    await page.reload();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    expect(page.data.error).toBe("");
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("rejects null GraphQL mutation data asynchronously without success toast", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    page.data.nicknameDraft = "新昵称";
+    let mutations = 0;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      if (options.data.query?.includes("updateTrpgNickname")) {
+        mutations += 1;
+        const attempt = mutations;
+        setTimeout(() => {
+          if (attempt === 1) {
+            options.success({ statusCode: 200, data: { data: null } });
+          } else {
+            options.success({
+              statusCode: 200,
+              data: { data: { updateTrpgNickname: { ok: true } } },
+            });
+          }
+        }, 0);
+        return;
+      }
+      respond(options);
+    });
+    page.saveNickname();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toBe("服务端返回异常，请稍后重试");
+    expect(wx.showToast).not.toHaveBeenCalled();
+    page.saveNickname();
+    await vi.waitFor(() =>
+      expect(wx.showToast).toHaveBeenCalledWith({
+        title: "昵称已更新",
+        icon: "success",
+      }),
+    );
+    expect(page.data.error).toBe("");
+    expect(page.data.busy).toBe(false);
     page.onUnload();
   });
 });

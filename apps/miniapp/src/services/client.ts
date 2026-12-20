@@ -141,6 +141,9 @@ function request<T>(path: string, data: object): Promise<T> {
             return reject(
               new Error(validMessage(body?.message) || "请求失败，请稍后重试"),
             );
+          // Logout intentionally returns 204 No Content.
+          if (path === "/api/miniapp/logout" && status === 204)
+            return resolve({} as T);
           if (
             !body ||
             (body.errors !== undefined && !Array.isArray(body.errors))
@@ -159,9 +162,11 @@ function request<T>(path: string, data: object): Promise<T> {
           if (rawErrors.length)
             return reject(new Error("服务端返回异常，请稍后重试"));
           if (path === "/graphql") {
-            if (!("data" in body))
-              return reject(new Error("服务端返回异常，请稍后重试"));
-            if (body.data !== null && !isRecord(body.data))
+            if (
+              !("data" in body) ||
+              !isRecord(body.data) ||
+              Object.keys(body.data).length === 0
+            )
               return reject(new Error("服务端返回异常，请稍后重试"));
           }
           resolve(body as T);
