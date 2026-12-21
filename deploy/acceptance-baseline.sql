@@ -1,22 +1,13 @@
 -- DiceShock acceptance pure-structure baseline.
-
--- Generated from the repository's current Drizzle schema and infrastructure
-
--- migrations through 0077 (including TRPG tables/triggers and auth/cleanup
-
--- infrastructure). It intentionally contains NO historical seed identities;
-
--- the historical migration chain before 0061 is not replayable on an empty DB.
-
--- Use this only for a new acceptance database, then apply acceptance seed
-
--- data from docs/miniapp-acceptance-20261219.md. Future migrations after 0077
-
--- must still be applied normally. Do not modify applied historical migrations.
-
-PRAGMA foreign_keys=OFF;
-
-BEGIN;
+-- Kept outside drizzle/ so production/preview migration scans never include it.
+-- Generated from current Drizzle schema and infrastructure through 0077
+-- (including TRPG tables/triggers and auth/cleanup infrastructure).
+-- No historical seed identities. D1 manages the transaction: execute this file
+-- through `wrangler d1 execute ... --file deploy/acceptance-baseline.sql`
+-- (do not wrap it in explicit BEGIN/COMMIT or foreign_keys PRAGMA).
+-- Use only for a new acceptance database, then import seed SQL from
+-- docs/miniapp-acceptance-20261219.md. Existing 0062 DBs upgrade via 0063-0077;
+-- future acceptance migrations start at 0078 in the separate post-baseline dir.
 
 CREATE TABLE `account` (
 	`userId` text NOT NULL,
@@ -602,8 +593,4 @@ CREATE TRIGGER trpg_voucher_ledger AFTER INSERT ON trpg_vouchers BEGIN
 END;
 
 INSERT OR IGNORE INTO oauth_cleanup_state(id,cursor_created_at,cursor_id) VALUES (1,0,'');
-
-COMMIT;
-
-PRAGMA foreign_keys=ON;
 

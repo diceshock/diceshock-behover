@@ -16,9 +16,9 @@
 **现有 `env.preview` 不满足数据隔离要求**：它虽然使用独立 D1/KV，但 R2、Queues、AI、Durable Objects 仍引用生产资源。正式启用验收环境前，需要伙伴在 Cloudflare 创建并绑定独立资源（D1、KV、至少用于头像/品牌图像的 R2 桶、队列；不要复用生产 R2/生产队列），再部署 acceptance Worker、执行迁移并设置验收环境 secrets。
 
 迁移范围需按验收库基线区分：
-- **空库验收初始化**：先执行 `drizzle/acceptance-baseline.sql`（截至 0077 的纯结构基线，包含当前 Drizzle schema、TRPG 表/触发器及认证/清理基础设施，不含历史管理员种子或真实业务数据），再执行本文件第 3 节验收数据模板；**不要从 0000 直接顺序执行全部历史迁移**（历史迁移链在 0027/0043 前存在缺表/缺列缺口，且 0048 会插入历史管理员种子）。
+- **空库验收初始化**：先通过 Wrangler 本地/验收 D1 执行 `deploy/acceptance-baseline.sql`（纯结构基线，截至 0077，包含当前 Drizzle schema、TRPG 表/触发器及认证/清理基础设施，不含历史管理员种子或真实业务数据；该文件位于 `drizzle/` 之外，不会被生产/预览迁移扫描收录），再执行本文件第 3 节验收数据模板；**不要从 0000 直接顺序执行全部历史迁移**（历史迁移链在 0027/0043 前存在缺表/缺列缺口，且 0048 会插入历史管理员种子）。
 - **已有 0062 基线升级**：先核对迁移历史确认已到 0062，再按顺序应用 0063–0077；不可跳过中间迁移或直接假定同名旧迁移结构一致。
-- 0077 之后的新迁移仍需按正常顺序继续应用到验收库。
+- **空库基线后续迁移**：空库导入基线后不登记历史 0000–0077 的 `d1_migrations` 记录；验收 Worker 的 `migrations_dir` 必须使用独立目录 `drizzle-post-baseline/`，只放 0078 起的新迁移，不得再用主 `drizzle/` 对空库快照执行 migration apply（否则会重放历史迁移）。现有 0062 库仍使用主 `drizzle/` 应用 0063–0077。详见 `drizzle-post-baseline/README.md`。
 
 ## 2. 微信侧前置配置（需要伙伴/管理员）
 
@@ -61,6 +61,16 @@ INSERT INTO user_membership_plans(
 INSERT INTO account(userId,type,provider,providerAccountId)
 VALUES ('accept-disabled','credentials','SMS','__PHONE_B__');
 
+-- 验收专用 host 身份（测试扫码登录成功/取消/非登录二维码、管理入口；需独立微信测试身份）
+INSERT INTO stores(id,code,name,is_active) VALUES ('accept-store','accept','验收门店',1);
+INSERT INTO "user"(id,name,role,disabled) VALUES ('accept-host','验收主持','host',0);
+INSERT INTO user_info(id,uid,nickname,phone,points)
+VALUES ('accept-host','accept-host','验收主持','__PHONE_H__',0);
+INSERT INTO trpg_access(user_id,store_id,staff,host)
+VALUES ('accept-host','accept-store',0,1);
+INSERT INTO account(userId,type,provider,providerAccountId)
+VALUES ('accept-host','credentials','SMS','__PHONE_H__');
+
 -- 历史报名记录：先确保验收门店/桌台存在，再插入测试场次与报名
 -- 场次 id 与门店 id 可按迁移后验收库现有数据调整。
 INSERT INTO trpg_sessions(
@@ -77,6 +87,7 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 
 - **新用户**：使用没有匹配 `user_info.phone`、没有 SMS account 的测试手机 C，授权后自动生成游客昵称/默认头像并创建新会员。
 - **三类手机号必须使用三个不同的微信测试身份**：新用户（手机 C）、已有会员（手机 A）、停用账号（手机 B）分别用独立微信号测试。复用已绑定另一手机号的微信身份会先触发 409 换绑冲突，无法验证目标分支。
+- **扫码验收专用 host（手机 D）**：使用独立微信测试身份 D 登录 `accept-host`，用于验证扫码登录成功、取消扫码、非登录二维码及管理入口；验收结束后按伙伴流程删除/停用 `accept-host`、回收 `accept-store` 与测试授权，不恢复历史管理员种子。
 - **已有会员**：用测试手机 A 授权，应进入 `accept-member`，不清空历史报名/积分/余额。
 - **停用账号**：用测试手机 B 授权，应拒绝登录且不产生登录态；验收后不要在生产复现。
 - 测试数据只存在于验收 D1/KV/R2；不要拷贝生产记录或真实客户手机号。空库结构基线不含历史管理员种子，开放验收前需核对管理账号，不保留固定历史管理员手机号绑定。
@@ -123,7 +134,7 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 
 1. 冻结生产变更与生产数据操作；记录生产 Worker 当前版本与 D1 bookmark（只做记录，不改生产）。
 2. 在 Cloudflare 创建上表独立资源；确认 D1/KV/R2/Queue id 后，在 `apps/diceshock/wrangler.toml` 增加独立 `env.acceptance`（或拆分独立配置），不修改生产 env 绑定。
-3. 对验收库初始化结构：空库执行 `drizzle/acceptance-baseline.sql`（纯结构基线，已代表 0077 状态）；已有 0062 基线仅升级 0063–0077；新的 0077+ 迁移按正常顺序继续应用。禁止从 0000 直接顺序执行全部历史迁移；验收库不得包含 `0048_seed_admin_phone.sql` 写入的固定管理员身份，开放验收前核对管理账号和手机号绑定，只保留验收专用身份。记录执行输出与库 id。
+3. 对验收库初始化结构：空库执行 `deploy/acceptance-baseline.sql`（纯结构基线，已代表 0077 状态；D1 管理事务，不包含显式 BEGIN/COMMIT 或 foreign_keys PRAGMA），随后仅将 `migrations_dir` 指向独立的 `drizzle-post-baseline/`（从 0078 起的新迁移），不要再对快照库 apply 主 `drizzle/` 中的历史迁移；已有 0062 基线才使用主 `drizzle/` 升级 0063–0077。禁止从 0000 直接顺序执行全部历史迁移；验收库不得包含 `0048_seed_admin_phone.sql` 写入的固定管理员身份，开放验收前核对管理账号和手机号绑定，只保留验收专用身份。记录执行输出与库 id。
 4. 设置验收 secrets（`AUTH_SECRET`、`DS_WECHAT_MINI_APP_SECRET`）与 vars；不要打印 secret 值。
 5. 构建验收 Worker（使用正式 `vite.config.ts`，不要用本地预览配置），部署到 `diceshock-behover-acceptance`；确认生产 Worker 未被修改。
 6. 执行文档第 3 节独立测试数据 SQL（替换占位手机号），核对用户、会员储值、积分、停用状态与历史报名记录；记录验收 D1 id 与测试账号类别。
