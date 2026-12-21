@@ -396,6 +396,39 @@ describe("miniapp account page auth invalidation", () => {
     page.onUnload();
   });
 
+  it.each([
+    ["204", { statusCode: 204, data: "" }, ""],
+    ["500", { statusCode: 500, data: { message: "退出失败" } }, "退出失败"],
+  ] as const)("does not refresh after logout %s when onShow fires while logout is pending", async (_name, response, expectedError) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    const callsBeforeLogout = wx.request.mock.calls.length;
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    page.onShow();
+    pendingLogout?.success({
+      statusCode: response.statusCode,
+      data: response.data as unknown as RequestOptions["data"],
+    });
+    await vi.waitFor(() => expect(page.data.loggedIn).toBe(false));
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(wx.request.mock.calls.length).toBe(callsBeforeLogout + 1);
+    expect(page.data.error).toBe(expectedError);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    page.onUnload();
+  });
+
   it("keeps the logout error when HTTP 500 fails asynchronously", async () => {
     saveToken("token");
     wx.getStorageSync.mockReturnValue("token");

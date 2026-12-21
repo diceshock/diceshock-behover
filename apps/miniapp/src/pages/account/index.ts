@@ -92,6 +92,7 @@ definePage({
           continue;
         }
         this.refreshWanted = false;
+        if (!token()) continue;
         await this.run(() => this.loadAccount());
       }
     } finally {
@@ -218,6 +219,7 @@ definePage({
         await auth("logout");
       } finally {
         clearToken();
+        this.refreshWanted = false;
         this.sessionEpoch += 1;
         if (!this.disposed)
           this.setData({
