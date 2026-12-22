@@ -55,6 +55,11 @@ it('keeps private mail isolated and restricts replies and management queries',as
   expect((await services.mailbox(f.db,await operator(f.db,'p2'),false,0)).map(m=>m.message)).toEqual(['Another private message']);
   const r=await executeGraphQL('{trpgMail(managed:true){id message}}',{},ctx('p1'));expect(r.errors?.length).toBeGreaterThan(0);
 });
+it('stores report mail through GraphQL after the 0078 migration',async()=>{
+  const result=await executeGraphQL('mutation { sendTrpgMail(kind:"report",message:"举报约局测试",requestId:"report-1") { success } }',{},ctx('p1'));
+  expect(result.errors).toBeUndefined();
+  expect(f.sqlite.prepare("SELECT kind,message FROM trpg_mail WHERE request_id='report-1'").all()).toEqual([{kind:'report',message:'举报约局测试'}]);
+});
 it('serves real GraphQL catalog and vouchers, and rejects unauthenticated redemption',async()=>{
   await setup();const query=await executeGraphQL('{trpgRewards{id points active}}',{},ctx(null));expect(query.errors).toBeUndefined();
   const mutation='mutation { redeemTrpgReward(id:"r1",requestId:"gql") }';

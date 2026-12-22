@@ -584,4 +584,32 @@ describe("miniapp account page auth invalidation", () => {
     expect(wx.showToast).not.toHaveBeenCalled();
     page.onUnload();
   });
+
+  it("stays logged out after failed logout when storage deletion also fails", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    wx.request.mockImplementation((options: RequestOptions) =>
+      options.success({ statusCode: 500, data: { message: "退出失败" } }),
+    );
+    wx.removeStorageSync.mockImplementationOnce(() => {
+      throw new Error("storage busy");
+    });
+    page.logout();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.error).toBe("退出失败");
+    expect(token()).toBe("");
+    const callsAfterLogout = wx.request.mock.calls.length;
+    page.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(wx.request.mock.calls.length).toBe(callsAfterLogout);
+    expect(page.data.loggedIn).toBe(false);
+    page.onUnload();
+  });
 });

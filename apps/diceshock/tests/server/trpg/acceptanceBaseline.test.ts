@@ -179,3 +179,69 @@ it("keeps the acceptance baseline outside migration scans and only 0078+ in post
     ),
   ).toBe(true);
 });
+
+it("0078 accepts report mail without losing existing rows or constraints", () => {
+  const baseline = normalizeNewlines(
+    readFileSync(
+      new URL("../../../../../deploy/acceptance-baseline.sql", import.meta.url),
+      "utf8",
+    ),
+  );
+  const mainMigration = normalizeNewlines(
+    readFileSync(
+      new URL(
+        "../../../../../drizzle/0078_trpg_mail_report_kind.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const postBaselineMigration = normalizeNewlines(
+    readFileSync(
+      new URL(
+        "../../../../../drizzle-post-baseline/0078_trpg_mail_report_kind.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  expect(postBaselineMigration).toBe(mainMigration);
+
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  db.exec(
+    "INSERT INTO \"user\"(id,name,role,disabled) VALUES ('mail-user','验收玩家','customer',0)",
+  );
+  const insert = db.prepare(
+    "INSERT INTO trpg_mail(id,user_id,kind,message,created_at,request_id) VALUES (?,?,?,?,?,?)",
+  );
+  insert.run("mail-1", "mail-user", "suggestion", "existing suggestion", 1, "req-1");
+  insert.run("mail-2", "mail-user", "wish", "existing wish", 2, "req-2");
+
+  db.exec(postBaselineMigration);
+  expect(
+    db
+      .prepare("SELECT id,kind,message FROM trpg_mail ORDER BY id")
+      .all(),
+  ).toEqual([
+    { id: "mail-1", kind: "suggestion", message: "existing suggestion" },
+    { id: "mail-2", kind: "wish", message: "existing wish" },
+  ]);
+  expect(() =>
+    insert.run("mail-3", "mail-user", "report", "report content", 3, "req-3"),
+  ).not.toThrow();
+  expect(() =>
+    insert.run("mail-4", "mail-user", "other", "invalid", 4, "req-4"),
+  ).toThrow();
+  expect(() =>
+    insert.run("mail-5", "mail-user", "suggestion", "duplicate", 5, "req-1"),
+  ).toThrow();
+  expect(
+    db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='trpg_mail_created'",
+      )
+      .get(),
+  ).toEqual({ name: "trpg_mail_created" });
+  db.close();
+});

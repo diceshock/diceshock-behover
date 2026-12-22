@@ -3,6 +3,7 @@ import { buildSchema, parse, validate } from "graphql";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as documents from "../src/graphql/__generated__/operations";
 import {
+  auth,
   expireSession,
   graphql,
   onSessionExpired,
@@ -300,6 +301,36 @@ describe("miniapp client", () => {
       });
       await expect(result).rejects.toThrow("登录已过期，请重新登录");
     } finally {
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("accepts phone verification after an older session is invalidated mid-flight", async () => {
+    let stored = "old-token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    wx.removeStorageSync.mockImplementation(() => {
+      stored = "";
+    });
+    const pending: {
+      success: (result: { statusCode: number; data: unknown }) => void;
+    }[] = [];
+    wx.request.mockImplementation((options) => {
+      pending.push(options);
+    });
+    try {
+      const verify = auth("verify", {
+        code: "wx-code",
+        phoneCode: "phone-code",
+      });
+      expireSession();
+      pending[0]?.success({
+        statusCode: 200,
+        data: { accessToken: "new-token" },
+      });
+      await expect(verify).resolves.toEqual({ accessToken: "new-token" });
+    } finally {
+      saveToken("token");
       wx.getStorageSync.mockReturnValue("token");
       wx.removeStorageSync.mockImplementation(() => {});
     }

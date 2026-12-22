@@ -42,6 +42,19 @@ describe("miniapp build target config", () => {
     });
   });
 
+  it.each([
+    acceptanceOrigin,
+    "https://example.workers.dev",
+  ])("rejects release config targeting %s", (origin) => {
+    expect(() =>
+      resolveMiniappConfig("release", {
+        appId,
+        apiOrigin: origin,
+        storeMedia: {},
+      }),
+    ).toThrow("正式构建只允许使用正式 API 地址");
+  });
+
   it("uses a separate session key for local builds", () => {
     expect(resolveMiniappConfig("local", { storeMedia: {} })).toMatchObject({
       apiOrigin: "http://127.0.0.1:5173",

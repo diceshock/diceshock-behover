@@ -47,7 +47,19 @@ export const saveToken = (value: string) => {
   wx.setStorageSync(tokenKey, value);
   invalidatedToken = null;
 };
-export const clearToken = () => wx.removeStorageSync(tokenKey);
+
+function invalidateStoredToken() {
+  const expiringToken = storedToken();
+  try {
+    wx.removeStorageSync(tokenKey);
+  } catch {
+    // Storage deletion may fail; the in-memory invalidation below still blocks
+    // reuse of this credential until a new login replaces it or storage changes.
+  }
+  invalidatedToken = expiringToken || null;
+}
+
+export const clearToken = () => invalidateStoredToken();
 
 type SessionExpiredListener = () => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
@@ -61,14 +73,7 @@ export function onSessionExpired(listener: SessionExpiredListener) {
 }
 
 export function expireSession() {
-  const expiringToken = storedToken();
-  try {
-    wx.removeStorageSync(tokenKey);
-  } catch {
-    // Storage deletion may fail; the in-memory invalidation below still blocks
-    // reuse of this credential until a new login replaces it or storage changes.
-  }
-  invalidatedToken = expiringToken || null;
+  invalidateStoredToken();
   for (const listener of [...sessionExpiredListeners]) {
     try {
       listener();
@@ -126,6 +131,8 @@ export function uploadAvatar(filePath: string): Promise<string> {
 
 function request<T>(path: string, data: object): Promise<T> {
   const sessionToken = token();
+  const establishesSession =
+    path === "/api/miniapp/login" || path === "/api/miniapp/verify";
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({
       url: apiOrigin + path,
@@ -195,7 +202,7 @@ function request<T>(path: string, data: object): Promise<T> {
             )
               return reject(new Error("服务端返回异常，请稍后重试"));
           }
-          if (!sessionStillCurrent(sessionToken))
+          if (!establishesSession && !sessionStillCurrent(sessionToken))
             return reject(new Error("登录已过期，请重新登录"));
           resolve(body as T);
         } catch {

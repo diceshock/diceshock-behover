@@ -45,14 +45,14 @@ definePage({
       this.refresh();
       return;
     }
+    if (!this.data.letters.length && !this.data.hasMore && !this.data.sent)
+      return;
     this.key = null;
     this.payload = null;
     this.setData({
       letters: [],
       hasMore: false,
       sent: false,
-      message: "",
-      error: "",
     });
   },
   login() {

@@ -30,7 +30,7 @@ export const trpgMail = sqlite.sqliteTable(
       .text("user_id")
       .notNull()
       .references(() => users.id),
-    kind: sqlite.text({ enum: ["suggestion", "wish"] }).notNull(),
+    kind: sqlite.text({ enum: ["suggestion", "wish", "report"] }).notNull(),
     message: sqlite.text().notNull(),
     reply: sqlite.text(),
     repliedBy: sqlite.text("replied_by").references(() => users.id),

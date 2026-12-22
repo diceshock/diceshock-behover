@@ -21,6 +21,7 @@ const LOCAL_APP_ID = "touristappid";
 const ACCEPTANCE_API_ORIGINS = new Set([
   "https://diceshock-behover-acceptance.hndppt.workers.dev",
 ]);
+const PRODUCTION_API_ORIGINS = new Set(["https://diceshock.com"]);
 const SESSION_STORAGE_KEYS: Record<MiniappTarget, string> = {
   local: "diceshock-miniapp-local-session",
   acceptance: "diceshock-miniapp-acceptance-session",
@@ -85,8 +86,14 @@ export function resolveMiniappConfig(
     origin.password
   )
     throw new Error("apiOrigin 必须是纯域名 origin");
-  if (target === "acceptance" && !ACCEPTANCE_API_ORIGINS.has(origin.origin))
-    throw new Error("验收构建只允许使用隔离验收 API 地址");
+  const allowedOrigins =
+    target === "acceptance" ? ACCEPTANCE_API_ORIGINS : PRODUCTION_API_ORIGINS;
+  if (!allowedOrigins.has(origin.origin))
+    throw new Error(
+      target === "acceptance"
+        ? "验收构建只允许使用隔离验收 API 地址"
+        : "正式构建只允许使用正式 API 地址",
+    );
   const appId = file.appId ?? "";
   if (!/^wx[0-9a-f]{16}$/.test(appId))
     throw new Error("正式构建需要配置真实微信 appId");

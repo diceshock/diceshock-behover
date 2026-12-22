@@ -23,6 +23,16 @@ definePage({
     participants: [] as Participant[],
   },
   sessionId: "",
+  clearSession() {
+    if (this.disposed) return;
+    const session = this.data.session;
+    this.setData({
+      ...(session
+        ? { session: sessionView({ ...session, booking: undefined }) }
+        : {}),
+      error: "登录已过期，请重新登录",
+    });
+  },
   onLoad(options: Record<string, string | undefined>) {
     this.sessionId = options.id ?? "";
   },
