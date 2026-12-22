@@ -10,6 +10,7 @@ import {
   qrConfirm,
   saveToken,
   token,
+  uploadAvatar,
 } from "../src/services/client";
 import { definePage } from "../src/utils/page";
 
@@ -22,6 +23,7 @@ const { wx, Page } = vi.hoisted(() => {
       removeStorageSync: vi.fn(),
       setStorageSync: vi.fn(),
       request: vi.fn(),
+      uploadFile: vi.fn(),
     },
     Page: vi.fn(),
   };
@@ -330,6 +332,144 @@ describe("miniapp client", () => {
       });
       await expect(verify).resolves.toEqual({ accessToken: "new-token" });
     } finally {
+      saveToken("token");
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  type PendingAuthRequest = {
+    data: { query?: string; code?: string; phoneCode?: string };
+    success: (result: { statusCode: number; data: unknown }) => void;
+  };
+
+  it("accepts a verify success after an older business request receives 401", async () => {
+    let stored = "old-token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    wx.removeStorageSync.mockImplementation(() => {
+      stored = "";
+    });
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => {
+      pending.push(options);
+    });
+    try {
+      const profile = graphql(documents.ProfileDocument);
+      const verify = auth("verify", {
+        code: "wx-code",
+        phoneCode: "phone-code",
+      });
+      const profileRequest = pending.find((request) => request.data.query);
+      const verifyRequest = pending.find(
+        (request) => request.data.phoneCode === "phone-code",
+      );
+      profileRequest?.success({ statusCode: 401, data: {} });
+      await expect(profile).rejects.toThrow("登录已过期");
+      verifyRequest?.success({
+        statusCode: 200,
+        data: { accessToken: "new-token" },
+      });
+      await expect(verify).resolves.toEqual({ accessToken: "new-token" });
+    } finally {
+      saveToken("token");
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("keeps a new login session when an old business request returns 401 afterwards", async () => {
+    let stored = "old-token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => {
+      pending.push(options);
+    });
+    try {
+      const profile = graphql(documents.ProfileDocument);
+      const verify = auth("verify", {
+        code: "wx-code",
+        phoneCode: "phone-code",
+      });
+      const profileRequest = pending.find((request) => request.data.query);
+      const verifyRequest = pending.find(
+        (request) => request.data.phoneCode === "phone-code",
+      );
+      verifyRequest?.success({
+        statusCode: 200,
+        data: { accessToken: "new-token" },
+      });
+      await expect(verify).resolves.toEqual({ accessToken: "new-token" });
+      saveToken("new-token");
+      stored = "new-token";
+      wx.removeStorageSync.mockClear();
+      profileRequest?.success({ statusCode: 401, data: {} });
+      await expect(profile).rejects.toThrow("登录已过期");
+      expect(token()).toBe("new-token");
+      expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    } finally {
+      saveToken("token");
+      wx.getStorageSync.mockReturnValue("token");
+    }
+  });
+
+  it("does not expire pages for anonymous 401 or GraphQL UNAUTHORIZED responses", async () => {
+    wx.getStorageSync.mockReturnValue("");
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      wx.request.mockImplementation((options) =>
+        options.success({ statusCode: 401, data: {} }),
+      );
+      await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+        "登录已过期，请重新登录",
+      );
+      wx.request.mockImplementation((options) =>
+        options.success({
+          statusCode: 200,
+          data: {
+            errors: [
+              { message: "未登录", extensions: { code: "UNAUTHORIZED" } },
+            ],
+          },
+        }),
+      );
+      await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+        "登录已过期，请重新登录",
+      );
+      wx.uploadFile.mockImplementationOnce((options) =>
+        options.success({ statusCode: 401, data: "{}" }),
+      );
+      await expect(uploadAvatar("/tmp/avatar.png")).rejects.toThrow(
+        "登录已过期，请重新登录",
+      );
+      expect(listener).not.toHaveBeenCalled();
+      expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+    }
+  });
+
+  it("does not expire an existing session when verify itself returns 401", async () => {
+    let stored = "old-token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    wx.removeStorageSync.mockImplementation(() => {
+      stored = "";
+    });
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      wx.request.mockImplementation((options) =>
+        options.success({ statusCode: 401, data: {} }),
+      );
+      await expect(
+        auth("verify", { code: "wx-code", phoneCode: "phone-code" }),
+      ).rejects.toThrow("登录已过期");
+      expect(listener).not.toHaveBeenCalled();
+      expect(token()).toBe("old-token");
+      expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    } finally {
+      off();
       saveToken("token");
       wx.getStorageSync.mockReturnValue("token");
       wx.removeStorageSync.mockImplementation(() => {});

@@ -19,8 +19,8 @@ function localDate(offsetDays = 0): string {
     .slice(0, 10);
 }
 
-definePage({
-  data: {
+function blankDraftData() {
+  return {
     editingId: "",
     kind: "board" as Kind,
     title: "",
@@ -33,13 +33,22 @@ definePage({
     date: localDate(1),
     time: "19:00",
     maxPlayers: "4",
-    formats: MAHJONG_FORMATS,
     formatIndex: 0,
     minDate: localDate(0),
     storeIdParam: "",
+  };
+}
+
+definePage({
+  data: {
+    ...blankDraftData(),
+    formats: MAHJONG_FORMATS,
   },
   detailLoaded: false,
   storesLoaded: false,
+  draftOwner: "",
+  draftEpoch: 0,
+  loginRequested: false,
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
     const kind = options.kind === "mahjong" ? "mahjong" : "board";
@@ -54,18 +63,63 @@ definePage({
     });
   },
   onShow() {
-    void this.init();
+    const epoch = this.draftEpoch;
+    void this.init().catch((error) => {
+      if (this.disposed || epoch !== this.draftEpoch) return;
+      this.setData({
+        error: (error instanceof Error && error.message) || "加载失败，请重试",
+      });
+    });
+  },
+  clearSession() {
+    this.draftEpoch += 1;
+    this.detailLoaded = false;
+    this.storesLoaded = false;
+    this.draftOwner = "";
+    this.loginRequested = false;
+    if (this.disposed) return;
+    this.setData({
+      ...blankDraftData(),
+      busy: false,
+      error: "登录已过期，请重新登录",
+    });
+  },
+  requestLogin() {
+    if (this.loginRequested) return;
+    this.loginRequested = true;
+    wx.navigateTo({ url: "/pages/login/index" });
   },
   async init() {
-    if (!token()) {
-      wx.navigateTo({ url: "/pages/login/index" });
+    const sessionToken = token();
+    if (!sessionToken) {
+      if (this.draftOwner) this.clearSession();
+      if (!this.loginRequested) {
+        this.requestLogin();
+      } else if (!this.data.error) {
+        this.setData({ error: "请先登录后再发起约局" });
+      }
       return;
     }
+    this.loginRequested = false;
+    if (this.draftOwner && this.draftOwner !== sessionToken) {
+      this.clearSession();
+    }
+    if (!this.draftOwner) {
+      this.draftOwner = sessionToken;
+      if (this.data.error) this.setData({ error: "" });
+    }
+    const epoch = this.draftEpoch;
     this.takePickedGame();
     await this.loadStores();
+    if (
+      this.disposed ||
+      epoch !== this.draftEpoch ||
+      this.draftOwner !== sessionToken ||
+      token() !== sessionToken
+    )
+      return;
     if (this.data.editingId && !this.detailLoaded) {
       await this.loadActive();
-      this.detailLoaded = true;
     }
   },
   takePickedGame() {
@@ -98,7 +152,16 @@ definePage({
     this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
   async loadStores() {
+    const epoch = this.draftEpoch;
+    const owner = this.draftOwner;
     const { trpgStores } = await graphql(StoresDocument);
+    if (
+      this.disposed ||
+      epoch !== this.draftEpoch ||
+      owner !== this.draftOwner ||
+      token() !== owner
+    )
+      return;
     const stores = [
       { id: "", name: "不指定门店" },
       ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
@@ -116,16 +179,27 @@ definePage({
         )
       : 0;
     this.storesLoaded = true;
-    if (!this.disposed) this.setData({ stores, storeIndex });
+    this.setData({ stores, storeIndex });
   },
   async loadActive() {
+    const epoch = this.draftEpoch;
+    const owner = this.draftOwner;
+    const id = this.data.editingId;
     const { active } = await graphql(ActiveDocument, {
-      id: this.data.editingId,
+      id,
     });
-    if (this.disposed) return;
+    if (
+      this.disposed ||
+      epoch !== this.draftEpoch ||
+      owner !== this.draftOwner ||
+      token() !== owner ||
+      this.data.editingId !== id
+    )
+      return;
     const storeIndex = this.data.stores.findIndex(
       (store) => store.id === active.storeId,
     );
+    this.detailLoaded = true;
     this.setData({
       kind: active.kind === "mahjong" ? "mahjong" : "board",
       title: active.title,
@@ -171,6 +245,25 @@ definePage({
     if (key === "maxPlayers") this.setData({ maxPlayers: e.detail.value });
   },
   submit() {
+    if (this.data.busy) return;
+    const sessionToken = token();
+    if (!sessionToken) {
+      this.setData({ error: "请先登录后再提交" });
+      this.loginRequested = false;
+      this.requestLogin();
+      return;
+    }
+    if (this.draftOwner !== sessionToken) {
+      const hadDraft = !!this.draftOwner;
+      this.clearSession();
+      this.draftOwner = sessionToken;
+      this.setData({
+        error: hadDraft
+          ? "账号已切换，上一账号的草稿已清空，请重新填写"
+          : "登录状态已更新，请重新填写",
+      });
+      return;
+    }
     const d = this.data;
     const title = d.title.trim();
     const content = d.content.trim();
@@ -198,40 +291,72 @@ definePage({
     }
     const format = d.kind === "mahjong" ? d.formats[d.formatIndex] : undefined;
     const store = d.stores[d.storeIndex];
-    this.run(async () => {
-      if (d.editingId) {
+    const editingId = d.editingId;
+    const kind = d.kind;
+    const boardGameId = d.boardGameId;
+    const storeId = store?.id;
+    const date = d.date;
+    const time = d.time;
+    const epoch = this.draftEpoch;
+    const owner = this.draftOwner;
+    const isStale = () =>
+      this.disposed ||
+      epoch !== this.draftEpoch ||
+      this.draftOwner !== owner ||
+      token() !== owner;
+    this.setData({ busy: true, error: "" });
+    void (async () => {
+      if (editingId) {
         await graphql(UpdateActiveDocument, {
           input: {
-            id: d.editingId,
+            id: editingId,
             title,
             format: format ?? null,
-            boardGameId: d.boardGameId || null,
-            date: d.date,
-            time: d.time || null,
+            boardGameId: boardGameId || null,
+            date,
+            time: time || null,
             maxPlayers,
             content: content || null,
           },
         });
+        if (isStale()) return;
         wx.navigateBack();
         return;
       }
       const { createActive } = await graphql(CreateActiveDocument, {
         input: {
           title,
-          kind: d.kind,
+          kind,
           format,
-          boardGameId: d.boardGameId || undefined,
-          storeId: store?.id || undefined,
-          date: d.date,
-          time: d.time || undefined,
+          boardGameId: boardGameId || undefined,
+          storeId: storeId || undefined,
+          date,
+          time: time || undefined,
           maxPlayers,
           content: content || undefined,
         },
       });
+      if (isStale()) return;
       wx.redirectTo({
         url: `/pages/active/index?id=${encodeURIComponent(createActive.id)}`,
       });
-    });
+    })()
+      .catch((error: unknown) => {
+        if (isStale()) return;
+        this.setData({
+          error:
+            (error instanceof Error && error.message) || "操作失败，请重试",
+        });
+      })
+      .finally(() => {
+        if (
+          this.disposed ||
+          epoch !== this.draftEpoch ||
+          this.draftOwner !== owner
+        )
+          return;
+        this.setData({ busy: false });
+      });
   },
   cancel() {
     wx.navigateBack();

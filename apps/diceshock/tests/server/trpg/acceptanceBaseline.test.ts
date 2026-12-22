@@ -215,14 +215,19 @@ it("0078 accepts report mail without losing existing rows or constraints", () =>
   const insert = db.prepare(
     "INSERT INTO trpg_mail(id,user_id,kind,message,created_at,request_id) VALUES (?,?,?,?,?,?)",
   );
-  insert.run("mail-1", "mail-user", "suggestion", "existing suggestion", 1, "req-1");
+  insert.run(
+    "mail-1",
+    "mail-user",
+    "suggestion",
+    "existing suggestion",
+    1,
+    "req-1",
+  );
   insert.run("mail-2", "mail-user", "wish", "existing wish", 2, "req-2");
 
   db.exec(postBaselineMigration);
   expect(
-    db
-      .prepare("SELECT id,kind,message FROM trpg_mail ORDER BY id")
-      .all(),
+    db.prepare("SELECT id,kind,message FROM trpg_mail ORDER BY id").all(),
   ).toEqual([
     { id: "mail-1", kind: "suggestion", message: "existing suggestion" },
     { id: "mail-2", kind: "wish", message: "existing wish" },

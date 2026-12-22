@@ -1,4 +1,9 @@
-import { auth, saveToken } from "../../services/client";
+import {
+  auth,
+  beginLoginAttempt,
+  isLatestLoginAttempt,
+  saveToken,
+} from "../../services/client";
 import { definePage } from "../../utils/page";
 import {
   PRIVACY_REQUIRED_MESSAGE,
@@ -31,6 +36,7 @@ definePage({
     navigationFailed: false,
   },
   verifyCompleted: false,
+  loginAttempt: 0,
   resolvePrivacy: null as WechatMiniprogram.PrivacyResolve | null,
   privacyListener:
     null as WechatMiniprogram.NeedPrivacyAuthorizationListener | null,
@@ -113,21 +119,28 @@ definePage({
       if (this.disposed) return;
       const wxCode = await code();
       if (this.disposed) return;
+      const attempt = beginLoginAttempt();
+      this.loginAttempt = attempt;
       const result = await auth("verify", {
         code: wxCode,
         phoneCode,
       });
       if (this.disposed) return;
+      if (!isLatestLoginAttempt(attempt)) {
+        if (!this.disposed) this.setData({ error: "登录请求已更新，请重试" });
+        return;
+      }
       const accessToken = result.accessToken;
       if (typeof accessToken !== "string" || accessToken.trim() === "")
         throw new Error("登录失败，请重试");
-      this.finish(accessToken);
+      this.finish(accessToken, attempt);
     }).finally(() => {
       if (!this.verifyCompleted && !this.disposed)
         this.setData({ submitting: false });
     });
   },
-  finish(accessToken: string) {
+  finish(accessToken: string, attempt: number) {
+    if (!isLatestLoginAttempt(attempt)) return;
     try {
       saveToken(accessToken);
     } catch {

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { clearToken } from "../src/services/client";
 import { PRIVACY_REQUIRED_MESSAGE } from "../src/utils/phone-auth";
 
 type RequestOptions = {
+  data?: { phoneCode?: string };
   success: (result: { statusCode: number; data: object }) => void;
   fail: () => void;
 };
@@ -311,5 +313,118 @@ describe("miniapp phone login page", () => {
     failBack?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(wx.redirectTo).not.toHaveBeenCalled();
+  });
+
+  it("lets only the latest of two concurrent verifies save and ignores the late response", async () => {
+    const earlier = await loadPage();
+    const later = await loadPage();
+    earlier.onLoad();
+    later.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    earlier.phoneLogin({ detail: { code: "phone-earlier" } });
+    later.phoneLogin({ detail: { code: "phone-later" } });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    const earlierRequest = pending.find(
+      (request) => request.data?.phoneCode === "phone-earlier",
+    );
+    const laterRequest = pending.find(
+      (request) => request.data?.phoneCode === "phone-later",
+    );
+    laterRequest?.success({
+      statusCode: 200,
+      data: { accessToken: "token-later" },
+    });
+    await vi.waitFor(() =>
+      expect(wx.setStorageSync).toHaveBeenCalledWith(
+        "diceshock-miniapp-session",
+        "token-later",
+      ),
+    );
+    expect(wx.navigateBack).toHaveBeenCalledTimes(1);
+    earlierRequest?.success({
+      statusCode: 200,
+      data: { accessToken: "token-earlier" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(wx.setStorageSync).toHaveBeenCalledTimes(1);
+    expect(
+      wx.setStorageSync.mock.calls.some((call) => call[1] === "token-earlier"),
+    ).toBe(false);
+    expect(wx.navigateBack).toHaveBeenCalledTimes(1);
+    earlier.onUnload();
+    later.onUnload();
+  });
+
+  it("does not save a pending verify after the session has been cleared", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    clearToken();
+    pending[0].success({
+      statusCode: 200,
+      data: { accessToken: "token-after-logout" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    page.onUnload();
+  });
+
+  it("allows the latest login to retry after failure and still rejects an older success", async () => {
+    const earlier = await loadPage();
+    const later = await loadPage();
+    earlier.onLoad();
+    later.onLoad();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    earlier.phoneLogin({ detail: { code: "phone-earlier" } });
+    later.phoneLogin({ detail: { code: "phone-later" } });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    const earlierRequest = pending.find(
+      (request) => request.data?.phoneCode === "phone-earlier",
+    );
+    const laterRequest = pending.find(
+      (request) => request.data?.phoneCode === "phone-later",
+    );
+    laterRequest?.success({
+      statusCode: 403,
+      data: { message: "验证失败" },
+    });
+    await vi.waitFor(() => expect(later.data.error).toContain("验证失败"));
+    await vi.waitFor(() => expect(later.data.submitting).toBe(false));
+    later.phoneLogin({ detail: { code: "phone-later-retry" } });
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    const retry = pending.find(
+      (request) => request.data?.phoneCode === "phone-later-retry",
+    );
+    earlierRequest?.success({
+      statusCode: 200,
+      data: { accessToken: "token-earlier" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(wx.setStorageSync).not.toHaveBeenCalled();
+    retry?.success({
+      statusCode: 200,
+      data: { accessToken: "token-retry" },
+    });
+    await vi.waitFor(() =>
+      expect(wx.setStorageSync).toHaveBeenCalledWith(
+        "diceshock-miniapp-session",
+        "token-retry",
+      ),
+    );
+    expect(wx.setStorageSync).toHaveBeenCalledTimes(1);
+    earlier.onUnload();
+    later.onUnload();
   });
 });

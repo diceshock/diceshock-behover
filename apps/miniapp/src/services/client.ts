@@ -35,6 +35,7 @@ function parseResponseBody(data: unknown): Record<string, unknown> | null {
 }
 
 let invalidatedToken: string | null = null;
+let loginAttemptSeq = 0;
 const storedToken = (): string => wx.getStorageSync<string>(tokenKey);
 
 export const token = (): string => {
@@ -46,6 +47,7 @@ export const token = (): string => {
 export const saveToken = (value: string) => {
   wx.setStorageSync(tokenKey, value);
   invalidatedToken = null;
+  loginAttemptSeq += 1;
 };
 
 function invalidateStoredToken() {
@@ -59,7 +61,20 @@ function invalidateStoredToken() {
   invalidatedToken = expiringToken || null;
 }
 
-export const clearToken = () => invalidateStoredToken();
+export const clearToken = () => {
+  invalidateStoredToken();
+  loginAttemptSeq += 1;
+};
+
+/** Only a login attempt started after all earlier ones may commit its token. */
+export function beginLoginAttempt(): number {
+  loginAttemptSeq += 1;
+  return loginAttemptSeq;
+}
+
+export function isLatestLoginAttempt(attempt: number): boolean {
+  return attempt === loginAttemptSeq;
+}
 
 type SessionExpiredListener = () => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
@@ -101,7 +116,7 @@ export function uploadAvatar(filePath: string): Promise<string> {
       success(result) {
         try {
           if (result.statusCode === 401) {
-            if (token() === sessionToken) expireSession();
+            if (sessionToken && token() === sessionToken) expireSession();
             return reject(new Error("登录已过期，请重新登录"));
           }
           const body = parseResponseBody(result.data);
@@ -149,7 +164,8 @@ function request<T>(path: string, data: object): Promise<T> {
             typeof result.statusCode === "number" ? result.statusCode : 0;
           const body = parseResponseBody(result.data);
           if (status === 401) {
-            if (token() === sessionToken) expireSession();
+            if (!establishesSession && sessionToken && token() === sessionToken)
+              expireSession();
             return reject(
               new Error(
                 validMessage(body?.message) || "登录已过期，请重新登录",
@@ -164,7 +180,8 @@ function request<T>(path: string, data: object): Promise<T> {
               entry.extensions.code === "UNAUTHORIZED",
           );
           if (unauthorized) {
-            if (token() === sessionToken) expireSession();
+            if (!establishesSession && sessionToken && token() === sessionToken)
+              expireSession();
             return reject(new Error("登录已过期，请重新登录"));
           }
           if (status < 200 || status >= 300)
