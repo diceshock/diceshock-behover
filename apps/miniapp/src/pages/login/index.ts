@@ -118,8 +118,10 @@ definePage({
         phoneCode,
       });
       if (this.disposed) return;
-      if (!result.accessToken) throw new Error("登录失败，请重试");
-      this.finish(result.accessToken);
+      const accessToken = result.accessToken;
+      if (typeof accessToken !== "string" || accessToken.trim() === "")
+        throw new Error("登录失败，请重试");
+      this.finish(accessToken);
     }).finally(() => {
       if (!this.verifyCompleted && !this.disposed)
         this.setData({ submitting: false });

@@ -123,7 +123,9 @@ export const trpgResolvers: ResolverMap = {
           avatarUrl: userInfoTable.avatar_url,
           points: sql<number>`coalesce(${userInfoTable.points},0)`,
           balanceCents: sql<number>`(SELECT coalesce(sum(amount),0)
-        FROM user_membership_plans WHERE user_id=${userInfoTable.id} AND plan_type='stored_value')`,
+        FROM user_membership_plans WHERE user_id=${user.id} AND plan_type='stored_value')`.mapWith(
+            Number,
+          ),
         })
         .from(userInfoTable)
         .where(eq(userInfoTable.id, user.id))

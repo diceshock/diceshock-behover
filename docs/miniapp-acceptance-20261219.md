@@ -1,6 +1,6 @@
 # 小程序安卓真机验收环境（2026-12-19）
 
-本文件是验收环境交付说明，不包含任何密钥。测试后端、数据迁移、微信后台域名和真机登录均尚未由 DSH 执行。
+本文件是验收环境交付说明，不包含任何密钥。测试后端、数据迁移、微信后台域名和真机登录均尚未由 DSH 执行；此前仅为局域网只读副本生成过一次微信只读预览码，用于手机真机只读查询公开门店、场次和活动（登录、手机号授权、上传和扫码确认已禁用），不代表已登录流程验收。未上传正式版、未提审发布、未部署。
 
 ## 1. 隔离目标
 
@@ -30,7 +30,7 @@
 
 ## 3. 独立测试数据模板
 
-在验收 D1 中按实际测试手机号执行（不要在生产 D1 执行；手机号仅为本机验收占位）：
+在验收 D1 中按实际测试手机号执行（不要在生产 D1 执行；手机号仅为本机验收占位）。占位符对应关系：`__PHONE_A__` = 已有会员手机 A，`__PHONE_B__` = 停用账号手机 B，`__PHONE_D__` = 扫码验收 host 手机 D（测试前替换为真实测试号，手机 C 为新用户，不插入种子数据；D 对应 host）。
 
 ```sql
 -- 已有会员（使用测试手机 A，登录前已有储值余额、积分、报名记录）
@@ -65,11 +65,11 @@ VALUES ('accept-disabled','credentials','SMS','__PHONE_B__');
 INSERT INTO stores(id,code,name,is_active) VALUES ('accept-store','accept','验收门店',1);
 INSERT INTO "user"(id,name,role,disabled) VALUES ('accept-host','验收主持','host',0);
 INSERT INTO user_info(id,uid,nickname,phone,points)
-VALUES ('accept-host','accept-host','验收主持','__PHONE_H__',0);
+VALUES ('accept-host','accept-host','验收主持','__PHONE_D__',0);
 INSERT INTO trpg_access(user_id,store_id,staff,host)
 VALUES ('accept-host','accept-store',0,1);
 INSERT INTO account(userId,type,provider,providerAccountId)
-VALUES ('accept-host','credentials','SMS','__PHONE_H__');
+VALUES ('accept-host','credentials','SMS','__PHONE_D__');
 
 -- 历史报名记录：先确保验收门店/桌台存在，再插入测试场次与报名
 -- 场次 id 与门店 id 可按迁移后验收库现有数据调整。
@@ -88,7 +88,9 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 - **新用户**：使用没有匹配 `user_info.phone`、没有 SMS account 的测试手机 C，授权后自动生成游客昵称/默认头像并创建新会员。
 - **三类手机号必须使用三个不同的微信测试身份**：新用户（手机 C）、已有会员（手机 A）、停用账号（手机 B）分别用独立微信号测试。复用已绑定另一手机号的微信身份会先触发 409 换绑冲突，无法验证目标分支。
 - **扫码验收专用 host（手机 D）**：使用独立微信测试身份 D 登录 `accept-host`，用于验证扫码登录成功、取消扫码、非登录二维码及管理入口；验收结束后按伙伴流程删除/停用 `accept-host`、回收 `accept-store` 与测试授权，不恢复历史管理员种子。
-- **已有会员**：用测试手机 A 授权，应进入 `accept-member`，不清空历史报名/积分/余额。
+- **扫码入口与后台角色核对**：`accept-host` 的 `role=host` 且 `trpg_access.host=1`，`trpgProfile.canHost=true`，账户页 `canManage || canHost` 时才显示“扫码登录电脑后台”；`/api/qr-login/confirm` 的 `DASH_ROLES` 包含 admin/staff/host，因此该测试 host 可验证成功/取消/非登录二维码；普通新用户和停用账号不应显示该入口或应被拒绝（403）。
+- **已有会员**：用测试手机 A 授权，应进入 `accept-member`，不清空历史报名/积分/余额。后续真机只读验收预期：`Profile` GraphQL 返回 `trpgProfile.points=188`、`trpgProfile.balanceCents=12300`（储值余额 12300 分，即 123.00 元）；账户页余额显示 `¥123.00`、积分显示 `188`（页面按 `(balanceCents / 100).toFixed(2)` 格式化）。其中 `balanceCents=12300` 是修复后的 GraphQL 自动化验证结果，历史报名与积分（含 `points=188`）是模拟器验证结果，`¥123.00` 仅为页面预期，修复后未重新真机验证；真实微信登录与手机号授权仍待独立验收环境部署后在真机复核。
+- **手机真机只读验证范围**：手机真机仅验证了局域网只读副本的公开门店、场次和活动查询；登录、手机号授权、上传和扫码确认在该只读副本中已禁用，未在真机验证已登录会员页面、余额/积分或历史报名。
 - **停用账号**：用测试手机 B 授权，应拒绝登录且不产生登录态；验收后不要在生产复现。
 - 测试数据只存在于验收 D1/KV/R2；不要拷贝生产记录或真实客户手机号。空库结构基线不含历史管理员种子，开放验收前需核对管理账号，不保留固定历史管理员手机号绑定。
 
@@ -111,7 +113,7 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 | 资源 | 建议名称 | 配置/绑定 | 隔离要求 |
 |---|---|---|---|
 | Worker | `diceshock-behover-acceptance` | 独立脚本、`workers_dev=true` | 不部署生产 worker，不复用生产路由 |
-| D1 | `diceshock-acceptance` | `binding = "DB"`，`migrations_dir = "../../drizzle"` | 禁止绑定 `diceshock` 生产库 |
+| D1 | `diceshock-acceptance` | `binding = "DB"`；**空库快照验收** `migrations_dir = "../../drizzle-post-baseline"`（仅 0078+；已有 0062 基线库才用主 `../../drizzle` 升级 0063–0077，不能与快照混用） | 禁止绑定 `diceshock` 生产库 |
 | KV | `diceshock-acceptance-kv` | `binding = "KV"` | 禁止绑定生产 KV id |
 | R2 | `diceshock-acceptance-media` | `binding = "R2"` | 头像/媒体写入只到验收桶，禁止 `diceshock` 桶 |
 | R2 | `ds-acceptance-raw-feed` | `binding = "RAW_FEED"` | 独立桶；若验收不涉及该功能可只读空桶 |
@@ -146,6 +148,7 @@ VALUES ('accept-reg-1','accept-session-1','accept-member','confirmed',strftime('
 
 ## 7. 当前状态
 
-- DSH 已完成：客户端认证失效处理、手机号授权错误分类、登录防重复提交、验收构建目标与回归测试、运行时响应类型校验、异步回调回归。
+- DSH 已完成：客户端认证失效处理、手机号授权错误分类、登录防重复提交、验收构建目标与回归测试、运行时响应类型校验、异步回调回归；修复 `trpgProfile` 储值余额子查询并新增 GraphQL 自动化测试（修复后 `balanceCents=12300` 由自动化测试验证）。
+- 已验证范围：手机真机仅验证局域网只读副本的公开门店、场次和活动查询（登录、手机号授权、上传和扫码确认已禁用）；历史报名/积分为模拟器验证；账户页 `¥123.00` 为页面预期，修复后未重新真机验证。此前生成过一次微信只读预览码，仅对应上述局域网只读副本；未上传正式版、未提审发布、未部署 Worker/验收环境，未创建云资源或执行数据迁移。
 - 待伙伴完成：按第 5、6 节创建隔离资源、部署验收 Worker、执行验收库迁移、设置验收 secrets、配置微信合法域名。
-- 待安卓真机完成：真实微信手机号授权、新/老/停用账号流程、历史报名展示、退出重登与网络异常验收。
+- 待安卓真机完成：真实微信手机号授权、新/老/停用账号流程、历史报名展示、修复后已有会员余额/积分页面复核、退出重登与网络异常验收。

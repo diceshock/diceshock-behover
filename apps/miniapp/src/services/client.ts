@@ -193,7 +193,7 @@ export async function graphql<TResult, TVariables>(
 }
 
 export interface AuthResult {
-  accessToken?: string;
+  accessToken?: string | null;
 }
 
 export const qrConfirm = async (qrId: string) => {

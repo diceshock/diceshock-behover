@@ -266,6 +266,34 @@ describe("miniapp phone login page", () => {
     expect(requests).toBe(2);
   });
 
+  it("rejects invalid accessToken values asynchronously and allows retry", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    const payloads = [
+      { accessToken: null },
+      { accessToken: 123 },
+      { accessToken: "   " },
+      {},
+    ];
+    let requests = 0;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      const payload = payloads[requests] ?? { accessToken: "valid-token" };
+      requests += 1;
+      setTimeout(() => options.success({ statusCode: 200, data: payload }), 0);
+    });
+    for (let index = 0; index < payloads.length; index++) {
+      page.phoneLogin({ detail: { code: "phone-code" } });
+      await vi.waitFor(() => expect(page.data.submitting).toBe(false));
+      expect(page.data.error).toBe("登录失败，请重试");
+      expect(wx.setStorageSync).not.toHaveBeenCalled();
+      expect(wx.navigateBack).not.toHaveBeenCalled();
+    }
+    page.phoneLogin({ detail: { code: "phone-code" } });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(requests).toBe(payloads.length + 1);
+    expect(wx.setStorageSync).toHaveBeenCalledTimes(1);
+  });
+
   it("does not redirect after unload when navigateBack fails late", async () => {
     const page = await loadPage();
     page.onLoad();
