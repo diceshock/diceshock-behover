@@ -2,7 +2,14 @@ import { readFileSync } from "node:fs";
 import { buildSchema, parse, validate } from "graphql";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as documents from "../src/graphql/__generated__/operations";
-import { graphql, qrConfirm } from "../src/services/client";
+import {
+  expireSession,
+  graphql,
+  onSessionExpired,
+  qrConfirm,
+  saveToken,
+  token,
+} from "../src/services/client";
 import { definePage } from "../src/utils/page";
 
 // Runtime globals of the WeChat JS engine and build-time `define`s; config.ts
@@ -20,6 +27,7 @@ const { wx, Page } = vi.hoisted(() => {
   Object.assign(globalThis, globals, {
     __API_ORIGIN__: "https://example.test",
     __STORE_MEDIA__: {},
+    __SESSION_STORAGE_KEY__: "diceshock-miniapp-session",
   });
   return globals;
 });
@@ -217,5 +225,83 @@ describe("miniapp client", () => {
     reject(new Error("offline"));
     await work;
     expect(page.setData).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies expiry listeners and blocks reuse when storage deletion fails", async () => {
+    let stored = "token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    wx.setStorageSync.mockImplementation((_key, value) => {
+      stored = value as string;
+    });
+    wx.removeStorageSync.mockImplementationOnce(() => {
+      throw new Error("storage busy");
+    });
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      wx.request.mockImplementation((options) =>
+        options.success({ statusCode: 401, data: {} }),
+      );
+      await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+        "登录已过期",
+      );
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(token()).toBe("");
+      expect(token()).toBe("");
+      saveToken("new-token");
+      expect(token()).toBe("new-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("does not resolve an old authenticated success after the session changed", async () => {
+    let stored = "old-token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    const pending: {
+      success: (result: { statusCode: number; data: unknown }) => void;
+    }[] = [];
+    wx.request.mockImplementation((options) => {
+      pending.push(options);
+    });
+    try {
+      const result = graphql(documents.ProfileDocument);
+      stored = "new-token";
+      pending[0].success({
+        statusCode: 200,
+        data: { data: { trpgProfile: { id: "new-user" } } },
+      });
+      await expect(result).rejects.toThrow("登录已过期，请重新登录");
+    } finally {
+      wx.getStorageSync.mockReturnValue("token");
+    }
+  });
+
+  it("invalidates a session expiring while its authenticated request is in flight", async () => {
+    let stored = "token";
+    wx.getStorageSync.mockImplementation(() => stored);
+    wx.removeStorageSync.mockImplementation(() => {
+      stored = "";
+    });
+    const pending: {
+      success: (result: { statusCode: number; data: unknown }) => void;
+    }[] = [];
+    wx.request.mockImplementation((options) => {
+      pending.push(options);
+    });
+    try {
+      const result = graphql(documents.ProfileDocument);
+      expireSession();
+      pending[0].success({
+        statusCode: 200,
+        data: { data: { trpgProfile: { id: "old-user" } } },
+      });
+      await expect(result).rejects.toThrow("登录已过期，请重新登录");
+    } finally {
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
   });
 });

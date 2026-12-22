@@ -9,7 +9,6 @@ import {
   clearToken,
   graphql,
   mediaUrl,
-  onSessionExpired,
   qrConfirm,
   token,
   uploadAvatar,
@@ -41,29 +40,20 @@ definePage({
     hasMore: false,
     nicknameDraft: "",
   },
-  sessionCleanup: null as (() => void) | null,
   sessionEpoch: 0,
   refreshWanted: false,
   refreshDraining: false,
-  onLoad() {
-    this.sessionCleanup = onSessionExpired(() => {
-      this.sessionEpoch += 1;
-      this.refreshWanted = false;
-      if (this.disposed) return;
-      this.setData({
-        loggedIn: false,
-        profile: null,
-        records: [],
-        hasMore: false,
-        nicknameDraft: "",
-        error: "登录已过期，请重新登录",
-      });
-    });
-  },
-  onUnload() {
+  clearSession() {
     this.refreshWanted = false;
-    this.sessionCleanup?.();
-    this.sessionCleanup = null;
+    if (this.disposed) return;
+    this.setData({
+      loggedIn: false,
+      profile: null,
+      records: [],
+      hasMore: false,
+      nicknameDraft: "",
+      error: "登录已过期，请重新登录",
+    });
   },
   onShow() {
     const loggedIn = !!token();
@@ -145,7 +135,11 @@ definePage({
       return;
     }
     this.run(async () => {
-      await graphql(UpdateTrpgNicknameDocument, { nickname });
+      const { updateTrpgNickname } = await graphql(UpdateTrpgNicknameDocument, {
+        nickname,
+      });
+      if (updateTrpgNickname?.success !== true)
+        throw new Error("昵称更新失败，请重试");
       await this.reloadProfile();
       wx.showToast({ title: "昵称已更新", icon: "success" });
     });
@@ -214,11 +208,18 @@ definePage({
     });
   },
   logout() {
+    const sessionToken = token();
     this.run(async () => {
+      let failure: unknown;
       try {
         await auth("logout");
-      } finally {
+      } catch (error) {
+        failure = error;
+      }
+      if (token() !== sessionToken) return;
+      try {
         clearToken();
+      } finally {
         this.refreshWanted = false;
         this.sessionEpoch += 1;
         if (!this.disposed)
@@ -230,6 +231,7 @@ definePage({
             nicknameDraft: "",
           });
       }
+      if (failure) throw failure;
     });
   },
 });

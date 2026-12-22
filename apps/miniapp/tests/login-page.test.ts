@@ -27,6 +27,7 @@ const { wx, Page } = vi.hoisted(() => {
     {
       __API_ORIGIN__: "https://example.test",
       __STORE_MEDIA__: {},
+      __SESSION_STORAGE_KEY__: "diceshock-miniapp-session",
     },
   );
   return { wx, Page };

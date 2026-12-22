@@ -24,6 +24,16 @@ definePage({
     hasMore: false,
     loggedIn: false,
   },
+  clearSession() {
+    if (this.disposed) return;
+    this.setData({
+      loggedIn: false,
+      items: [],
+      unread: 0,
+      hasMore: false,
+      error: "登录已过期，请重新登录",
+    });
+  },
   onShow() {
     const loggedIn = !!token();
     this.setData({ loggedIn, items: [] });

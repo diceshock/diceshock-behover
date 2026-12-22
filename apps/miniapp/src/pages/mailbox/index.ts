@@ -18,6 +18,18 @@ definePage({
   /** Idempotency key reused while the same payload is retried. */
   key: null as string | null,
   payload: null as string | null,
+  clearSession() {
+    this.key = null;
+    this.payload = null;
+    if (this.disposed) return;
+    this.setData({
+      letters: [],
+      hasMore: false,
+      sent: false,
+      message: "",
+      error: "登录已过期，请重新登录",
+    });
+  },
   onLoad(options: Record<string, string | undefined>) {
     const report = options.report;
     if (report) {
@@ -29,7 +41,19 @@ definePage({
     }
   },
   onShow() {
-    if (token()) this.refresh();
+    if (token()) {
+      this.refresh();
+      return;
+    }
+    this.key = null;
+    this.payload = null;
+    this.setData({
+      letters: [],
+      hasMore: false,
+      sent: false,
+      message: "",
+      error: "",
+    });
   },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });

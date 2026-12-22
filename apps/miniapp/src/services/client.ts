@@ -1,7 +1,7 @@
 import { apiOrigin } from "../config";
 import type { TypedDocumentString } from "../graphql/__generated__/operations";
 
-const tokenKey = "diceshock-miniapp-session";
+const tokenKey = __SESSION_STORAGE_KEY__;
 
 interface GraphQLErrorEntry {
   message?: string;
@@ -34,8 +34,19 @@ function parseResponseBody(data: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
-export const token = (): string => wx.getStorageSync<string>(tokenKey);
-export const saveToken = (value: string) => wx.setStorageSync(tokenKey, value);
+let invalidatedToken: string | null = null;
+const storedToken = (): string => wx.getStorageSync<string>(tokenKey);
+
+export const token = (): string => {
+  const value = storedToken();
+  if (invalidatedToken !== null && value !== invalidatedToken)
+    invalidatedToken = null;
+  return value === invalidatedToken ? "" : value;
+};
+export const saveToken = (value: string) => {
+  wx.setStorageSync(tokenKey, value);
+  invalidatedToken = null;
+};
 export const clearToken = () => wx.removeStorageSync(tokenKey);
 
 type SessionExpiredListener = () => void;
@@ -50,7 +61,14 @@ export function onSessionExpired(listener: SessionExpiredListener) {
 }
 
 export function expireSession() {
-  clearToken();
+  const expiringToken = storedToken();
+  try {
+    wx.removeStorageSync(tokenKey);
+  } catch {
+    // Storage deletion may fail; the in-memory invalidation below still blocks
+    // reuse of this credential until a new login replaces it or storage changes.
+  }
+  invalidatedToken = expiringToken || null;
   for (const listener of [...sessionExpiredListeners]) {
     try {
       listener();
@@ -59,6 +77,9 @@ export function expireSession() {
     }
   }
 }
+
+const sessionStillCurrent = (sessionToken: string) =>
+  !sessionToken || token() === sessionToken;
 
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
@@ -91,6 +112,8 @@ export function uploadAvatar(filePath: string): Promise<string> {
             !url.trim()
           )
             return reject(new Error(message));
+          if (!sessionStillCurrent(sessionToken))
+            return reject(new Error("登录已过期，请重新登录"));
           resolve(mediaUrl(url));
         } catch {
           reject(new Error("头像上传失败，请重试"));
@@ -142,8 +165,11 @@ function request<T>(path: string, data: object): Promise<T> {
               new Error(validMessage(body?.message) || "请求失败，请稍后重试"),
             );
           // Logout intentionally returns 204 No Content.
-          if (path === "/api/miniapp/logout" && status === 204)
+          if (path === "/api/miniapp/logout" && status === 204) {
+            if (!sessionStillCurrent(sessionToken))
+              return reject(new Error("登录已过期，请重新登录"));
             return resolve({} as T);
+          }
           if (
             !body ||
             (body.errors !== undefined && !Array.isArray(body.errors))
@@ -169,6 +195,8 @@ function request<T>(path: string, data: object): Promise<T> {
             )
               return reject(new Error("服务端返回异常，请稍后重试"));
           }
+          if (!sessionStillCurrent(sessionToken))
+            return reject(new Error("登录已过期，请重新登录"));
           resolve(body as T);
         } catch {
           reject(new Error("服务端返回异常，请稍后重试"));

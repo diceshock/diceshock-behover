@@ -43,13 +43,15 @@ export default defineConfig(({ command, mode }) => {
       : command === "build" && mode === "production"
         ? "release"
         : "local";
-  const { appId, apiOrigin, storeMedia } = loadMiniappConfig(target);
+  const { appId, apiOrigin, storeMedia, sessionStorageKey } =
+    loadMiniappConfig(target);
   assertNoStrayRaster();
   const outDir = outDirs[target];
   return {
     define: {
       __API_ORIGIN__: JSON.stringify(apiOrigin),
       __STORE_MEDIA__: JSON.stringify(storeMedia),
+      __SESSION_STORAGE_KEY__: JSON.stringify(sessionStorageKey),
     },
     build: { outDir, emptyOutDir: true },
     plugins: [

@@ -4,3 +4,4 @@ declare const __STORE_MEDIA__: Record<
   string,
   import("./types/store-media").StoreMedia
 >;
+declare const __SESSION_STORAGE_KEY__: string;

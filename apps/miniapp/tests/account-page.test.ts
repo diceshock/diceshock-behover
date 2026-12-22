@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveToken } from "../src/services/client";
+import { saveToken, token } from "../src/services/client";
 
 const { wx, Page } = vi.hoisted(() => {
   const wx = {
@@ -19,6 +19,7 @@ const { wx, Page } = vi.hoisted(() => {
     {
       __API_ORIGIN__: "https://example.test",
       __STORE_MEDIA__: {},
+      __SESSION_STORAGE_KEY__: "diceshock-miniapp-session",
     },
   );
   return { wx, Page };
@@ -461,6 +462,36 @@ describe("miniapp account page auth invalidation", () => {
     page.onUnload();
   });
 
+  it.each([
+    ["204", { statusCode: 204, data: "" }],
+    ["500", { statusCode: 500, data: { message: "退出失败" } }],
+  ] as const)("does not clear a newer session when a late logout %s resolves", async (_name, response) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    wx.removeStorageSync.mockClear();
+    saveToken("new-token");
+    wx.getStorageSync.mockReturnValue("new-token");
+    page.onUnload();
+    pendingLogout?.success({
+      statusCode: response.statusCode,
+      data: response.data as unknown as RequestOptions["data"],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    expect(token()).toBe("new-token");
+  });
+
   it("rejects null GraphQL query data asynchronously and allows retry", async () => {
     saveToken("token");
     wx.getStorageSync.mockReturnValue("token");
@@ -504,7 +535,7 @@ describe("miniapp account page auth invalidation", () => {
           } else {
             options.success({
               statusCode: 200,
-              data: { data: { updateTrpgNickname: { ok: true } } },
+              data: { data: { updateTrpgNickname: { success: true } } },
             });
           }
         }, 0);
@@ -525,6 +556,32 @@ describe("miniapp account page auth invalidation", () => {
     );
     expect(page.data.error).toBe("");
     expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("does not report a nickname update when the mutation returns success false", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    page.data.nicknameDraft = "新昵称";
+    wx.request.mockImplementation((options: RequestOptions) => {
+      if (options.data.query?.includes("updateTrpgNickname")) {
+        options.success({
+          statusCode: 200,
+          data: { data: { updateTrpgNickname: { success: false } } },
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.saveNickname();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toBe("昵称更新失败，请重试");
+    expect(wx.showToast).not.toHaveBeenCalled();
     page.onUnload();
   });
 });

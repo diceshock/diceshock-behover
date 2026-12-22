@@ -38,6 +38,18 @@ definePage({
     statusIndex: 0,
     statuses: ["全部状态", "待审核", "已退回", "已发布", "已流团", "已结团"],
   },
+  clearSession() {
+    if (this.disposed) return;
+    this.setData({
+      profile: null,
+      items: [],
+      hasMore: false,
+      stores: [],
+      storeIndex: 0,
+      statusIndex: 0,
+      error: "登录已过期，请重新登录",
+    });
+  },
   onShow() {
     this.reload();
   },

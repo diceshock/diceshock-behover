@@ -21,7 +21,7 @@
    ```
 
    图片使用项目现有 R2/媒体域名上的公开 HTTPS 地址；没有配置的图片和联系方式不会显示。动态门店图片、二维码、真实配置或密钥不要添加到 Git；固定品牌标记随源码打包。
-3. 构建时 `scripts/config.ts` 读取并校验 `config.local.json`，以 `__API_ORIGIN__` / `__STORE_MEDIA__` 编译期常量注入 `src/config.ts`，并生成输出目录中的 `project.config.json`。
+3. 构建时 `scripts/config.ts` 读取并校验 `config.local.json`，以 `__API_ORIGIN__` / `__STORE_MEDIA__` / `__SESSION_STORAGE_KEY__` 编译期常量注入客户端，并生成输出目录中的 `project.config.json`。验收构建只接受明确的隔离验收 API 地址，非正式包使用独立的登录缓存键。
 4. 微信开发者工具导入构建输出目录（见下文“发布”），不要导入源码目录。在本机设置真实 AppID，保存在忽略的私有配置中。
 5. 微信后台配置 request、downloadFile 合法域名和隐私保护指引，声明微信身份、昵称及手机号的用途。使用基础库 3.x。
 

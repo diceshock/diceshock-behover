@@ -54,6 +54,17 @@ type PickKey =
   | "cutoffDate"
   | "cutoffTime";
 const indexKeys: PickKey[] = ["storeIndex", "tableIndex", "typeIndex"];
+const blankForm = (): SessionForm => ({
+  title: "",
+  moduleName: "",
+  gameSystem: "",
+  description: "",
+  capacity: 6,
+  minimum: 4,
+  durationMinutes: 300,
+  timeHint: "",
+  tags: "",
+});
 
 definePage({
   data: {
@@ -73,23 +84,34 @@ definePage({
     time: "19:00",
     cutoffDate: "",
     cutoffTime: "18:00",
-    form: {
-      title: "",
-      moduleName: "",
-      gameSystem: "",
-      description: "",
-      capacity: 6,
-      minimum: 4,
-      durationMinutes: 300,
-      timeHint: "",
-      tags: "",
-    } as SessionForm,
+    form: blankForm(),
   },
   sessionId: "",
   requestId: "",
   revision: 0,
   tableId: null as string | null,
   lastPayload: "",
+  clearSession() {
+    this.revision = 0;
+    this.tableId = null;
+    this.lastPayload = "";
+    if (this.disposed) return;
+    this.setData({
+      ready: false,
+      stores: [],
+      storeIndex: 0,
+      tables: [],
+      tableIndex: 0,
+      typeIndex: 0,
+      scheduled: false,
+      date: "",
+      time: "19:00",
+      cutoffDate: "",
+      cutoffTime: "18:00",
+      form: blankForm(),
+      error: "登录已过期，请重新登录",
+    });
+  },
   onLoad(options: Record<string, string | undefined>) {
     this.sessionId = options.id ?? "";
     this.requestId = uuid();

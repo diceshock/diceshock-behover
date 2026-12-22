@@ -84,6 +84,23 @@ definePage({
     cutoffTime: "18:00",
   },
   sessionId: "",
+  clearSession() {
+    if (this.disposed) return;
+    this.setData({
+      session: null,
+      items: [],
+      hasMore: false,
+      stores: [],
+      storeIndex: 0,
+      tables: [],
+      tableIndex: 0,
+      date: "",
+      time: "19:00",
+      cutoffDate: "",
+      cutoffTime: "18:00",
+      error: "登录已过期，请重新登录",
+    });
+  },
   onLoad(options: Record<string, string | undefined>) {
     this.sessionId = options.id ?? "";
   },
