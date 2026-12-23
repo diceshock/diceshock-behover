@@ -107,6 +107,7 @@ definePage({
   createdSessionToken: "",
   createdSessionVersion: 0,
   navigationDeferred: false,
+  navigationPending: false,
   navigationSeq: 0,
   pickFlowId: "",
   routePrefill: null as RoutePrefill | null,
@@ -137,6 +138,7 @@ definePage({
     this.createdSessionToken = "";
     this.createdSessionVersion = 0;
     this.navigationDeferred = false;
+    this.navigationPending = false;
     this.navigationSeq += 1;
     this.createUncertain = false;
     removePendingPick();
@@ -157,6 +159,7 @@ definePage({
     this.createdSessionToken = "";
     this.createdSessionVersion = 0;
     this.navigationDeferred = false;
+    this.navigationPending = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.draftOwner = "";
@@ -254,6 +257,7 @@ definePage({
     this.createdSessionToken = "";
     this.createdSessionVersion = 0;
     this.navigationDeferred = false;
+    this.navigationPending = false;
     this.navigationSeq += 1;
     if (this.disposed) return;
     this.setData({ createCompleted: false, navigationFailed: false });
@@ -282,6 +286,15 @@ definePage({
       owner !== this.draftOwner ||
       initId !== this.initSeq
     )
+      return "stale" as const;
+    const session = readSession();
+    if (session.status === "unavailable") return "unavailable" as const;
+    if (session.status !== "authenticated" || session.token !== owner)
+      return "changed" as const;
+    return "current" as const;
+  },
+  mutationSessionState(epoch: number, owner: string) {
+    if (this.disposed || epoch !== this.draftEpoch || this.draftOwner !== owner)
       return "stale" as const;
     const session = readSession();
     if (session.status === "unavailable") return "unavailable" as const;
@@ -361,7 +374,12 @@ definePage({
         sessionUnavailable: false,
         loginRequired: false,
         loginOpening: false,
+        error: "",
       });
+      if (this.navigationPending) {
+        this.navigationDeferred = false;
+        return;
+      }
       if (this.navigationDeferred || this.data.navigationFailed) {
         this.navigateToCreated(this.createdActiveId);
       }
@@ -630,6 +648,7 @@ definePage({
   },
   navigateToCreated(activeId: string) {
     if (this.disposed || !activeId || activeId !== this.createdActiveId) return;
+    if (this.navigationPending) return;
     const sessionState = this.createdSessionState();
     if (sessionState === "changed") {
       this.invalidateChangedCreation();
@@ -642,12 +661,29 @@ definePage({
     const navigationId = ++this.navigationSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
+    this.navigationPending = true;
     this.navigationDeferred = false;
     this.setData({
       navigationFailed: false,
       sessionUnavailable: false,
       error: "",
     });
+    const handleSuccess = () => {
+      if (
+        this.disposed ||
+        navigationId !== this.navigationSeq ||
+        epoch !== this.draftEpoch ||
+        this.draftOwner !== owner ||
+        this.createdActiveId !== activeId
+      )
+        return;
+      if (this.createdSessionState() === "changed") {
+        this.invalidateChangedCreation();
+        return;
+      }
+      this.navigationPending = false;
+      this.navigationDeferred = false;
+    };
     const handleFailure = () => {
       if (
         this.disposed ||
@@ -657,6 +693,7 @@ definePage({
         this.createdActiveId !== activeId
       )
         return;
+      this.navigationPending = false;
       const failureState = this.createdSessionState();
       if (failureState === "unavailable") {
         this.handleCreatedSessionUnavailable();
@@ -666,6 +703,7 @@ definePage({
         this.invalidateChangedCreation();
         return;
       }
+      this.navigationDeferred = false;
       this.setData({
         navigationFailed: true,
         error: CREATE_NAVIGATION_FAILED_MESSAGE,
@@ -674,6 +712,7 @@ definePage({
     try {
       wx.redirectTo({
         url: `/pages/active/index?id=${encodeURIComponent(activeId)}`,
+        success: handleSuccess,
         fail: handleFailure,
       });
     } catch {
@@ -682,6 +721,13 @@ definePage({
   },
   retryNavigation() {
     if (this.disposed || !this.createdActiveId) return;
+    if (this.navigationPending) {
+      const state = this.createdSessionState();
+      if (state === "unavailable") this.handleCreatedSessionUnavailable();
+      else if (state === "changed") this.invalidateChangedCreation();
+      else this.navigationDeferred = false;
+      return;
+    }
     if (!this.data.navigationFailed && !this.navigationDeferred) {
       const state = this.createdSessionState();
       if (state === "unavailable") this.handleCreatedSessionUnavailable();
@@ -769,16 +815,6 @@ definePage({
     const time = d.time;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
-    const isStale = () => {
-      if (
-        this.disposed ||
-        epoch !== this.draftEpoch ||
-        this.draftOwner !== owner
-      )
-        return true;
-      const current = readSession();
-      return current.status !== "authenticated" || current.token !== owner;
-    };
     if (!editingId) this.createUncertain = false;
     this.mutationPending = true;
     const mutationId = ++this.mutationSeq;
@@ -797,9 +833,14 @@ definePage({
             content: content || null,
           },
         });
-        if (isStale()) return;
-        if (!editingId) this.createUncertain = false;
-        wx.navigateBack();
+        const state = this.mutationSessionState(epoch, owner);
+        if (state === "current") {
+          wx.navigateBack();
+        } else if (state === "changed") {
+          this.clearSession();
+        } else if (state === "unavailable") {
+          this.handleSessionUnavailable();
+        }
         return;
       }
       const { data, session } = await graphqlWithSession(CreateActiveDocument, {
@@ -824,14 +865,17 @@ definePage({
       );
     })()
       .catch((error: unknown) => {
-        if (
-          !editingId &&
-          !this.disposed &&
-          epoch === this.draftEpoch &&
-          this.draftOwner === owner
-        )
-          this.createUncertain = true;
-        if (isStale()) return;
+        const state = this.mutationSessionState(epoch, owner);
+        if (state === "stale") return;
+        if (state === "unavailable") {
+          this.handleSessionUnavailable();
+          return;
+        }
+        if (state === "changed") {
+          this.clearSession();
+          return;
+        }
+        if (!editingId) this.createUncertain = true;
         const message =
           (error instanceof Error && error.message) || "操作失败，请重试";
         this.setData({
@@ -845,18 +889,23 @@ definePage({
         this.mutationPending = false;
         if (this.disposed) return;
         if (this.createdActiveId) {
-          if (this.navigationDeferred) {
+          const state = this.createdSessionState();
+          if (state === "unavailable") {
+            this.handleCreatedSessionUnavailable();
+          } else if (state === "changed") {
+            this.invalidateChangedCreation();
+          } else if (this.navigationPending) {
+            this.navigationDeferred = false;
+          } else if (this.navigationDeferred) {
             this.navigateToCreated(this.createdActiveId);
-          } else {
-            const state = this.createdSessionState();
-            if (state === "unavailable") {
-              this.handleCreatedSessionUnavailable();
-            } else if (state === "changed") {
-              this.invalidateChangedCreation();
-            }
           }
-        } else if (readSession().status === "unavailable") {
-          this.handleSessionUnavailable();
+        } else {
+          const state = this.mutationSessionState(epoch, owner);
+          if (state === "unavailable") {
+            this.handleSessionUnavailable();
+          } else if (state === "changed") {
+            this.clearSession();
+          }
         }
         this.setData({ busy: false });
       });

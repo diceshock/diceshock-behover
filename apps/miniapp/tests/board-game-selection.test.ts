@@ -1459,4 +1459,98 @@ describe("pending board game selection ownership", () => {
     expect(games.data.hasMore).toBe(false);
     games.onUnload();
   });
+
+  it("reuses an identical first-page board request across rapid onShow refreshes", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.onShow();
+    games.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    respondBoard(boardRequests[0], ["only-once"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["only-once"]));
+    expect(games.data.busy).toBe(false);
+    games.onUnload();
+  });
+
+  it("reuses the in-flight first-page board request on pull-down refresh", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.onPullDownRefresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    respondBoard(boardRequests[0], ["pulled"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["pulled"]));
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("allows a fresh same-condition request after the shared first-page request fails", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    boardRequests[0].success({
+      statusCode: 500,
+      data: { message: "首次库存失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("首次库存失败"));
+    expect(games.data.busy).toBe(false);
+    games.onShow();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    respondBoard(boardRequests[1], ["retry-ok"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["retry-ok"]));
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("starts fresh requests for changed search, store and player conditions during a first-page wait", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.inputSearch({ detail: { value: "z" } });
+    void games.search();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "z",
+      pagination: { offset: 0, limit: 20 },
+    });
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-b",
+      searchWords: "z",
+      pagination: { offset: 0, limit: 20 },
+    });
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(4));
+    expect(boardRequests[3].data.variables?.input).toMatchObject({
+      storeId: "store-b",
+      searchWords: "z",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    games.onUnload();
+  });
+
+  it("starts a first-page refresh instead of reusing an in-flight load-more request", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.pagination?.offset).toBe(20);
+    games.onShow();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["old-append"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toHaveLength(20);
+    respondBoard(boardRequests[2], ["refresh-0"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["refresh-0"]));
+    games.onUnload();
+  });
 });

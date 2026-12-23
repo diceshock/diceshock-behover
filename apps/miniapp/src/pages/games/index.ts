@@ -46,6 +46,10 @@ function listCriteriaKey(
   return JSON.stringify({ storeId, searchWords, numOfPlayers });
 }
 
+function boardRequestKey(criteriaKey: string, offset: number) {
+  return JSON.stringify({ criteriaKey, offset, limit: 20 });
+}
+
 function removePendingPick() {
   try {
     wx.removeStorageSync(PICK_STORAGE);
@@ -166,11 +170,15 @@ definePage({
         this.data.search.trim(),
         this.data.player ? Number(this.data.player) : undefined,
       );
+      const firstPageKey = boardRequestKey(currentListKey, 0);
+      const reuseActive = this.activeLoad?.key === firstPageKey;
       const clearList =
         storeChanged || !storeId || this.listQueryKey !== currentListKey;
-      if (clearList) {
+      if (!reuseActive) {
         this.loadSeq += 1;
         this.activeLoad = null;
+        this.listQueryKey = "";
+      } else if (clearList) {
         this.listQueryKey = "";
       }
       this.setData({
@@ -234,7 +242,7 @@ definePage({
       if (this.listQueryKey !== criteriaKey) return Promise.resolve();
     }
     const offset = append ? this.data.games.length : 0;
-    const key = JSON.stringify({ criteriaKey, offset, limit: 20 });
+    const key = boardRequestKey(criteriaKey, offset);
     if (this.activeLoad?.key === key) return this.activeLoad.promise;
     const requestId = ++this.loadSeq;
     const previous = append ? [...this.data.games] : [];
