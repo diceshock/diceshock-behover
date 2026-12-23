@@ -38,6 +38,14 @@ function writeStorePreference(storeId: string) {
   }
 }
 
+function listCriteriaKey(
+  storeId: string,
+  searchWords: string,
+  numOfPlayers?: number,
+) {
+  return JSON.stringify({ storeId, searchWords, numOfPlayers });
+}
+
 function removePendingPick() {
   try {
     wx.removeStorageSync(PICK_STORAGE);
@@ -109,6 +117,8 @@ definePage({
     requestId: number;
     promise: Promise<void>;
   } | null,
+  storesSeq: 0,
+  listQueryKey: "",
   onLoad(options: Record<string, string | undefined>) {
     const stored = readStorePreference();
     this.pickSource = options.pickSource ?? "";
@@ -120,22 +130,26 @@ definePage({
   onShow() {
     void this.ensureStores();
   },
+  clearSearchTimer() {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+  },
   onUnload() {
-    if (this.searchTimer) {
-      clearTimeout(this.searchTimer);
-      this.searchTimer = null;
-    }
+    this.clearSearchTimer();
     this.loadSeq += 1;
     this.activeLoad = null;
+    this.storesSeq += 1;
+    this.listQueryKey = "";
   },
   clearSession() {
     this.pickSource = "";
     removePendingPick();
   },
   async ensureStores() {
+    const requestId = ++this.storesSeq;
     try {
       const { trpgStores } = await graphql(StoresDocument);
-      if (this.disposed) return;
+      if (this.disposed || requestId !== this.storesSeq) return;
       const chips = trpgStores.map((store) => ({
         id: store.id,
         name: store.name,
@@ -146,22 +160,39 @@ definePage({
         : chips.some((store) => store.id === stored)
           ? stored
           : (chips[0]?.id ?? "");
-      if (!this.disposed) this.setData({ storeChips: chips, storeId });
+      const storeChanged = storeId !== this.data.storeId;
+      const clearList = storeChanged || !storeId;
+      if (clearList) {
+        this.loadSeq += 1;
+        this.activeLoad = null;
+        this.listQueryKey = "";
+      }
+      this.setData({
+        storeChips: chips,
+        storeId,
+        ...(clearList ? { games: [], hasMore: false } : {}),
+        ...(!storeId ? { busy: false, error: "" } : {}),
+      });
       writeStorePreference(storeId);
+      this.clearSearchTimer();
+      if (!storeId) return;
       await this.load(false);
     } catch (error) {
-      if (!this.disposed)
-        this.setData({
-          error: error instanceof Error ? error.message : "门店加载失败",
-        });
+      if (this.disposed || requestId !== this.storesSeq) return;
+      this.setData({
+        error: error instanceof Error ? error.message : "门店加载失败",
+      });
     }
   },
   pickStore(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
     if (this.disposed) return;
     const storeId = e.currentTarget.dataset.id ?? "";
     if (!storeId || storeId === this.data.storeId) return;
+    this.storesSeq += 1;
+    this.clearSearchTimer();
+    this.listQueryKey = "";
     writeStorePreference(storeId);
-    this.setData({ storeId, games: [] });
+    this.setData({ storeId, games: [], hasMore: false });
     void this.load(false);
   },
   onPullDownRefresh() {
@@ -191,14 +222,10 @@ definePage({
     const numOfPlayers = this.data.player
       ? Number(this.data.player)
       : undefined;
+    const criteriaKey = listCriteriaKey(storeId, searchWords, numOfPlayers);
+    if (append && this.listQueryKey !== criteriaKey) return Promise.resolve();
     const offset = append ? this.data.games.length : 0;
-    const key = JSON.stringify({
-      storeId,
-      searchWords,
-      numOfPlayers,
-      offset,
-      limit: 20,
-    });
+    const key = JSON.stringify({ criteriaKey, offset, limit: 20 });
     if (this.activeLoad?.key === key) return this.activeLoad.promise;
     const requestId = ++this.loadSeq;
     const previous = append ? [...this.data.games] : [];
@@ -214,6 +241,7 @@ definePage({
           },
         });
         if (this.disposed || requestId !== this.loadSeq) return;
+        this.listQueryKey = criteriaKey;
         this.setData({
           games: [...previous, ...ownedBoardGames.map(toCard)],
           hasMore: ownedBoardGames.length === 20,
@@ -235,8 +263,13 @@ definePage({
   },
   inputSearch(e: WechatMiniprogram.Input) {
     if (this.disposed) return;
-    this.setData({ search: e.detail.value });
-    if (this.searchTimer) clearTimeout(this.searchTimer);
+    const value = e.detail.value;
+    if (value !== this.data.search) {
+      this.loadSeq += 1;
+      this.activeLoad = null;
+    }
+    this.setData({ search: value, hasMore: false });
+    this.clearSearchTimer();
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null;
       if (this.disposed) return;
@@ -244,14 +277,16 @@ definePage({
     }, 350);
   },
   search() {
-    if (this.disposed || !this.data.storeId) return Promise.resolve();
-    this.setData({ games: [] });
+    if (this.disposed) return Promise.resolve();
+    this.clearSearchTimer();
+    if (!this.data.storeId) return Promise.resolve();
+    this.listQueryKey = "";
+    this.setData({ games: [], hasMore: false });
     return this.load(false);
   },
   clearSearch() {
     if (this.disposed) return;
-    if (this.searchTimer) clearTimeout(this.searchTimer);
-    this.searchTimer = null;
+    this.clearSearchTimer();
     this.setData({ search: "" });
     void this.search();
   },
@@ -265,11 +300,20 @@ definePage({
       | "5"
       | "6";
     if (player === this.data.player) return;
-    this.setData({ player, games: [] });
+    this.clearSearchTimer();
+    this.listQueryKey = "";
+    this.setData({ player, games: [], hasMore: false });
     void this.load(false);
   },
   more() {
-    if (this.disposed) return;
+    if (this.disposed || this.searchTimer) return;
+    if (!this.data.storeId) return;
+    const criteriaKey = listCriteriaKey(
+      this.data.storeId,
+      this.data.search.trim(),
+      this.data.player ? Number(this.data.player) : undefined,
+    );
+    if (this.listQueryKey !== criteriaKey) return;
     return this.load(true);
   },
   open(

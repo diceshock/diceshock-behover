@@ -33,6 +33,8 @@ const MAHJONG_FORMATS = ["东风", "半庄"];
 const MAHJONG_FORMAT_OPTIONS = ["未设置", ...MAHJONG_FORMATS];
 const DAY_MS = 86400000;
 const PICK_STORAGE = "pending-board-game";
+const CREATE_NAVIGATION_FAILED_MESSAGE =
+  "约局已创建成功，但页面跳转失败，请点击「重新进入约局」继续。";
 
 function localDate(offsetDays = 0): string {
   return new Date(Date.now() + 8 * 3600000 + offsetDays * DAY_MS)
@@ -84,6 +86,8 @@ definePage({
     loginRequired: false,
     loginOpening: false,
     sessionUnavailable: false,
+    createCompleted: false,
+    navigationFailed: false,
   },
   detailLoaded: false,
   storesLoaded: false,
@@ -97,6 +101,8 @@ definePage({
   mutationSeq: 0,
   mutationPending: false,
   createUncertain: false,
+  createdActiveId: "",
+  navigationSeq: 0,
   pickFlowId: "",
   routePrefill: null as RoutePrefill | null,
   onLoad(options: Record<string, string | undefined>) {
@@ -122,6 +128,9 @@ definePage({
     });
   },
   onUnload() {
+    this.createdActiveId = "";
+    this.navigationSeq += 1;
+    this.createUncertain = false;
     removePendingPick();
   },
   onShow() {
@@ -135,6 +144,8 @@ definePage({
     this.mutationSeq += 1;
     this.mutationPending = false;
     this.createUncertain = false;
+    this.navigationSeq += 1;
+    this.createdActiveId = "";
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.draftOwner = "";
@@ -151,6 +162,8 @@ definePage({
       loginRequired: true,
       loginOpening: false,
       sessionUnavailable: false,
+      createCompleted: false,
+      navigationFailed: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -205,27 +218,28 @@ definePage({
       this.data.draftEditable && (!this.data.editingId || this.data.detailReady)
     );
   },
-  isStaleInit(epoch: number, owner: string, initId: number) {
+  initSessionState(epoch: number, owner: string, initId: number) {
     if (
       this.disposed ||
       epoch !== this.draftEpoch ||
       owner !== this.draftOwner ||
       initId !== this.initSeq
     )
-      return true;
+      return "stale" as const;
     const session = readSession();
-    if (session.status === "unavailable") {
+    if (session.status === "unavailable") return "unavailable" as const;
+    if (session.status !== "authenticated" || session.token !== owner)
+      return "changed" as const;
+    return "current" as const;
+  },
+  settleStaleInit(epoch: number, owner: string, initId: number) {
+    const state = this.initSessionState(epoch, owner, initId);
+    if (state === "current") return false;
+    if (state === "unavailable") {
       this.handleSessionUnavailable();
       return true;
     }
-    return session.status !== "authenticated" || session.token !== owner;
-  },
-  settleStaleInit(epoch: number, owner: string, initId: number) {
-    if (!this.isStaleInit(epoch, owner, initId)) return false;
-    if (this.disposed || initId !== this.initSeq) return true;
-    if (epoch !== this.draftEpoch || owner !== this.draftOwner) return true;
-    if (readSession().status === "unavailable") return true;
-    this.clearSession();
+    if (state === "changed") this.clearSession();
     return true;
   },
   async init(options: { preserveError?: boolean } = {}) {
@@ -296,9 +310,11 @@ definePage({
         ? {}
         : {
             error:
-              this.createUncertain && !this.data.editingId
-                ? "上次约局创建结果暂不确定，请先到「我的约局」核对是否已创建，避免重复创建。"
-                : "",
+              this.createdActiveId && this.data.navigationFailed
+                ? CREATE_NAVIGATION_FAILED_MESSAGE
+                : this.createUncertain && !this.data.editingId
+                  ? "上次约局创建结果暂不确定，请先到「我的约局」核对是否已创建，避免重复创建。"
+                  : "",
           }),
       ...(editing
         ? {
@@ -418,10 +434,16 @@ definePage({
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
     const id = this.data.editingId;
-    const isCurrent = () =>
-      this.data.editingId === id &&
-      requestId === this.detailRequestSeq &&
-      !this.isStaleInit(epoch, owner, initSequence);
+    const isCurrent = () => {
+      if (this.data.editingId !== id || requestId !== this.detailRequestSeq)
+        return false;
+      const state = this.initSessionState(epoch, owner, initSequence);
+      if (state === "unavailable") {
+        this.handleSessionUnavailable();
+        return false;
+      }
+      return state === "current";
+    };
     try {
       const { active } = await graphql(ActiveDocument, {
         id,
@@ -509,8 +531,42 @@ definePage({
     if (key === "content") this.setData({ content: e.detail.value });
     if (key === "maxPlayers") this.setData({ maxPlayers: e.detail.value });
   },
+  navigateToCreated(activeId: string) {
+    if (this.disposed || !activeId) return;
+    const navigationId = ++this.navigationSeq;
+    const epoch = this.draftEpoch;
+    const owner = this.draftOwner;
+    this.setData({ navigationFailed: false, error: "" });
+    const handleFailure = () => {
+      if (
+        this.disposed ||
+        navigationId !== this.navigationSeq ||
+        epoch !== this.draftEpoch ||
+        this.draftOwner !== owner ||
+        this.createdActiveId !== activeId
+      )
+        return;
+      this.setData({
+        navigationFailed: true,
+        error: CREATE_NAVIGATION_FAILED_MESSAGE,
+      });
+    };
+    try {
+      wx.redirectTo({
+        url: `/pages/active/index?id=${encodeURIComponent(activeId)}`,
+        fail: handleFailure,
+      });
+    } catch {
+      handleFailure();
+    }
+  },
+  retryNavigation() {
+    if (this.disposed || !this.createdActiveId || !this.data.navigationFailed)
+      return;
+    this.navigateToCreated(this.createdActiveId);
+  },
   submit() {
-    if (this.mutationPending || this.data.busy) return;
+    if (this.mutationPending || this.data.busy || this.createdActiveId) return;
     const session = readSession();
     if (session.status === "unavailable") {
       this.handleSessionUnavailable();
@@ -636,9 +692,9 @@ definePage({
       });
       if (isStale()) return;
       this.createUncertain = false;
-      wx.redirectTo({
-        url: `/pages/active/index?id=${encodeURIComponent(createActive.id)}`,
-      });
+      this.createdActiveId = createActive.id;
+      this.setData({ createCompleted: true, navigationFailed: false });
+      this.navigateToCreated(createActive.id);
     })()
       .catch((error: unknown) => {
         if (

@@ -150,12 +150,16 @@ type ActiveEditPage = {
     loginRequired: boolean;
     loginOpening: boolean;
     sessionUnavailable: boolean;
+    createCompleted: boolean;
+    navigationFailed: boolean;
   };
   disposed: boolean;
   detailLoaded: boolean;
   storesLoaded: boolean;
   draftOwner: string;
   draftEpoch: number;
+  createdActiveId: string;
+  mutationPending: boolean;
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
@@ -164,6 +168,7 @@ type ActiveEditPage = {
   retryDetail: () => void;
   relogin: () => void;
   retrySession: () => Promise<void> | undefined;
+  retryNavigation: () => void;
   setData: (patch: Record<string, unknown>) => void;
   pick: (e: {
     detail: { value: string };
@@ -264,6 +269,39 @@ function failSessionRead() {
 
 function restoreStorageRead() {
   wx.getStorageSync.mockImplementation((key: string) => storage.get(key) ?? "");
+}
+
+function setSessionReadPlan(plan: ("ok" | "fail")[]) {
+  const original = wx.getStorageSync.getMockImplementation() as
+    | ((key: string) => string)
+    | undefined;
+  let index = 0;
+  wx.getStorageSync.mockImplementation((key: string) => {
+    if (key === "diceshock-miniapp-session") {
+      const step = plan[index] ?? "ok";
+      index += 1;
+      if (step === "fail") throw new Error("transient session read failure");
+    }
+    return original ? original(key) : "";
+  });
+}
+
+function failSessionReadAfter(successes: number) {
+  const original = wx.getStorageSync.getMockImplementation() as
+    | ((key: string) => string)
+    | undefined;
+  let seen = 0;
+  let failed = false;
+  wx.getStorageSync.mockImplementation((key: string) => {
+    if (key === "diceshock-miniapp-session") {
+      seen += 1;
+      if (!failed && seen > successes) {
+        failed = true;
+        throw new Error("transient session read failure");
+      }
+    }
+    return original ? original(key) : "";
+  });
 }
 
 describe("active edit draft isolation", () => {
@@ -1659,9 +1697,9 @@ describe("active edit draft isolation", () => {
       data: { data: { createActive: { id: "new-active" } } },
     });
     await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(1));
-    expect(wx.redirectTo).toHaveBeenCalledWith({
-      url: "/pages/active/index?id=new-active",
-    });
+    expect(wx.redirectTo).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "/pages/active/index?id=new-active" }),
+    );
     expect(page.data.busy).toBe(false);
     page.onUnload();
   });
@@ -1804,9 +1842,9 @@ describe("active edit draft isolation", () => {
       data: { data: { createActive: { id: "new-active-b" } } },
     });
     await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(1));
-    expect(wx.redirectTo).toHaveBeenCalledWith({
-      url: "/pages/active/index?id=new-active-b",
-    });
+    expect(wx.redirectTo).toHaveBeenCalledWith(
+      expect.objectContaining({ url: "/pages/active/index?id=new-active-b" }),
+    );
     expect(page.data.busy).toBe(false);
     page.onUnload();
   });
@@ -1828,6 +1866,305 @@ describe("active edit draft isolation", () => {
     expect(page.data.editingId).toBe("");
     expect(page.data.detailReady).toBe(false);
     expect(page.data.error).toContain("登录已过期");
+    page.onUnload();
+  });
+
+  it("keeps a create draft and lock after one transient session read failure", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "保留中的创建草稿");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+
+    page.onShow();
+    failSessionReadAfter(1);
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.title).toBe("保留中的创建草稿");
+    expect(page.draftOwner).toBe("token-A");
+    expect(page.data.busy).toBe(true);
+    expect(page.mutationPending).toBe(true);
+    expect(page.data.loginRequired).toBe(false);
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    page.submit();
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(held.creates).toHaveLength(1);
+    expect(page.data.busy).toBe(true);
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "new-active" } } },
+    });
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(1));
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps an edit draft and lock after one transient session read failure", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    editField(page, "title", "保留中的编辑草稿");
+    page.submit();
+    await vi.waitFor(() => expect(held.updates).toHaveLength(1));
+
+    page.onShow();
+    failSessionReadAfter(1);
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.title).toBe("保留中的编辑草稿");
+    expect(page.draftOwner).toBe("token-A");
+    expect(page.data.busy).toBe(true);
+    expect(page.mutationPending).toBe(true);
+
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(held.updates).toHaveLength(1);
+    held.updates[0].success({
+      statusCode: 200,
+      data: { data: { updateActive: activeResponse.data.active } },
+    });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalledTimes(1));
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps the draft when stores finish loading with one transient session read failure", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "门店完成时保留");
+    page.onShow();
+    failSessionReadAfter(1);
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.title).toBe("门店完成时保留");
+    expect(page.draftOwner).toBe("token-A");
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps the draft when a detail success callback sees one transient read failure", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    held.active[0].success({ statusCode: 200, data: activeResponse });
+    failSessionReadAfter(1);
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.draftOwner).toBe("token-A");
+    expect(page.data.editingId).toBe("active-a");
+    expect(page.data.title).toBe("A 的旧约局");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.loginRequired).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps the draft when a detail failure callback sees one transient read failure", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    held.active[0].success({
+      statusCode: 500,
+      data: { message: "详情加载失败" },
+    });
+    failSessionReadAfter(1);
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.draftOwner).toBe("token-A");
+    expect(page.data.editingId).toBe("active-a");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.loginRequired).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps the draft through alternating readable, unreadable and readable snapshots", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "交错读取后的草稿");
+    setSessionReadPlan([
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "fail",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+    ]);
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.title).toBe("交错读取后的草稿");
+    expect(page.draftOwner).toBe("token-A");
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    expect(page.data.title).toBe("交错读取后的草稿");
+    expect(page.draftOwner).toBe("token-A");
+    page.onUnload();
+  });
+
+  it("keeps the created active after redirect failure and retries only navigation", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const redirects: { url: string; fail?: () => void }[] = [];
+    wx.redirectTo.mockImplementation(
+      (options: { url: string; fail?: () => void }) => {
+        redirects.push(options);
+      },
+    );
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "创建后导航失败");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "created-1" } } },
+    });
+    await vi.waitFor(() => expect(redirects).toHaveLength(1));
+    await vi.waitFor(() => expect(page.data.createCompleted).toBe(true));
+    expect(redirects[0].url).toBe("/pages/active/index?id=created-1");
+    page.submit();
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.creates).toHaveLength(1);
+
+    redirects[0].fail?.();
+    await vi.waitFor(() => expect(page.data.navigationFailed).toBe(true));
+    expect(page.data.error).toContain("已创建成功");
+    expect(page.data.error).not.toContain("不确定");
+    expect(page.data.busy).toBe(false);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.creates).toHaveLength(1);
+
+    wx.redirectTo.mockImplementation(() => {});
+    page.retryNavigation();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(2));
+    expect(wx.redirectTo.mock.calls[1]?.[0]).toMatchObject({
+      url: "/pages/active/index?id=created-1",
+    });
+    expect(page.data.navigationFailed).toBe(false);
+    expect(page.data.busy).toBe(false);
+    expect(held.creates).toHaveLength(1);
+    page.onUnload();
+  });
+
+  it("handles a synchronous redirect throw as a navigation failure", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    wx.redirectTo.mockImplementation(() => {
+      throw new Error("redirect threw");
+    });
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "同步跳转异常");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "created-1" } } },
+    });
+    await vi.waitFor(() => expect(page.data.navigationFailed).toBe(true));
+    expect(page.data.error).toContain("已创建成功");
+    expect(page.data.error).toContain("跳转失败");
+    expect(page.data.busy).toBe(false);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.creates).toHaveLength(1);
+    expect(wx.redirectTo).toHaveBeenCalledTimes(1);
+    page.onUnload();
+  });
+
+  it("ignores a late navigation failure callback after unload", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const redirects: { url: string; fail?: () => void }[] = [];
+    wx.redirectTo.mockImplementation(
+      (options: { url: string; fail?: () => void }) => {
+        redirects.push(options);
+      },
+    );
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "卸载后的跳转回调");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "created-1" } } },
+    });
+    await vi.waitFor(() => expect(redirects).toHaveLength(1));
+    const before = JSON.stringify(page.data);
+    page.onUnload();
+    expect(page.createdActiveId).toBe("");
+    redirects[0].fail?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(page.data)).toBe(before);
+  });
+
+  it("ignores a late navigation failure callback after an account switch", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const redirects: { url: string; fail?: () => void }[] = [];
+    wx.redirectTo.mockImplementation(
+      (options: { url: string; fail?: () => void }) => {
+        redirects.push(options);
+      },
+    );
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "切号后的跳转回调");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "created-1" } } },
+    });
+    await vi.waitFor(() => expect(redirects).toHaveLength(1));
+
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.createCompleted).toBe(false);
+    const before = JSON.stringify(page.data);
+    redirects[0].fail?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(page.data)).toBe(before);
+    expect(page.data.navigationFailed).toBe(false);
+    expect(page.data.error).toBe("");
     page.onUnload();
   });
 });

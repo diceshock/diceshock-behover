@@ -90,7 +90,7 @@ type GamesPage = {
   more: () => void | Promise<void>;
   inputSearch: (e: { detail: { value: string } }) => void;
   clearSearch: () => void;
-  search: () => void;
+  search: () => void | Promise<void>;
   pickPlayer: (e: { currentTarget: { dataset: { key: string } } }) => void;
   pickStore: (e: { currentTarget: { dataset: { id: string } } }) => void;
   open: (e: {
@@ -287,6 +287,17 @@ function respondStores(options: RequestOptions) {
   });
 }
 
+function respondStoreList(options: RequestOptions, ids: string[]) {
+  options.success({
+    statusCode: 200,
+    data: {
+      data: {
+        trpgStores: ids.map((id) => ({ id, name: `门店${id}` })),
+      },
+    },
+  });
+}
+
 function respondBoard(options: RequestOptions, names: string[]) {
   options.success({
     statusCode: 200,
@@ -336,6 +347,25 @@ async function startGamesWithHeldLoads(preferenceFailures = false) {
   await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(3));
   await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
   return { games, boardRequests };
+}
+
+async function loadGamesWithHeldStoreAndBoardRequests() {
+  const storeRequests: RequestOptions[] = [];
+  const boardRequests: RequestOptions[] = [];
+  wx.request.mockImplementation((options: RequestOptions) => {
+    const query = options.data.query ?? "";
+    if (query === StoresDocument.toString()) {
+      storeRequests.push(options);
+      return;
+    }
+    if (query === BoardGamesDocument.toString()) {
+      boardRequests.push(options);
+      return;
+    }
+    throw new Error("unexpected request");
+  });
+  const games = await loadGamesPage();
+  return { games, storeRequests, boardRequests };
 }
 
 function failPreferenceRead() {
@@ -881,5 +911,392 @@ describe("pending board game selection ownership", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(JSON.stringify(games.data)).toBe(before);
+  });
+
+  it("keeps the newest store list when two ensureStores requests resolve out of order", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const first = games.ensureStores();
+    const second = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], ["store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(boardRequests[0].data.variables?.input?.storeId).toBe("store-b");
+    expect(games.data.storeId).toBe("store-b");
+    respondBoard(boardRequests[0], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    respondStoreList(storeRequests[0], ["store-a"]);
+    await Promise.all([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.storeId).toBe("store-b");
+    expect(
+      (games.data.storeChips as { id: string }[]).map((store) => store.id),
+    ).toEqual(["store-b"]);
+    expect(boardNames(games)).toEqual(["B-only"]);
+    expect(boardRequests).toHaveLength(1);
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("keeps the new store when an older store list request fails", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const first = games.ensureStores();
+    const second = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], ["store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(boardRequests[0], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    storeRequests[0].success({
+      statusCode: 500,
+      data: { message: "旧门店列表失败" },
+    });
+    await Promise.all([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.storeId).toBe("store-b");
+    expect(boardNames(games)).toEqual(["B-only"]);
+    expect(boardRequests).toHaveLength(1);
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("clears the old inventory when stores change and the new store load fails", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const first = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], ["store-a", "store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(boardRequests[0].data.variables?.input?.storeId).toBe("store-a");
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+    await first;
+
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], ["store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(games.data.storeId).toBe("store-b");
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "B库存加载失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("B库存加载失败"));
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    expect(games.data.storeId).toBe("store-b");
+    await refresh;
+    games.onUnload();
+  });
+
+  it("clears the old inventory when the store list becomes empty", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const first = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], ["store-a"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    await first;
+
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], []);
+    await refresh;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.storeId).toBe("");
+    expect(games.data.storeChips).toEqual([]);
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    expect(games.data.busy).toBe(false);
+    expect(games.data.error).toBe("");
+    expect(boardRequests).toHaveLength(1);
+    games.onUnload();
+  });
+
+  it("keeps a user-picked store when an earlier store list refresh returns late", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], ["store-a", "store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(boardRequests[0], ["A-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-only"]));
+    await initial;
+    expect(games.data.storeChips).toHaveLength(2);
+
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    expect(games.data.storeId).toBe("store-b");
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.storeId).toBe("store-b");
+    respondStoreList(storeRequests[1], ["store-a"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.storeId).toBe("store-b");
+    expect(games.data.storeChips).toHaveLength(2);
+    respondBoard(boardRequests[1], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    expect(games.data.error).toBe("");
+    await refresh;
+    games.onUnload();
+  });
+
+  it("does not write store list success after unload", async () => {
+    saveToken("token-A");
+    const storeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      storeRequests.push(options),
+    );
+    const games = await loadGamesPage();
+    games.onLoad({});
+    const before = JSON.stringify(games.data);
+    const pending = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    games.onUnload();
+    respondStoreList(storeRequests[0], ["store-a"]);
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(games.data)).toBe(before);
+  });
+
+  it("does not write store list failure after unload", async () => {
+    saveToken("token-A");
+    const storeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      storeRequests.push(options),
+    );
+    const games = await loadGamesPage();
+    games.onLoad({});
+    const before = JSON.stringify(games.data);
+    const pending = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    games.onUnload();
+    storeRequests[0].success({
+      statusCode: 500,
+      data: { message: "门店列表失败" },
+    });
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(games.data)).toBe(before);
+  });
+
+  it("blocks load more during search debounce and starts the new search at offset zero", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+    games.inputSearch({ detail: { value: "新词" } });
+    expect(games.data.hasMore).toBe(false);
+    void games.more();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "新词",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["新词结果"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["新词结果"]));
+    games.onUnload();
+  });
+
+  it("discards in-flight load more after the search text changes", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.pagination?.offset).toBe(20);
+    games.inputSearch({ detail: { value: "新词" } });
+    expect(games.data.hasMore).toBe(false);
+    respondBoard(boardRequests[1], ["旧分页"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toHaveLength(20);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3), {
+      timeout: 1500,
+    });
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "新词",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[2], ["新词结果"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["新词结果"]));
+    games.onUnload();
+  });
+
+  it("uses the blended search and store conditions once after a debounce", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(boardRequests[0], ["A-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-only"]));
+    games.inputSearch({ detail: { value: "新词" } });
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-b",
+      searchWords: "新词",
+      numOfPlayers: undefined,
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["B-新词"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-新词"]));
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    expect(boardRequests).toHaveLength(2);
+    games.onUnload();
+  });
+
+  it("uses the blended search and player conditions once after a debounce", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(boardRequests[0], ["A-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-only"]));
+    games.inputSearch({ detail: { value: "新词" } });
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "新词",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["A-新词-4"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-新词-4"]));
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    expect(boardRequests).toHaveLength(2);
+    games.onUnload();
+  });
+
+  it("accepts only the final result after successive search changes", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(boardRequests[0], ["A-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-only"]));
+    games.inputSearch({ detail: { value: "a" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    games.inputSearch({ detail: { value: "ab" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3), {
+      timeout: 1500,
+    });
+    games.inputSearch({ detail: { value: "abc" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(4), {
+      timeout: 1500,
+    });
+    expect(
+      boardRequests
+        .slice(1, 4)
+        .map((request) => request.data.variables?.input?.searchWords),
+    ).toEqual(["a", "ab", "abc"]);
+    expect(
+      boardRequests
+        .slice(1, 4)
+        .map((request) => request.data.variables?.input?.pagination?.offset),
+    ).toEqual([0, 0, 0]);
+    respondBoard(boardRequests[1], ["旧-a"]);
+    respondBoard(boardRequests[2], ["旧-ab"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    respondBoard(boardRequests[3], ["最终-abc"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["最终-abc"]));
+    games.onUnload();
+  });
+
+  it("starts pagination from zero after clearing a search", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.inputSearch({ detail: { value: "词" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    respondBoard(
+      boardRequests[1],
+      Array.from({ length: 20 }, (_, index) => `词-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.clearSearch();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[2].data.variables?.input?.searchWords).toBeUndefined();
+    respondBoard(boardRequests[2], ["清空后"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["清空后"]));
+    games.onUnload();
+  });
+
+  it("still appends same-condition pages normally", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+    expect(games.data.busy).toBe(false);
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 20, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["A-20", "A-21"]);
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(22));
+    expect(boardNames(games).slice(-2)).toEqual(["A-20", "A-21"]);
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
+  });
+
+  it("does not write UI for in-flight pagination after unload", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    const before = JSON.stringify(games.data);
+    games.onUnload();
+    respondBoard(boardRequests[1], ["A-extra"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(games.data)).toBe(before);
+    void games.more();
+    expect(boardRequests).toHaveLength(2);
   });
 });
