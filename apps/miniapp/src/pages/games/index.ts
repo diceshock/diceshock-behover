@@ -161,7 +161,13 @@ definePage({
           ? stored
           : (chips[0]?.id ?? "");
       const storeChanged = storeId !== this.data.storeId;
-      const clearList = storeChanged || !storeId;
+      const currentListKey = listCriteriaKey(
+        storeId,
+        this.data.search.trim(),
+        this.data.player ? Number(this.data.player) : undefined,
+      );
+      const clearList =
+        storeChanged || !storeId || this.listQueryKey !== currentListKey;
       if (clearList) {
         this.loadSeq += 1;
         this.activeLoad = null;
@@ -223,7 +229,10 @@ definePage({
       ? Number(this.data.player)
       : undefined;
     const criteriaKey = listCriteriaKey(storeId, searchWords, numOfPlayers);
-    if (append && this.listQueryKey !== criteriaKey) return Promise.resolve();
+    if (append) {
+      if (this.searchTimer || !this.data.hasMore) return Promise.resolve();
+      if (this.listQueryKey !== criteriaKey) return Promise.resolve();
+    }
     const offset = append ? this.data.games.length : 0;
     const key = JSON.stringify({ criteriaKey, offset, limit: 20 });
     if (this.activeLoad?.key === key) return this.activeLoad.promise;
@@ -306,7 +315,7 @@ definePage({
     void this.load(false);
   },
   more() {
-    if (this.disposed || this.searchTimer) return;
+    if (this.disposed || this.searchTimer || !this.data.hasMore) return;
     if (!this.data.storeId) return;
     const criteriaKey = listCriteriaKey(
       this.data.storeId,

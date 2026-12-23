@@ -6,6 +6,7 @@ import {
   auth,
   expireSession,
   graphql,
+  graphqlWithSession,
   onSessionExpired,
   qrConfirm,
   saveToken,
@@ -767,6 +768,75 @@ describe("miniapp client", () => {
       expect(token()).toBe("new-token");
     } finally {
       off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("returns a session-bound GraphQL result with an unavailable proof when its success read fails", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.setStorageSync.mockImplementation((_key, value) => {
+      stored = String(value);
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    try {
+      const result = graphqlWithSession(documents.StoresDocument);
+      readable = false;
+      pending[0].success({
+        statusCode: 200,
+        data: { data: { trpgStores: [] } },
+      });
+      const resolved = await result;
+      expect(resolved.data).toEqual({ trpgStores: [] });
+      expect(resolved.session).toMatchObject({
+        token: "old-token",
+        status: "unavailable",
+      });
+      expect(typeof resolved.session.version).toBe("number");
+      expect(token()).toBe("");
+      readable = true;
+      saveToken("token");
+      expect(token()).toBe("token");
+    } finally {
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("rejects a session-bound GraphQL result after a newer login changes the session", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.setStorageSync.mockImplementation((_key, value) => {
+      stored = String(value);
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    try {
+      const result = graphqlWithSession(documents.StoresDocument);
+      saveToken("token-B");
+      readable = false;
+      pending[0].success({
+        statusCode: 200,
+        data: { data: { trpgStores: [] } },
+      });
+      await expect(result).rejects.toThrow("登录已过期");
+      readable = true;
+      expect(token()).toBe("token-B");
+    } finally {
       wx.getStorageSync.mockReturnValue("token");
       wx.setStorageSync.mockImplementation(() => {});
       wx.removeStorageSync.mockImplementation(() => {});

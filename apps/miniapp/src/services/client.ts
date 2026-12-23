@@ -48,6 +48,19 @@ export type SessionRead = {
   token: string;
 };
 
+export type SessionBoundState = "current" | "unavailable" | "changed";
+
+type SessionProof = {
+  token: string;
+  version: number;
+  status: "current" | "unavailable";
+};
+
+type RequestOutcome<T> = {
+  body: T;
+  session: SessionProof | null;
+};
+
 function readStoredToken():
   | { readable: true; value: string }
   | { readable: false } {
@@ -181,10 +194,20 @@ function sessionRequestStillCurrent(
   sessionToken: string,
   requestSessionVersion: number,
 ): boolean {
-  if (!sessionToken || requestSessionVersion !== sessionVersion) return false;
+  return sessionBoundState(sessionToken, requestSessionVersion) !== "changed";
+}
+
+export function sessionBoundState(
+  sessionToken: string,
+  requestSessionVersion: number,
+): SessionBoundState {
+  if (!sessionToken || requestSessionVersion !== sessionVersion)
+    return "changed";
   const session = readSession();
-  if (session.status === "unavailable") return true;
-  return session.status === "authenticated" && session.token === sessionToken;
+  if (session.status === "unavailable") return "unavailable";
+  return session.status === "authenticated" && session.token === sessionToken
+    ? "current"
+    : "changed";
 }
 
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
@@ -238,7 +261,11 @@ export function uploadAvatar(filePath: string): Promise<string> {
   );
 }
 
-function request<T>(path: string, data: object): Promise<T> {
+function requestOutcome<T>(
+  path: string,
+  data: object,
+  allowUnavailableSession = false,
+): Promise<RequestOutcome<T>> {
   const establishesSession =
     path === "/api/miniapp/login" || path === "/api/miniapp/verify";
   const session = readSession();
@@ -298,7 +325,7 @@ function request<T>(path: string, data: object): Promise<T> {
           if (path === "/api/miniapp/logout" && status === 204) {
             const rejection = sessionRejection(sessionToken);
             if (rejection) return reject(new Error(rejection));
-            return resolve({} as T);
+            return resolve({ body: {} as T, session: null });
           }
           if (
             !body ||
@@ -326,10 +353,26 @@ function request<T>(path: string, data: object): Promise<T> {
               return reject(new Error("服务端返回异常，请稍后重试"));
           }
           if (!establishesSession) {
+            if (allowUnavailableSession && sessionToken) {
+              const state = sessionBoundState(
+                sessionToken,
+                requestSessionVersion,
+              );
+              if (state === "changed")
+                return reject(new Error("登录已过期，请重新登录"));
+              return resolve({
+                body: body as T,
+                session: {
+                  token: sessionToken,
+                  version: requestSessionVersion,
+                  status: state,
+                },
+              });
+            }
             const rejection = sessionRejection(sessionToken);
             if (rejection) return reject(new Error(rejection));
           }
-          resolve(body as T);
+          resolve({ body: body as T, session: null });
         } catch {
           reject(new Error("服务端返回异常，请稍后重试"));
         }
@@ -337,6 +380,10 @@ function request<T>(path: string, data: object): Promise<T> {
       fail: () => reject(new Error("网络连接失败，请重试")),
     }),
   );
+}
+
+function request<T>(path: string, data: object): Promise<T> {
+  return requestOutcome<T>(path, data).then((result) => result.body);
 }
 
 export async function graphql<TResult, TVariables>(
@@ -350,6 +397,29 @@ export async function graphql<TResult, TVariables>(
     variables: variables ?? {},
   });
   return body.data;
+}
+
+export type SessionBoundGraphqlResult<TResult> = {
+  data: TResult;
+  session: SessionProof;
+};
+
+export async function graphqlWithSession<TResult, TVariables>(
+  document: TypedDocumentString<TResult, TVariables>,
+  ...[variables]: TVariables extends Record<string, never>
+    ? []
+    : [variables: TVariables]
+): Promise<SessionBoundGraphqlResult<TResult>> {
+  const result = await requestOutcome<{ data: TResult }>(
+    "/graphql",
+    {
+      query: document.toString(),
+      variables: variables ?? {},
+    },
+    true,
+  );
+  if (!result.session) throw new Error("登录已过期，请重新登录");
+  return { data: result.body.data, session: result.session };
 }
 
 export interface AuthResult {

@@ -30,6 +30,7 @@ const { wx, Page } = vi.hoisted(() => {
     navigateTo: vi.fn(),
     navigateBack: vi.fn(),
     redirectTo: vi.fn(),
+    stopPullDownRefresh: vi.fn(),
   };
   const Page = vi.fn();
   Object.assign(
@@ -84,6 +85,7 @@ type GamesPage = {
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
+  onPullDownRefresh: () => void;
   ensureStores: () => Promise<void>;
   setData: (patch: Record<string, unknown>) => void;
   load: (append: boolean) => Promise<void>;
@@ -737,13 +739,16 @@ describe("pending board game selection ownership", () => {
 
   it("does not append an old store's load-more result to the new store", async () => {
     const { games, boardRequests } = await startGamesWithHeldLoads();
-    respondBoard(boardRequests[0], ["A-page-1"]);
-    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-page-1"]));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-page-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
     void games.more();
     await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
     expect(boardRequests[1].data.variables?.input).toMatchObject({
       storeId: "store-a",
-      pagination: { offset: 1, limit: 20 },
+      pagination: { offset: 20, limit: 20 },
     });
     games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
     await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
@@ -1298,5 +1303,160 @@ describe("pending board game selection ownership", () => {
     expect(JSON.stringify(games.data)).toBe(before);
     void games.more();
     expect(boardRequests).toHaveLength(2);
+  });
+
+  it("clears the old inventory when a debounced search is refreshed by onShow and the new query fails", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+    games.inputSearch({ detail: { value: "z" } });
+    expect(games.data.hasMore).toBe(false);
+    games.onShow();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "z",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "新搜索失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("新搜索失败"));
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    expect(games.data.busy).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(boardRequests).toHaveLength(2);
+    games.onUnload();
+  });
+
+  it("reloads a pending debounced search on pull-down refresh with offset zero", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.inputSearch({ detail: { value: "z" } });
+    games.onPullDownRefresh();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "z",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(games.data.games).toEqual([]);
+    respondBoard(boardRequests[1], ["Z-result"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Z-result"]));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(boardRequests).toHaveLength(2);
+    games.onUnload();
+  });
+
+  it("accepts another search input during a store-refresh query for an earlier keyword", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.inputSearch({ detail: { value: "z" } });
+    games.onShow();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(games.data.games).toEqual([]);
+    games.inputSearch({ detail: { value: "zz" } });
+    expect(games.data.hasMore).toBe(false);
+    respondBoard(boardRequests[1], ["旧-z"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3), {
+      timeout: 1500,
+    });
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "zz",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[2], ["新-zz"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["新-zz"]));
+    games.onUnload();
+  });
+
+  it("blocks direct load(true) for an in-flight whitespace-only search change", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.inputSearch({ detail: { value: "   " } });
+    expect(games.data.hasMore).toBe(false);
+    await games.load(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[1].data.variables?.input?.searchWords).toBeUndefined();
+    respondBoard(boardRequests[1], ["空格刷新"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["空格刷新"]));
+    games.onUnload();
+  });
+
+  it("blocks direct load(true) when the search text quickly returns to the old keyword", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.inputSearch({ detail: { value: "z" } });
+    games.inputSearch({ detail: { value: "" } });
+    expect(games.data.hasMore).toBe(false);
+    await games.load(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(1);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[1].data.variables?.input?.searchWords).toBeUndefined();
+    respondBoard(boardRequests[1], ["重新搜索"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["重新搜索"]));
+    games.onUnload();
+  });
+
+  it("clears a list owned by another player condition during a same-store refresh", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.setData({ player: "4" });
+    games.onShow();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
   });
 });

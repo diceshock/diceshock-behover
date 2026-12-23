@@ -7,8 +7,10 @@ import {
 import {
   currentSessionMarker,
   graphql,
+  graphqlWithSession,
   readSession,
   SESSION_UNAVAILABLE_MESSAGE,
+  sessionBoundState,
 } from "../../services/client";
 import { definePage } from "../../utils/page";
 
@@ -102,6 +104,9 @@ definePage({
   mutationPending: false,
   createUncertain: false,
   createdActiveId: "",
+  createdSessionToken: "",
+  createdSessionVersion: 0,
+  navigationDeferred: false,
   navigationSeq: 0,
   pickFlowId: "",
   routePrefill: null as RoutePrefill | null,
@@ -129,6 +134,9 @@ definePage({
   },
   onUnload() {
     this.createdActiveId = "";
+    this.createdSessionToken = "";
+    this.createdSessionVersion = 0;
+    this.navigationDeferred = false;
     this.navigationSeq += 1;
     this.createUncertain = false;
     removePendingPick();
@@ -146,6 +154,9 @@ definePage({
     this.createUncertain = false;
     this.navigationSeq += 1;
     this.createdActiveId = "";
+    this.createdSessionToken = "";
+    this.createdSessionVersion = 0;
+    this.navigationDeferred = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.draftOwner = "";
@@ -194,6 +205,10 @@ definePage({
   },
   handleSessionUnavailable() {
     if (this.disposed) return;
+    if (this.createdActiveId) {
+      this.handleCreatedSessionUnavailable();
+      return;
+    }
     if (this.mutationPending && !this.data.editingId)
       this.createUncertain = true;
     const uncertain =
@@ -208,6 +223,48 @@ definePage({
         : SESSION_UNAVAILABLE_MESSAGE,
       detailLoading: false,
     });
+  },
+  handleCreatedSessionUnavailable() {
+    if (this.disposed || !this.createdActiveId) return;
+    this.navigationDeferred = true;
+    this.setData({
+      draftEditable: false,
+      loginRequired: false,
+      loginOpening: false,
+      sessionUnavailable: true,
+      navigationFailed: false,
+      error: "约局已创建成功，但登录状态暂时无法读取，请恢复后重试进入约局。",
+      detailLoading: false,
+    });
+  },
+  createdSessionState() {
+    if (
+      !this.createdActiveId ||
+      !this.createdSessionToken ||
+      this.draftOwner !== this.createdSessionToken
+    )
+      return "changed" as const;
+    return sessionBoundState(
+      this.createdSessionToken,
+      this.createdSessionVersion,
+    );
+  },
+  clearCreatedState() {
+    this.createdActiveId = "";
+    this.createdSessionToken = "";
+    this.createdSessionVersion = 0;
+    this.navigationDeferred = false;
+    this.navigationSeq += 1;
+    if (this.disposed) return;
+    this.setData({ createCompleted: false, navigationFailed: false });
+  },
+  invalidateChangedCreation() {
+    if (this.disposed) return;
+    if (this.draftOwner === this.createdSessionToken) {
+      this.clearSession();
+      return;
+    }
+    this.clearCreatedState();
   },
   retrySession() {
     if (this.disposed) return;
@@ -298,6 +355,17 @@ definePage({
       }
       this.draftOwner = sessionToken;
       this.hadOwner = true;
+    }
+    if (this.createdActiveId) {
+      this.setData({
+        sessionUnavailable: false,
+        loginRequired: false,
+        loginOpening: false,
+      });
+      if (this.navigationDeferred || this.data.navigationFailed) {
+        this.navigateToCreated(this.createdActiveId);
+      }
+      return;
     }
     const epoch = this.draftEpoch;
     const editing = !!this.data.editingId && !this.detailLoaded;
@@ -531,12 +599,55 @@ definePage({
     if (key === "content") this.setData({ content: e.detail.value });
     if (key === "maxPlayers") this.setData({ maxPlayers: e.detail.value });
   },
+  handleCreatedActive(
+    activeId: string,
+    sessionToken: string,
+    sessionVersion: number,
+    epoch: number,
+    owner: string,
+  ) {
+    if (this.disposed || epoch !== this.draftEpoch || this.draftOwner !== owner)
+      return;
+    if (sessionToken !== owner) {
+      this.clearSession();
+      return;
+    }
+    const state = sessionBoundState(sessionToken, sessionVersion);
+    if (state === "changed") {
+      this.clearSession();
+      return;
+    }
+    this.createUncertain = false;
+    this.createdActiveId = activeId;
+    this.createdSessionToken = sessionToken;
+    this.createdSessionVersion = sessionVersion;
+    this.setData({ createCompleted: true, navigationFailed: false });
+    if (state === "unavailable") {
+      this.handleCreatedSessionUnavailable();
+      return;
+    }
+    this.navigateToCreated(activeId);
+  },
   navigateToCreated(activeId: string) {
-    if (this.disposed || !activeId) return;
+    if (this.disposed || !activeId || activeId !== this.createdActiveId) return;
+    const sessionState = this.createdSessionState();
+    if (sessionState === "changed") {
+      this.invalidateChangedCreation();
+      return;
+    }
+    if (sessionState === "unavailable") {
+      this.handleCreatedSessionUnavailable();
+      return;
+    }
     const navigationId = ++this.navigationSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
-    this.setData({ navigationFailed: false, error: "" });
+    this.navigationDeferred = false;
+    this.setData({
+      navigationFailed: false,
+      sessionUnavailable: false,
+      error: "",
+    });
     const handleFailure = () => {
       if (
         this.disposed ||
@@ -546,6 +657,15 @@ definePage({
         this.createdActiveId !== activeId
       )
         return;
+      const failureState = this.createdSessionState();
+      if (failureState === "unavailable") {
+        this.handleCreatedSessionUnavailable();
+        return;
+      }
+      if (failureState === "changed") {
+        this.invalidateChangedCreation();
+        return;
+      }
       this.setData({
         navigationFailed: true,
         error: CREATE_NAVIGATION_FAILED_MESSAGE,
@@ -561,8 +681,13 @@ definePage({
     }
   },
   retryNavigation() {
-    if (this.disposed || !this.createdActiveId || !this.data.navigationFailed)
+    if (this.disposed || !this.createdActiveId) return;
+    if (!this.data.navigationFailed && !this.navigationDeferred) {
+      const state = this.createdSessionState();
+      if (state === "unavailable") this.handleCreatedSessionUnavailable();
+      else if (state === "changed") this.invalidateChangedCreation();
       return;
+    }
     this.navigateToCreated(this.createdActiveId);
   },
   submit() {
@@ -677,7 +802,7 @@ definePage({
         wx.navigateBack();
         return;
       }
-      const { createActive } = await graphql(CreateActiveDocument, {
+      const { data, session } = await graphqlWithSession(CreateActiveDocument, {
         input: {
           title,
           kind,
@@ -690,11 +815,13 @@ definePage({
           content: content || undefined,
         },
       });
-      if (isStale()) return;
-      this.createUncertain = false;
-      this.createdActiveId = createActive.id;
-      this.setData({ createCompleted: true, navigationFailed: false });
-      this.navigateToCreated(createActive.id);
+      this.handleCreatedActive(
+        data.createActive.id,
+        session.token,
+        session.version,
+        epoch,
+        owner,
+      );
     })()
       .catch((error: unknown) => {
         if (
@@ -717,7 +844,18 @@ definePage({
         if (mutationId !== this.mutationSeq) return;
         this.mutationPending = false;
         if (this.disposed) return;
-        if (readSession().status === "unavailable") {
+        if (this.createdActiveId) {
+          if (this.navigationDeferred) {
+            this.navigateToCreated(this.createdActiveId);
+          } else {
+            const state = this.createdSessionState();
+            if (state === "unavailable") {
+              this.handleCreatedSessionUnavailable();
+            } else if (state === "changed") {
+              this.invalidateChangedCreation();
+            }
+          }
+        } else if (readSession().status === "unavailable") {
           this.handleSessionUnavailable();
         }
         this.setData({ busy: false });
