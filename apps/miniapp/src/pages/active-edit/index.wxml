@@ -7,7 +7,7 @@
   </view>
   <view wx:if="{{sessionUnavailable}}" class="error" role="alert">
     {{error || '登录状态暂时无法读取，请稍后重试'}}
-    <button class="chip" bindtap="retrySession" disabled="{{busy}}">重试</button>
+    <button class="chip" bindtap="retrySession">重试</button>
   </view>
   <view wx:if="{{loginRequired}}" class="card">
     <view class="muted">请先登录后继续填写约局草稿。</view>

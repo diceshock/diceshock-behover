@@ -94,6 +94,9 @@ definePage({
   initSeq: 0,
   storesRequestSeq: 0,
   detailRequestSeq: 0,
+  mutationSeq: 0,
+  mutationPending: false,
+  createUncertain: false,
   pickFlowId: "",
   routePrefill: null as RoutePrefill | null,
   onLoad(options: Record<string, string | undefined>) {
@@ -129,6 +132,9 @@ definePage({
     this.draftEpoch += 1;
     this.storesRequestSeq += 1;
     this.detailRequestSeq += 1;
+    this.mutationSeq += 1;
+    this.mutationPending = false;
+    this.createUncertain = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.draftOwner = "";
@@ -175,14 +181,19 @@ definePage({
   },
   handleSessionUnavailable() {
     if (this.disposed) return;
+    if (this.mutationPending && !this.data.editingId)
+      this.createUncertain = true;
+    const uncertain =
+      this.createUncertain || (this.mutationPending && !this.data.editingId);
     this.setData({
       draftEditable: false,
       loginRequired: false,
       loginOpening: false,
       sessionUnavailable: true,
-      error: SESSION_UNAVAILABLE_MESSAGE,
+      error: uncertain
+        ? `${SESSION_UNAVAILABLE_MESSAGE} 若创建请求已提交，请先到「我的约局」核对是否已创建，避免重复创建。`
+        : SESSION_UNAVAILABLE_MESSAGE,
       detailLoading: false,
-      busy: false,
     });
   },
   retrySession() {
@@ -208,6 +219,14 @@ definePage({
       return true;
     }
     return session.status !== "authenticated" || session.token !== owner;
+  },
+  settleStaleInit(epoch: number, owner: string, initId: number) {
+    if (!this.isStaleInit(epoch, owner, initId)) return false;
+    if (this.disposed || initId !== this.initSeq) return true;
+    if (epoch !== this.draftEpoch || owner !== this.draftOwner) return true;
+    if (readSession().status === "unavailable") return true;
+    this.clearSession();
+    return true;
   },
   async init(options: { preserveError?: boolean } = {}) {
     const initId = ++this.initSeq;
@@ -273,7 +292,14 @@ definePage({
       loginRequired: false,
       loginOpening: false,
       sessionUnavailable: false,
-      ...(options.preserveError ? {} : { error: "" }),
+      ...(options.preserveError
+        ? {}
+        : {
+            error:
+              this.createUncertain && !this.data.editingId
+                ? "上次约局创建结果暂不确定，请先到「我的约局」核对是否已创建，避免重复创建。"
+                : "",
+          }),
       ...(editing
         ? {
             detailLoading: true,
@@ -286,10 +312,13 @@ definePage({
     if (this.canEditDraft()) this.takePickedGame();
     try {
       await this.loadStores();
-      if (this.isStaleInit(epoch, sessionToken, initId)) return;
-      if (editing) await this.loadActive(initId);
+      if (this.settleStaleInit(epoch, sessionToken, initId)) return;
+      if (editing) {
+        await this.loadActive(initId);
+        if (this.settleStaleInit(epoch, sessionToken, initId)) return;
+      }
     } catch (error) {
-      if (this.isStaleInit(epoch, sessionToken, initId)) return;
+      if (this.settleStaleInit(epoch, sessionToken, initId)) return;
       const message =
         (error instanceof Error && error.message) || "加载失败，请重试";
       this.setData({
@@ -481,7 +510,7 @@ definePage({
     if (key === "maxPlayers") this.setData({ maxPlayers: e.detail.value });
   },
   submit() {
-    if (this.data.busy) return;
+    if (this.mutationPending || this.data.busy) return;
     const session = readSession();
     if (session.status === "unavailable") {
       this.handleSessionUnavailable();
@@ -569,6 +598,9 @@ definePage({
       const current = readSession();
       return current.status !== "authenticated" || current.token !== owner;
     };
+    if (!editingId) this.createUncertain = false;
+    this.mutationPending = true;
+    const mutationId = ++this.mutationSeq;
     this.setData({ busy: true, error: "" });
     void (async () => {
       if (editingId) {
@@ -585,6 +617,7 @@ definePage({
           },
         });
         if (isStale()) return;
+        if (!editingId) this.createUncertain = false;
         wx.navigateBack();
         return;
       }
@@ -602,27 +635,34 @@ definePage({
         },
       });
       if (isStale()) return;
+      this.createUncertain = false;
       wx.redirectTo({
         url: `/pages/active/index?id=${encodeURIComponent(createActive.id)}`,
       });
     })()
       .catch((error: unknown) => {
+        if (
+          !editingId &&
+          !this.disposed &&
+          epoch === this.draftEpoch &&
+          this.draftOwner === owner
+        )
+          this.createUncertain = true;
         if (isStale()) return;
+        const message =
+          (error instanceof Error && error.message) || "操作失败，请重试";
         this.setData({
-          error:
-            (error instanceof Error && error.message) || "操作失败，请重试",
+          error: editingId
+            ? message
+            : `${message} 请先到「我的约局」核对是否已创建，避免重复提交。`,
         });
       })
       .finally(() => {
-        if (
-          this.disposed ||
-          epoch !== this.draftEpoch ||
-          this.draftOwner !== owner
-        )
-          return;
+        if (mutationId !== this.mutationSeq) return;
+        this.mutationPending = false;
+        if (this.disposed) return;
         if (readSession().status === "unavailable") {
           this.handleSessionUnavailable();
-          return;
         }
         this.setData({ busy: false });
       });

@@ -11,6 +11,7 @@ type RequestOptions = {
   url: string;
   header?: Record<string, string>;
   data: { query?: string; variables?: Record<string, unknown> };
+  fail?: () => void;
   success: (result: { statusCode: number; data: unknown }) => void;
 };
 
@@ -226,6 +227,24 @@ function holdStoresAndActive() {
     respond(options);
   });
   return { stores, active };
+}
+
+function holdMutations() {
+  const creates: RequestOptions[] = [];
+  const updates: RequestOptions[] = [];
+  wx.request.mockImplementation((options: RequestOptions) => {
+    requests.push(options);
+    if (options.data.query === CreateActiveDocument.toString()) {
+      creates.push(options);
+      return;
+    }
+    if (options.data.query === UpdateActiveDocument.toString()) {
+      updates.push(options);
+      return;
+    }
+    respond(options);
+  });
+  return { creates, updates };
 }
 
 function editField(page: ActiveEditPage, key: string, value: string) {
@@ -1601,6 +1620,214 @@ describe("active edit draft isolation", () => {
       (request) => request.data.query === CreateActiveDocument.toString(),
     );
     expect(create?.header?.Authorization).toBe("Bearer token-B");
+    page.onUnload();
+  });
+
+  it("keeps one create mutation in flight across cache unavailability and session retry", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "唯一创建");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    failSessionRead();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.busy).toBe(true);
+    page.onShow();
+    page.onShow();
+    expect(page.data.busy).toBe(true);
+
+    restoreStorageRead();
+    void page.retrySession();
+    void page.retrySession();
+    void page.retrySession();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.busy).toBe(true);
+    page.submit();
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.creates).toHaveLength(1);
+
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "new-active" } } },
+    });
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(1));
+    expect(wx.redirectTo).toHaveBeenCalledWith({
+      url: "/pages/active/index?id=new-active",
+    });
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps one edit mutation in flight across cache unavailability and session retry", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    editField(page, "title", "编辑中的标题");
+    page.submit();
+    await vi.waitFor(() => expect(held.updates).toHaveLength(1));
+    failSessionRead();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.busy).toBe(true);
+    restoreStorageRead();
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.title).toBe("编辑中的标题");
+    expect(page.data.busy).toBe(true);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.updates).toHaveLength(1);
+
+    held.updates[0].success({
+      statusCode: 200,
+      data: { data: { updateActive: activeResponse.data.active } },
+    });
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalledTimes(1));
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("keeps create guidance when the original request fails after cache recovery", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "失败后核对");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    failSessionRead();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    restoreStorageRead();
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    held.creates[0].success({
+      statusCode: 500,
+      data: { message: "创建服务失败" },
+    });
+    await vi.waitFor(() => expect(page.data.error).toContain("创建服务失败"));
+    expect(page.data.error).toContain("我的约局");
+    expect(page.data.busy).toBe(false);
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+    expect(held.creates).toHaveLength(1);
+
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(2));
+    held.creates[1].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "new-active-2" } } },
+    });
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    page.onUnload();
+  });
+
+  it("releases the lock after a create timeout with My Actives guidance and no automatic replay", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "超时后的核对");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+    failSessionRead();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    restoreStorageRead();
+    void page.retrySession();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(false));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(held.creates[0].fail).toBeTypeOf("function");
+    held.creates[0].fail?.();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toContain("我的约局");
+    expect(page.data.busy).toBe(false);
+    expect(held.creates).toHaveLength(1);
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(held.creates).toHaveLength(1);
+    page.onUnload();
+  });
+
+  it("does not let an old create response clear a new account's submission lock", async () => {
+    saveToken("token-A");
+    const held = holdMutations();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 创建等待");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(1));
+
+    expireSession();
+    expect(page.data.busy).toBe(false);
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "B 新约局");
+    page.submit();
+    await vi.waitFor(() => expect(held.creates).toHaveLength(2));
+    expect(page.data.busy).toBe(true);
+
+    held.creates[0].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "old-active" } } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.busy).toBe(true);
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(held.creates).toHaveLength(2);
+
+    held.creates[1].success({
+      statusCode: 200,
+      data: { data: { createActive: { id: "new-active-b" } } },
+    });
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalledTimes(1));
+    expect(wx.redirectTo).toHaveBeenCalledWith({
+      url: "/pages/active/index?id=new-active-b",
+    });
+    expect(page.data.busy).toBe(false);
+    page.onUnload();
+  });
+
+  it("clears the old draft and ends loading when the session is replaced without an onShow", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    saveToken("token-B");
+    held.active[0].success({ statusCode: 200, data: activeResponse });
+    await vi.waitFor(() => expect(page.data.detailLoading).toBe(false));
+    expect(page.draftOwner).toBe("");
+    expect(page.data.title).toBe("");
+    expect(page.data.editingId).toBe("");
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.error).toContain("登录已过期");
     page.onUnload();
   });
 });

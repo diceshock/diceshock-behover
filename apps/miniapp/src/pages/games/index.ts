@@ -103,6 +103,12 @@ definePage({
   },
   pickSource: "",
   searchTimer: null as ReturnType<typeof setTimeout> | null,
+  loadSeq: 0,
+  activeLoad: null as {
+    key: string;
+    requestId: number;
+    promise: Promise<void>;
+  } | null,
   onLoad(options: Record<string, string | undefined>) {
     const stored = readStorePreference();
     this.pickSource = options.pickSource ?? "";
@@ -113,6 +119,14 @@ definePage({
   },
   onShow() {
     void this.ensureStores();
+  },
+  onUnload() {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    this.loadSeq += 1;
+    this.activeLoad = null;
   },
   clearSession() {
     this.pickSource = "";
@@ -148,14 +162,17 @@ definePage({
     if (!storeId || storeId === this.data.storeId) return;
     writeStorePreference(storeId);
     this.setData({ storeId, games: [] });
-    this.load(false);
+    void this.load(false);
   },
   onPullDownRefresh() {
-    this.ensureStores().finally(() => wx.stopPullDownRefresh());
+    this.ensureStores().finally(() => {
+      if (!this.disposed) wx.stopPullDownRefresh();
+    });
   },
   onCoverError(
     e: WechatMiniprogram.TouchEvent<object, object, { id: string }>,
   ) {
+    if (this.disposed) return;
     const id = e.currentTarget.dataset.id;
     this.setData({
       games: this.data.games.map((game) =>
@@ -167,43 +184,79 @@ definePage({
     return { title: "骰子奇兵桌游库", path: "/pages/games/index" };
   },
   load(append: boolean) {
-    if (!this.data.storeId) return Promise.resolve();
-    return this.run(async () => {
-      const previous = append ? this.data.games : [];
-      const { ownedBoardGames } = await graphql(BoardGamesDocument, {
-        input: {
-          searchWords: this.data.search.trim() || undefined,
-          numOfPlayers: this.data.player ? Number(this.data.player) : undefined,
-          storeId: this.data.storeId || undefined,
-          pagination: { offset: previous.length, limit: 20 },
-        },
-      });
-      if (!this.disposed)
+    if (this.disposed) return Promise.resolve();
+    const storeId = this.data.storeId;
+    if (!storeId) return Promise.resolve();
+    const searchWords = this.data.search.trim();
+    const numOfPlayers = this.data.player
+      ? Number(this.data.player)
+      : undefined;
+    const offset = append ? this.data.games.length : 0;
+    const key = JSON.stringify({
+      storeId,
+      searchWords,
+      numOfPlayers,
+      offset,
+      limit: 20,
+    });
+    if (this.activeLoad?.key === key) return this.activeLoad.promise;
+    const requestId = ++this.loadSeq;
+    const previous = append ? [...this.data.games] : [];
+    const promise = (async () => {
+      this.setData({ busy: true, error: "" });
+      try {
+        const { ownedBoardGames } = await graphql(BoardGamesDocument, {
+          input: {
+            searchWords: searchWords || undefined,
+            numOfPlayers,
+            storeId: storeId || undefined,
+            pagination: { offset, limit: 20 },
+          },
+        });
+        if (this.disposed || requestId !== this.loadSeq) return;
         this.setData({
           games: [...previous, ...ownedBoardGames.map(toCard)],
           hasMore: ownedBoardGames.length === 20,
+          busy: false,
+          error: "",
         });
-    });
+      } catch (error) {
+        if (this.disposed || requestId !== this.loadSeq) return;
+        this.setData({
+          busy: false,
+          error: error instanceof Error ? error.message : "桌游加载失败",
+        });
+      } finally {
+        if (this.activeLoad?.requestId === requestId) this.activeLoad = null;
+      }
+    })();
+    this.activeLoad = { key, requestId, promise };
+    return promise;
   },
   inputSearch(e: WechatMiniprogram.Input) {
+    if (this.disposed) return;
     this.setData({ search: e.detail.value });
     if (this.searchTimer) clearTimeout(this.searchTimer);
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null;
+      if (this.disposed) return;
       this.search();
     }, 350);
   },
   search() {
-    if (!this.data.storeId) return;
+    if (this.disposed || !this.data.storeId) return Promise.resolve();
     this.setData({ games: [] });
-    this.load(false);
+    return this.load(false);
   },
   clearSearch() {
+    if (this.disposed) return;
     if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
     this.setData({ search: "" });
-    this.search();
+    void this.search();
   },
   pickPlayer(e: WechatMiniprogram.TouchEvent<object, object, { key: string }>) {
+    if (this.disposed) return;
     const player = (e.currentTarget.dataset.key ?? "") as
       | ""
       | "2"
@@ -213,10 +266,11 @@ definePage({
       | "6";
     if (player === this.data.player) return;
     this.setData({ player, games: [] });
-    this.load(false);
+    void this.load(false);
   },
   more() {
-    this.run(() => this.load(true));
+    if (this.disposed) return;
+    return this.load(true);
   },
   open(
     e: WechatMiniprogram.TouchEvent<

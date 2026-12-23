@@ -37,6 +37,7 @@ function parseResponseBody(data: unknown): Record<string, unknown> | null {
 let invalidatedToken: string | null = null;
 let invalidatedWhileUnreadable = false;
 let loginAttemptSeq = 0;
+let sessionVersion = 0;
 let sessionMarkerToken = "";
 let sessionMarkerValue = "";
 
@@ -82,6 +83,7 @@ export const saveToken = (value: string) => {
   invalidatedWhileUnreadable = false;
   sessionMarkerToken = "";
   sessionMarkerValue = "";
+  sessionVersion += 1;
   loginAttemptSeq += 1;
 };
 
@@ -108,6 +110,7 @@ function invalidateStoredToken() {
   }
   sessionMarkerToken = "";
   sessionMarkerValue = "";
+  sessionVersion += 1;
 }
 
 export const clearToken = () => {
@@ -174,8 +177,15 @@ function sessionRejection(sessionToken: string): string | null {
   return null;
 }
 
-const sessionStillCurrent = (sessionToken: string) =>
-  sessionRejection(sessionToken) === null;
+function sessionRequestStillCurrent(
+  sessionToken: string,
+  requestSessionVersion: number,
+): boolean {
+  if (!sessionToken || requestSessionVersion !== sessionVersion) return false;
+  const session = readSession();
+  if (session.status === "unavailable") return true;
+  return session.status === "authenticated" && session.token === sessionToken;
+}
 
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
@@ -186,6 +196,7 @@ export function uploadAvatar(filePath: string): Promise<string> {
   if (session.status === "unavailable")
     return Promise.reject(new Error(SESSION_UNAVAILABLE_MESSAGE));
   const sessionToken = session.status === "authenticated" ? session.token : "";
+  const requestSessionVersion = sessionVersion;
   return new Promise((resolve, reject) =>
     wx.uploadFile({
       url: `${apiOrigin}/api/miniapp/avatar`,
@@ -195,7 +206,10 @@ export function uploadAvatar(filePath: string): Promise<string> {
       success(result) {
         try {
           if (result.statusCode === 401) {
-            if (sessionToken && sessionStillCurrent(sessionToken))
+            if (
+              sessionToken &&
+              sessionRequestStillCurrent(sessionToken, requestSessionVersion)
+            )
               expireSession();
             return reject(new Error("登录已过期，请重新登录"));
           }
@@ -231,6 +245,7 @@ function request<T>(path: string, data: object): Promise<T> {
   if (session.status === "unavailable" && !establishesSession)
     return Promise.reject(new Error(SESSION_UNAVAILABLE_MESSAGE));
   const sessionToken = session.status === "authenticated" ? session.token : "";
+  const requestSessionVersion = sessionVersion;
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({
       url: apiOrigin + path,
@@ -250,7 +265,7 @@ function request<T>(path: string, data: object): Promise<T> {
             if (
               !establishesSession &&
               sessionToken &&
-              sessionStillCurrent(sessionToken)
+              sessionRequestStillCurrent(sessionToken, requestSessionVersion)
             )
               expireSession();
             return reject(
@@ -270,7 +285,7 @@ function request<T>(path: string, data: object): Promise<T> {
             if (
               !establishesSession &&
               sessionToken &&
-              sessionStillCurrent(sessionToken)
+              sessionRequestStillCurrent(sessionToken, requestSessionVersion)
             )
               expireSession();
             return reject(new Error("登录已过期，请重新登录"));

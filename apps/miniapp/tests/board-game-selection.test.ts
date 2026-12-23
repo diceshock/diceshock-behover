@@ -8,8 +8,16 @@ import { expireSession, saveToken } from "../src/services/client";
 type RequestOptions = {
   data: {
     query?: string;
-    variables?: { input?: { storeId?: string } };
+    variables?: {
+      input?: {
+        storeId?: string;
+        searchWords?: string;
+        numOfPlayers?: number;
+        pagination?: { offset?: number; limit?: number };
+      };
+    };
   };
+  fail?: () => void;
   success: (result: { statusCode: number; data: unknown }) => void;
 };
 
@@ -67,12 +75,23 @@ type GamesPage = {
     storeId: string;
     storeChips: { id: string; name: string }[];
     games: unknown[];
+    busy: boolean;
+    hasMore: boolean;
+    search: string;
+    player: string;
   };
   pickSource: string;
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
   ensureStores: () => Promise<void>;
+  setData: (patch: Record<string, unknown>) => void;
+  load: (append: boolean) => Promise<void>;
+  more: () => void | Promise<void>;
+  inputSearch: (e: { detail: { value: string } }) => void;
+  clearSearch: () => void;
+  search: () => void;
+  pickPlayer: (e: { currentTarget: { dataset: { key: string } } }) => void;
   pickStore: (e: { currentTarget: { dataset: { id: string } } }) => void;
   open: (e: {
     currentTarget: {
@@ -251,6 +270,72 @@ function respondGamesRequests() {
     }
     throw new Error("unexpected request");
   });
+}
+
+function respondStores(options: RequestOptions) {
+  options.success({
+    statusCode: 200,
+    data: {
+      data: {
+        trpgStores: [
+          { id: "store-a", name: "验收门店甲" },
+          { id: "store-b", name: "验收门店乙" },
+          { id: "store-c", name: "验收门店丙" },
+        ],
+      },
+    },
+  });
+}
+
+function respondBoard(options: RequestOptions, names: string[]) {
+  options.success({
+    statusCode: 200,
+    data: {
+      data: {
+        ownedBoardGames: names.map((name, index) => ({
+          id: `${name}-${index}`,
+          schName: name,
+          engName: "",
+          playerNum: "[2,3,4]",
+          bestPlayerNum: "[3]",
+          coverUrl: null,
+          gstoneRating: null,
+          stock: 1,
+        })),
+      },
+    },
+  });
+}
+
+function boardNames(games: GamesPage) {
+  return (games.data.games as { name: string }[]).map((game) => game.name);
+}
+
+async function startGamesWithHeldLoads(preferenceFailures = false) {
+  saveToken("token-A");
+  if (preferenceFailures) {
+    failPreferenceRead();
+    failPreferenceWrite();
+  }
+  const boardRequests: RequestOptions[] = [];
+  wx.request.mockImplementation((options: RequestOptions) => {
+    const query = options.data.query ?? "";
+    if (query === StoresDocument.toString()) {
+      respondStores(options);
+      return;
+    }
+    if (query === BoardGamesDocument.toString()) {
+      boardRequests.push(options);
+      return;
+    }
+    throw new Error("unexpected request");
+  });
+  const games = await loadGamesPage();
+  games.onLoad({});
+  games.onShow();
+  await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(3));
+  await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+  return { games, boardRequests };
 }
 
 function failPreferenceRead() {
@@ -553,6 +638,248 @@ describe("pending board game selection ownership", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(games.data.error).toBe("");
+    expect(JSON.stringify(games.data)).toBe(before);
+  });
+
+  it("ignores an old store A response after switching to B while A is pending", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    expect(boardRequests[0].data.variables?.input?.storeId).toBe("store-a");
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    expect(games.data.storeId).toBe("store-b");
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.storeId).toBe("store-b");
+    respondBoard(boardRequests[0], ["A-only"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    expect(games.data.error).toBe("");
+    respondBoard(boardRequests[1], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    expect(games.data.busy).toBe(false);
+    games.onUnload();
+  });
+
+  it("loads only the latest of three rapid store switches", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    games.pickStore({ currentTarget: { dataset: { id: "store-c" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(
+      boardRequests
+        .slice(0, 3)
+        .map((request) => request.data.variables?.input?.storeId),
+    ).toEqual(["store-a", "store-b", "store-c"]);
+    respondBoard(boardRequests[0], ["A-only"]);
+    respondBoard(boardRequests[1], ["B-only"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    respondBoard(boardRequests[2], ["C-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["C-only"]));
+    expect(games.data.storeId).toBe("store-c");
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("uses the latest store, search and player filters after overlapping loads", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    games.inputSearch({ detail: { value: "策略" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(4));
+    expect(boardRequests[3].data.variables?.input).toMatchObject({
+      storeId: "store-b",
+      searchWords: "策略",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[0], ["A"]);
+    respondBoard(boardRequests[1], ["B"]);
+    respondBoard(boardRequests[2], ["B-strategy"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    respondBoard(boardRequests[3], ["B-strategy-4"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-strategy-4"]));
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("does not append an old store's load-more result to the new store", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(boardRequests[0], ["A-page-1"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-page-1"]));
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 1, limit: 20 },
+    });
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-b",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["A-page-2"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardNames(games)).toEqual([]);
+    respondBoard(boardRequests[2], ["B-page-1"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-page-1"]));
+    expect(games.data.busy).toBe(false);
+    games.onUnload();
+  });
+
+  it("ignores an old store's failed load when the new store succeeds", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[0].fail).toBeTypeOf("function");
+    boardRequests[0].fail?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    respondBoard(boardRequests[1], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    expect(games.data.error).toBe("");
+    expect(games.data.busy).toBe(false);
+    games.onUnload();
+  });
+
+  it("still switches stores and loads the new store with preference cache failures", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads(true);
+    expect(boardRequests[0].data.variables?.input?.storeId).toBe("store-a");
+    games.pickStore({ currentTarget: { dataset: { id: "store-b" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    respondBoard(boardRequests[0], ["A-only"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    respondBoard(boardRequests[1], ["B-only"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["B-only"]));
+    expect(games.data.storeId).toBe("store-b");
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("reuses an in-flight load for the same store and filters", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    const first = games.load(false);
+    const second = games.load(false);
+    expect(first).toBeInstanceOf(Promise);
+    expect(second).toBe(first);
+    expect(boardRequests).toHaveLength(1);
+    respondBoard(boardRequests[0], ["A-only"]);
+    await Promise.all([first, second]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["A-only"]));
+    expect(games.data.busy).toBe(false);
+    games.onUnload();
+  });
+
+  it("clears the search debounce and blocks UI writes after unload", async () => {
+    saveToken("token-A");
+    const games = await loadGamesPage();
+    games.onLoad({ storeId: "store-a" });
+    const writes: Record<string, unknown>[] = [];
+    games.setData = (patch: Record<string, unknown>) => {
+      writes.push(patch);
+      Object.assign(games.data, patch);
+    };
+    const requestCallsBefore = wx.request.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      games.inputSearch({ detail: { value: "策略" } });
+      const writesAfterInput = writes.length;
+      games.onUnload();
+      vi.advanceTimersByTime(400);
+      expect(wx.request.mock.calls.length).toBe(requestCallsBefore);
+      expect(writes.length).toBe(writesAfterInput);
+      expect(games.data.search).toBe("策略");
+      games.search();
+      void games.load(false);
+      expect(wx.request.mock.calls.length).toBe(requestCallsBefore);
+      expect(writes.length).toBe(writesAfterInput);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels multiple debounced search inputs when the page unloads", async () => {
+    saveToken("token-A");
+    const games = await loadGamesPage();
+    games.onLoad({ storeId: "store-a" });
+    const writes: Record<string, unknown>[] = [];
+    games.setData = (patch: Record<string, unknown>) => {
+      writes.push(patch);
+      Object.assign(games.data, patch);
+    };
+    const requestCallsBefore = wx.request.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      games.inputSearch({ detail: { value: "策" } });
+      games.inputSearch({ detail: { value: "策略" } });
+      games.inputSearch({ detail: { value: "策略游戏" } });
+      const writesAfterInput = writes.length;
+      games.onUnload();
+      vi.advanceTimersByTime(1000);
+      expect(wx.request.mock.calls.length).toBe(requestCallsBefore);
+      expect(writes.length).toBe(writesAfterInput);
+      expect(games.data.search).toBe("策略游戏");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not run a cleared debounce after clearSearch", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    const games = await loadGamesPage();
+    games.onLoad({ storeId: "store-a" });
+    games.inputSearch({ detail: { value: "策略" } });
+    games.clearSearch();
+    const boardQueries = () =>
+      wx.request.mock.calls.filter(
+        (call) =>
+          (call[0] as RequestOptions).data.query ===
+          BoardGamesDocument.toString(),
+      ).length;
+    await vi.waitFor(() => expect(boardQueries()).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(boardQueries()).toBe(1);
+    expect(games.data.search).toBe("");
+    games.onUnload();
+  });
+
+  it("does not write UI when an in-flight board request succeeds after unload", async () => {
+    saveToken("token-A");
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    const games = await loadGamesPage();
+    games.onLoad({ storeId: "store-a" });
+    void games.load(false);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const before = JSON.stringify(games.data);
+    games.onUnload();
+    respondBoard(pending[0], ["late-success"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(games.data)).toBe(before);
+  });
+
+  it("does not write UI when an in-flight board request fails after unload", async () => {
+    saveToken("token-A");
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    const games = await loadGamesPage();
+    games.onLoad({ storeId: "store-a" });
+    void games.load(false);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const before = JSON.stringify(games.data);
+    games.onUnload();
+    pending[0].success({
+      statusCode: 500,
+      data: { message: "旧请求失败" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(JSON.stringify(games.data)).toBe(before);
   });
 });

@@ -560,4 +560,216 @@ describe("miniapp client", () => {
       wx.removeStorageSync.mockImplementation(() => {});
     }
   });
+
+  it("invalidates an authenticated request on HTTP 401 even when login cache becomes unreadable", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = graphql(documents.ProfileDocument);
+      readable = false;
+      pending[0].success({ statusCode: 401, data: {} });
+      await expect(result).rejects.toThrow("登录已过期");
+      expect(listener).toHaveBeenCalledTimes(1);
+      readable = true;
+      expect(token()).toBe("");
+      expect(stored).toBe("old-token");
+      saveToken("new-token");
+      stored = "new-token";
+      expect(token()).toBe("new-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("invalidates an authenticated request on GraphQL UNAUTHORIZED while login cache is unreadable", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = graphql(documents.ProfileDocument);
+      readable = false;
+      pending[0].success({
+        statusCode: 200,
+        data: {
+          errors: [{ message: "未登录", extensions: { code: "UNAUTHORIZED" } }],
+        },
+      });
+      await expect(result).rejects.toThrow("登录已过期");
+      expect(listener).toHaveBeenCalledTimes(1);
+      readable = true;
+      expect(token()).toBe("");
+      expect(stored).toBe("old-token");
+      saveToken("token");
+      stored = "token";
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("invalidates an upload on 401 while login cache is unreadable", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const uploads: {
+      success: (result: { statusCode: number; data: string }) => void;
+    }[] = [];
+    wx.uploadFile.mockImplementation((options) => uploads.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = uploadAvatar("/tmp/avatar.png");
+      readable = false;
+      uploads[0].success({ statusCode: 401, data: "{}" });
+      await expect(result).rejects.toThrow("登录已过期");
+      expect(listener).toHaveBeenCalledTimes(1);
+      readable = true;
+      expect(token()).toBe("");
+      expect(stored).toBe("old-token");
+      saveToken("token");
+      stored = "token";
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+      wx.uploadFile.mockImplementation(() => {});
+    }
+  });
+
+  it("does not let an old unreadable-cache 401 clear a newer login session", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.setStorageSync.mockImplementation((_key, value) => {
+      stored = String(value);
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = graphql(documents.ProfileDocument);
+      saveToken("token-B");
+      readable = false;
+      pending[0].success({ statusCode: 401, data: {} });
+      await expect(result).rejects.toThrow("登录已过期");
+      expect(listener).not.toHaveBeenCalled();
+      readable = true;
+      expect(token()).toBe("token-B");
+      expect(stored).toBe("token-B");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("still allows a pending new verify to succeed after an unreadable-cache 401", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.setStorageSync.mockImplementation((_key, value) => {
+      stored = String(value);
+    });
+    wx.removeStorageSync.mockImplementation(() => {});
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const profile = graphql(documents.ProfileDocument);
+      const verify = auth("verify", {
+        code: "wx-code",
+        phoneCode: "phone-code",
+      });
+      readable = false;
+      pending
+        .find((request) => request.data?.query)
+        ?.success({ statusCode: 401, data: {} });
+      await expect(profile).rejects.toThrow("登录已过期");
+      expect(listener).toHaveBeenCalledTimes(1);
+      pending
+        .find((request) => request.data?.phoneCode === "phone-code")
+        ?.success({
+          statusCode: 200,
+          data: { accessToken: "fresh-token" },
+        });
+      await expect(verify).resolves.toEqual({ accessToken: "fresh-token" });
+      readable = true;
+      saveToken("fresh-token");
+      expect(token()).toBe("fresh-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
+
+  it("invalidates on 401 when both login cache reading and deleting fail", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.removeStorageSync.mockImplementation(() => {
+      throw new Error("login cache delete failed");
+    });
+    const pending: PendingAuthRequest[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = graphql(documents.ProfileDocument);
+      readable = false;
+      pending[0].success({ statusCode: 401, data: {} });
+      await expect(result).rejects.toThrow("登录已过期");
+      expect(listener).toHaveBeenCalledTimes(1);
+      readable = true;
+      expect(token()).toBe("");
+      expect(stored).toBe("old-token");
+      saveToken("new-token");
+      stored = "new-token";
+      expect(token()).toBe("new-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.setStorageSync.mockImplementation(() => {});
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
 });
