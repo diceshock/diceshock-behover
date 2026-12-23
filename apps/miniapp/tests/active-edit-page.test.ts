@@ -145,6 +145,7 @@ type ActiveEditPage = {
     maxPlayers: string;
     formatIndex: number;
     storeIdParam: string;
+    storeLoadFailed: boolean;
     error: string;
     busy: boolean;
     draftEditable: boolean;
@@ -175,6 +176,7 @@ type ActiveEditPage = {
   onUnload: () => void;
   submit: () => void;
   chooseGame: () => void;
+  chooseNoStore: () => void;
   retryDetail: () => void;
   relogin: () => void;
   retrySession: () => Promise<void> | undefined;
@@ -2070,6 +2072,9 @@ describe("active edit draft isolation", () => {
     expect(page.data.error).toContain("已创建成功");
     expect(page.data.error).not.toContain("不确定");
     expect(page.data.busy).toBe(false);
+    expect(page.data.draftEditable).toBe(false);
+    editField(page, "title", "成功后不应编辑");
+    expect(page.data.title).toBe("创建后导航失败");
     page.submit();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(held.creates).toHaveLength(1);
@@ -2806,6 +2811,99 @@ describe("active edit draft isolation", () => {
     expect(page.data.navigationFailed).toBe(false);
     expect(wx.redirectTo).toHaveBeenCalledTimes(2);
     expect(held.creates).toHaveLength(1);
+    page.onUnload();
+  });
+
+  it("waits for a prefilled store to resolve before creating the active", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({
+      kind: "board",
+      storeId: "store-a",
+      boardGameId: "game-route",
+      boardGameName: encodeURIComponent("阿瓦隆"),
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    editField(page, "title", "预选门店待加载");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("正在加载门店");
+
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.storeIndex).toBe(1);
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    expect(mutationInput(CreateActiveDocument.toString())).toMatchObject({
+      storeId: "store-a",
+      boardGameId: "game-route",
+    });
+    expect(held.stores).toHaveLength(1);
+    page.onUnload();
+  });
+
+  it("allows an explicit no-store choice after the prefilled store list fails", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({
+      kind: "board",
+      storeId: "store-a",
+      boardGameId: "game-route",
+      boardGameName: encodeURIComponent("阿瓦隆"),
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    editField(page, "title", "门店失败后不指定门店");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("正在加载门店");
+
+    held.stores[0].success({
+      statusCode: 500,
+      data: { message: "门店加载失败" },
+    });
+    await vi.waitFor(() => expect(page.data.error).toContain("门店加载失败"));
+    expect(page.data.storeLoadFailed).toBe(true);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("不指定门店");
+
+    page.chooseNoStore();
+    page.submit();
+    await vi.waitFor(() =>
+      expect(hasMutation(CreateActiveDocument.toString())).toBe(true),
+    );
+    const input = mutationInput(CreateActiveDocument.toString());
+    expect(input?.storeId).toBeUndefined();
+    expect(input?.boardGameId).toBe("game-route");
+    page.onUnload();
+  });
+
+  it("omits the hidden board game id when creating a mahjong active", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({
+      boardGameId: "game-route",
+      boardGameName: encodeURIComponent("阿瓦隆"),
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    page.pickKind({ currentTarget: { dataset: { kind: "mahjong" } } });
+    editField(page, "title", "日麻不携带桌游 ID");
+    page.submit();
+    await vi.waitFor(() =>
+      expect(hasMutation(CreateActiveDocument.toString())).toBe(true),
+    );
+    const input = mutationInput(CreateActiveDocument.toString());
+    expect(input?.kind).toBe("mahjong");
+    expect(input?.format).toBe("东风");
+    expect(input).not.toHaveProperty("boardGameId");
     page.onUnload();
   });
 });

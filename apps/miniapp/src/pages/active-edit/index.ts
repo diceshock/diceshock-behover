@@ -90,9 +90,11 @@ definePage({
     sessionUnavailable: false,
     createCompleted: false,
     navigationFailed: false,
+    storeLoadFailed: false,
   },
   detailLoaded: false,
   storesLoaded: false,
+  storeSelectionExplicit: false,
   draftOwner: "",
   draftEpoch: 0,
   loginRequested: false,
@@ -162,6 +164,7 @@ definePage({
     this.navigationPending = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
+    this.storeSelectionExplicit = false;
     this.draftOwner = "";
     this.loginRequested = false;
     removePendingPick();
@@ -178,6 +181,7 @@ definePage({
       sessionUnavailable: false,
       createCompleted: false,
       navigationFailed: false,
+      storeLoadFailed: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -425,6 +429,7 @@ definePage({
         (error instanceof Error && error.message) || "加载失败，请重试";
       this.setData({
         error: message,
+        ...(!this.storesLoaded ? { storeLoadFailed: true } : {}),
         ...(editing
           ? {
               detailLoading: false,
@@ -484,6 +489,7 @@ definePage({
     const requestId = ++this.storesRequestSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
+    if (!this.disposed) this.setData({ storeLoadFailed: false });
     const { trpgStores } = await graphql(StoresDocument);
     const session = readSession();
     if (
@@ -502,9 +508,10 @@ definePage({
     // After the first load keep whatever the page is showing; a reload on
     // onShow must not snap the picker back to the initial route parameter.
     // "不指定门店" is a real choice and must be preserved too.
-    const preferredStoreId = this.storesLoaded
-      ? (this.data.stores[this.data.storeIndex]?.id ?? "")
-      : this.data.storeIdParam;
+    const preferredStoreId =
+      this.storesLoaded || this.storeSelectionExplicit
+        ? (this.data.stores[this.data.storeIndex]?.id ?? "")
+        : this.data.storeIdParam;
     const storeIndex = preferredStoreId
       ? Math.max(
           0,
@@ -512,7 +519,7 @@ definePage({
         )
       : 0;
     this.storesLoaded = true;
-    this.setData({ stores, storeIndex });
+    this.setData({ stores, storeIndex, storeLoadFailed: false });
   },
   async loadActive(initId?: number) {
     const initSequence = initId ?? this.initSeq;
@@ -599,12 +606,19 @@ definePage({
   ) {
     if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
-    if (key === "storeIndex")
+    if (key === "storeIndex") {
+      this.storeSelectionExplicit = true;
       this.setData({ storeIndex: Number(e.detail.value) });
+    }
     if (key === "formatIndex")
       this.setData({ formatIndex: Number(e.detail.value) });
     if (key === "date") this.setData({ date: String(e.detail.value) });
     if (key === "time") this.setData({ time: String(e.detail.value) });
+  },
+  chooseNoStore() {
+    if (this.disposed || this.data.editingId || !this.canEditDraft()) return;
+    this.storeSelectionExplicit = true;
+    this.setData({ storeIndex: 0, error: "" });
   },
   field(
     e: WechatMiniprogram.Input & {
@@ -639,7 +653,11 @@ definePage({
     this.createdActiveId = activeId;
     this.createdSessionToken = sessionToken;
     this.createdSessionVersion = sessionVersion;
-    this.setData({ createCompleted: true, navigationFailed: false });
+    this.setData({
+      createCompleted: true,
+      navigationFailed: false,
+      draftEditable: false,
+    });
     if (state === "unavailable") {
       this.handleCreatedSessionUnavailable();
       return;
@@ -775,6 +793,19 @@ definePage({
       return;
     }
     const d = this.data;
+    if (
+      !d.editingId &&
+      d.storeIdParam &&
+      !this.storesLoaded &&
+      !this.storeSelectionExplicit
+    ) {
+      this.setData({
+        error: this.data.storeLoadFailed
+          ? "门店信息加载失败，请重试加载或选择「不指定门店」后再提交"
+          : "正在加载门店信息，请稍候",
+      });
+      return;
+    }
     const title = d.title.trim();
     const content = d.content.trim();
     if (!title) {
@@ -809,7 +840,7 @@ definePage({
     const store = d.stores[d.storeIndex];
     const editingId = d.editingId;
     const kind = d.kind;
-    const boardGameId = d.boardGameId;
+    const boardGameId = kind === "board" ? d.boardGameId : "";
     const storeId = store?.id;
     const date = d.date;
     const time = d.time;
@@ -848,7 +879,7 @@ definePage({
           title,
           kind,
           format,
-          boardGameId: boardGameId || undefined,
+          ...(boardGameId ? { boardGameId } : {}),
           storeId: storeId || undefined,
           date,
           time: time || undefined,

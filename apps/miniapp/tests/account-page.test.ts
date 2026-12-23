@@ -612,4 +612,45 @@ describe("miniapp account page auth invalidation", () => {
     expect(page.data.loggedIn).toBe(false);
     page.onUnload();
   });
+
+  it.each([
+    ["204", { statusCode: 204, data: "" }, ""],
+    ["500", { statusCode: 500, data: { message: "退出失败" } }, "退出失败"],
+  ] as const)("clears the page and invalidates the token when logout %s arrives while cache reads fail", async (_name, response, expectedError) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return "token";
+    });
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    readable = false;
+    pendingLogout?.success({
+      statusCode: response.statusCode,
+      data: response.data as unknown as RequestOptions["data"],
+    });
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.error).toBe(expectedError);
+    readable = true;
+    expect(token()).toBe("");
+    page.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.loggedIn).toBe(false);
+    page.onUnload();
+    saveToken("token");
+  });
 });

@@ -90,6 +90,22 @@ export const token = (): string => {
   const session = readSession();
   return session.status === "authenticated" ? session.token : "";
 };
+
+export type SessionSnapshot = {
+  status: SessionRead["status"];
+  token: string;
+  version: number;
+};
+
+export function snapshotSession(): SessionSnapshot {
+  const session = readSession();
+  return {
+    status: session.status,
+    token: session.status === "authenticated" ? session.token : "",
+    version: sessionVersion,
+  };
+}
+
 export const saveToken = (value: string) => {
   wx.setStorageSync(tokenKey, value);
   invalidatedToken = null;
@@ -323,6 +339,16 @@ function requestOutcome<T>(
             );
           // Logout intentionally returns 204 No Content.
           if (path === "/api/miniapp/logout" && status === 204) {
+            if (sessionToken) {
+              const state = sessionBoundState(
+                sessionToken,
+                requestSessionVersion,
+              );
+              if (state === "changed")
+                return reject(new Error("登录已过期，请重新登录"));
+              if (state === "unavailable")
+                return resolve({ body: {} as T, session: null });
+            }
             const rejection = sessionRejection(sessionToken);
             if (rejection) return reject(new Error(rejection));
             return resolve({ body: {} as T, session: null });

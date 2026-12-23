@@ -1,10 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MailDocument } from "../src/graphql/__generated__/operations";
-import { expireSession, graphql, saveToken } from "../src/services/client";
+import {
+  MailDocument,
+  SendMailDocument,
+} from "../src/graphql/__generated__/operations";
+import {
+  clearToken,
+  expireSession,
+  graphql,
+  saveToken,
+} from "../src/services/client";
 
 type RequestOptions = {
   header?: Record<string, string>;
-  data: { query?: string };
+  data: {
+    query?: string;
+    variables?: {
+      kind?: string;
+      message?: string;
+      requestId?: string;
+      offset?: number;
+    };
+  };
   success: (result: { statusCode: number; data: unknown }) => void;
 };
 
@@ -48,6 +64,11 @@ type MailboxPage = {
   onUnload: () => void;
   input: (e: { detail: { value: string } }) => void;
   send: () => void;
+  refresh: () => Promise<void> | void;
+  ownerToken: string;
+  ownerVersion: number;
+  key: string | null;
+  payload: string | null;
 };
 
 async function loadMailboxPage() {
@@ -191,6 +212,216 @@ describe("mailbox report draft", () => {
     expect(mailbox.data.letters).toEqual([]);
     expect(mailbox.data.message).toBe("");
     expect(mailbox.data.error).toBe("登录已过期，请重新登录");
+    mailbox.onUnload();
+  });
+
+  it("clears A's private letters and draft when B logs in and B's refresh fails", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的私有草稿" } });
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        options.success({
+          statusCode: 500,
+          data: { message: "A 刷新失败" },
+        });
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    await mailbox.refresh();
+    await vi.waitFor(() => expect(mailbox.data.error).toContain("A 刷新失败"));
+    expect(mailbox.data.letters).toHaveLength(1);
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        options.success({
+          statusCode: 500,
+          data: { message: "B 刷新失败" },
+        });
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.error).toContain("B 刷新失败"));
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.hasMore).toBe(false);
+    expect(mailbox.data.sent).toBe(false);
+    expect(mailbox.key).toBeNull();
+    expect(mailbox.payload).toBeNull();
+    mailbox.onUnload();
+  });
+
+  it("clears A's draft when B's refresh succeeds", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的私有草稿" } });
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      respondMail(options, [
+        { id: "private-b", kind: "wish", message: "B 的来信" },
+      ]);
+    });
+    mailbox.onShow();
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("private-b"),
+    );
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.ownerToken).toBe("token-B");
+    mailbox.onUnload();
+  });
+
+  it("refreshes ownership before loading B's letters through refresh()", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的私有草稿" } });
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      respondMail(options, [{ id: "private-b", kind: "wish", message: "B" }]);
+    });
+    await mailbox.refresh();
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("private-b"),
+    );
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.ownerToken).toBe("token-B");
+    mailbox.onUnload();
+  });
+
+  it("does not send A's private draft as B before onShow refreshes ownership", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的私有草稿" } });
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        respondMail(options, []);
+        return;
+      }
+      if (options.data.query === SendMailDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: { data: { sendTrpgMail: { success: true } } },
+        });
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      requests.filter(
+        (request) => request.data.query === SendMailDocument.toString(),
+      ),
+    ).toHaveLength(0);
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.error).not.toBe("");
+    expect(mailbox.key).toBeNull();
+    mailbox.onUnload();
+  });
+
+  it("clears private letters and draft on onShow after logout without an expiry event", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "退出前的私有草稿" } });
+    clearToken();
+    mailbox.onShow();
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.hasMore).toBe(false);
+    expect(mailbox.key).toBeNull();
+    mailbox.onUnload();
+  });
+
+  it("uses a new idempotency key and B's own draft after switching accounts", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的发送草稿" } });
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === SendMailDocument.toString()) {
+        options.success({ statusCode: 500, data: { message: "发送失败" } });
+        return;
+      }
+      respondMail(options, []);
+    });
+    mailbox.send();
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    await vi.waitFor(() =>
+      expect(
+        requests.filter(
+          (request) => request.data.query === SendMailDocument.toString(),
+        ),
+      ).toHaveLength(1),
+    );
+    const firstKey = requests.find(
+      (request) => request.data.query === SendMailDocument.toString(),
+    )?.data.variables?.requestId;
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === SendMailDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: { data: { sendTrpgMail: { success: true } } },
+        });
+        return;
+      }
+      respondMail(options, []);
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.ownerToken).toBe("token-B"));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    mailbox.input({ detail: { value: "B 的发送草稿" } });
+    mailbox.send();
+    await vi.waitFor(() =>
+      expect(
+        requests.filter(
+          (request) => request.data.query === SendMailDocument.toString(),
+        ),
+      ).toHaveLength(2),
+    );
+    const sends = requests.filter(
+      (request) => request.data.query === SendMailDocument.toString(),
+    );
+    expect(sends[1].data.variables).toMatchObject({
+      kind: "suggestion",
+      message: "B 的发送草稿",
+    });
+    expect(sends[1].data.variables?.requestId).toBeTruthy();
+    expect(sends[1].data.variables?.requestId).not.toBe(firstKey);
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
     mailbox.onUnload();
   });
 });
