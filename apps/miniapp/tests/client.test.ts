@@ -475,4 +475,89 @@ describe("miniapp client", () => {
       wx.removeStorageSync.mockImplementation(() => {});
     }
   });
+
+  it("rejects a protected request without sending when login cache cannot be read", async () => {
+    let readable = false;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return "old-token";
+    });
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      expect(() => token()).not.toThrow();
+      expect(token()).toBe("");
+      await expect(graphql(documents.ProfileDocument)).rejects.toThrow(
+        "登录状态暂时无法读取",
+      );
+      expect(wx.request).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      readable = true;
+      expect(token()).toBe("old-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+    }
+  });
+
+  it("rejects a response when login cache becomes unreadable during an authenticated request", async () => {
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return "token";
+    });
+    const pending: {
+      success: (result: { statusCode: number; data: unknown }) => void;
+    }[] = [];
+    wx.request.mockImplementation((options) => pending.push(options));
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      const result = graphql(documents.ProfileDocument);
+      readable = false;
+      pending[0].success({
+        statusCode: 200,
+        data: { data: { trpgProfile: { id: "old-user" } } },
+      });
+      await expect(result).rejects.toThrow("登录状态暂时无法读取");
+      expect(listener).not.toHaveBeenCalled();
+      expect(wx.removeStorageSync).not.toHaveBeenCalled();
+      readable = true;
+      expect(token()).toBe("token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+    }
+  });
+
+  it("broadcasts expiry and blocks old-session restoration when reading and deleting storage both fail", async () => {
+    let stored = "old-token";
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return stored;
+    });
+    wx.removeStorageSync.mockImplementation(() => {
+      throw new Error("login cache delete failed");
+    });
+    const listener = vi.fn();
+    const off = onSessionExpired(listener);
+    try {
+      readable = false;
+      expect(() => expireSession()).not.toThrow();
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(() => token()).not.toThrow();
+      expect(token()).toBe("");
+      readable = true;
+      expect(token()).toBe("");
+      expect(stored).toBe("old-token");
+      saveToken("new-token");
+      stored = "new-token";
+      expect(token()).toBe("new-token");
+    } finally {
+      off();
+      wx.getStorageSync.mockReturnValue("token");
+      wx.removeStorageSync.mockImplementation(() => {});
+    }
+  });
 });

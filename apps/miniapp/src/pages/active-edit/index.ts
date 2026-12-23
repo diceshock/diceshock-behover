@@ -4,7 +4,12 @@ import {
   StoresDocument,
   UpdateActiveDocument,
 } from "../../graphql/__generated__/operations";
-import { currentSessionMarker, graphql, token } from "../../services/client";
+import {
+  currentSessionMarker,
+  graphql,
+  readSession,
+  SESSION_UNAVAILABLE_MESSAGE,
+} from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type Kind = "board" | "mahjong";
@@ -25,6 +30,7 @@ type RoutePrefill = {
 };
 
 const MAHJONG_FORMATS = ["东风", "半庄"];
+const MAHJONG_FORMAT_OPTIONS = ["未设置", ...MAHJONG_FORMATS];
 const DAY_MS = 86400000;
 const PICK_STORAGE = "pending-board-game";
 
@@ -60,7 +66,7 @@ function blankDraftData() {
     date: localDate(1),
     time: "19:00",
     maxPlayers: "4",
-    formatIndex: 0,
+    formatIndex: 1,
     minDate: localDate(0),
     storeIdParam: "",
   };
@@ -69,7 +75,7 @@ function blankDraftData() {
 definePage({
   data: {
     ...blankDraftData(),
-    formats: MAHJONG_FORMATS,
+    formats: MAHJONG_FORMAT_OPTIONS,
     draftEditable: false,
     detailLoading: false,
     detailReady: false,
@@ -77,6 +83,7 @@ definePage({
     detailError: "",
     loginRequired: false,
     loginOpening: false,
+    sessionUnavailable: false,
   },
   detailLoaded: false,
   storesLoaded: false,
@@ -137,6 +144,7 @@ definePage({
       detailError: "",
       loginRequired: true,
       loginOpening: false,
+      sessionUnavailable: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -165,25 +173,61 @@ definePage({
     this.loginRequested = true;
     this.openLogin();
   },
+  handleSessionUnavailable() {
+    if (this.disposed) return;
+    this.setData({
+      draftEditable: false,
+      loginRequired: false,
+      loginOpening: false,
+      sessionUnavailable: true,
+      error: SESSION_UNAVAILABLE_MESSAGE,
+      detailLoading: false,
+      busy: false,
+    });
+  },
+  retrySession() {
+    if (this.disposed) return;
+    return this.init();
+  },
   canEditDraft() {
     return (
       this.data.draftEditable && (!this.data.editingId || this.data.detailReady)
     );
   },
   isStaleInit(epoch: number, owner: string, initId: number) {
-    return (
+    if (
       this.disposed ||
       epoch !== this.draftEpoch ||
       owner !== this.draftOwner ||
-      token() !== owner ||
       initId !== this.initSeq
-    );
+    )
+      return true;
+    const session = readSession();
+    if (session.status === "unavailable") {
+      this.handleSessionUnavailable();
+      return true;
+    }
+    return session.status !== "authenticated" || session.token !== owner;
   },
   async init(options: { preserveError?: boolean } = {}) {
-    const sessionToken = token();
+    const initId = ++this.initSeq;
+    // Invalidate any detail request from the previous init before waiting on
+    // the new store request, so an old response cannot unlock this init.
+    this.detailRequestSeq += 1;
+    const session = readSession();
+    if (session.status === "unavailable") {
+      this.handleSessionUnavailable();
+      return;
+    }
+    const sessionToken =
+      session.status === "authenticated" ? session.token : "";
     if (!sessionToken) {
       if (this.draftOwner) this.clearSession();
-      this.setData({ draftEditable: false, loginRequired: true });
+      this.setData({
+        draftEditable: false,
+        loginRequired: true,
+        sessionUnavailable: false,
+      });
       if (!this.loginRequested) {
         this.requestLogin();
       } else if (!this.data.error) {
@@ -222,16 +266,13 @@ definePage({
       this.draftOwner = sessionToken;
       this.hadOwner = true;
     }
-    const initId = ++this.initSeq;
-    // Invalidate any detail request from the previous init before waiting on
-    // the new store request, so an old response cannot unlock this init.
-    this.detailRequestSeq += 1;
     const epoch = this.draftEpoch;
     const editing = !!this.data.editingId && !this.detailLoaded;
     this.setData({
       draftEditable: true,
       loginRequired: false,
       loginOpening: false,
+      sessionUnavailable: false,
       ...(options.preserveError ? {} : { error: "" }),
       ...(editing
         ? {
@@ -313,11 +354,13 @@ definePage({
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
     const { trpgStores } = await graphql(StoresDocument);
+    const session = readSession();
     if (
       this.disposed ||
       epoch !== this.draftEpoch ||
       owner !== this.draftOwner ||
-      token() !== owner ||
+      session.status !== "authenticated" ||
+      session.token !== owner ||
       requestId !== this.storesRequestSeq
     )
       return;
@@ -347,9 +390,9 @@ definePage({
     const owner = this.draftOwner;
     const id = this.data.editingId;
     const isCurrent = () =>
-      !this.isStaleInit(epoch, owner, initSequence) &&
       this.data.editingId === id &&
-      requestId === this.detailRequestSeq;
+      requestId === this.detailRequestSeq &&
+      !this.isStaleInit(epoch, owner, initSequence);
     try {
       const { active } = await graphql(ActiveDocument, {
         id,
@@ -372,7 +415,7 @@ definePage({
         storeIndex: Math.max(0, storeIndex),
         formatIndex:
           active.kind === "mahjong"
-            ? MAHJONG_FORMATS.indexOf(active.format ?? "")
+            ? MAHJONG_FORMATS.indexOf(active.format ?? "") + 1
             : 0,
         detailLoading: false,
         detailReady: true,
@@ -439,7 +482,13 @@ definePage({
   },
   submit() {
     if (this.data.busy) return;
-    const sessionToken = token();
+    const session = readSession();
+    if (session.status === "unavailable") {
+      this.handleSessionUnavailable();
+      return;
+    }
+    const sessionToken =
+      session.status === "authenticated" ? session.token : "";
     if (!sessionToken) {
       this.setData({ error: "请先登录后再提交" });
       this.loginRequested = false;
@@ -494,12 +543,13 @@ definePage({
       this.setData({ error: "桌游局需要 2 到 50 人" });
       return;
     }
-    const format =
-      d.kind === "mahjong" &&
-      d.formatIndex >= 0 &&
-      d.formatIndex < d.formats.length
-        ? d.formats[d.formatIndex]
-        : undefined;
+    const selectedFormat =
+      d.kind === "mahjong" ? d.formats[d.formatIndex] : undefined;
+    const format = selectedFormat === "未设置" ? undefined : selectedFormat;
+    if (d.kind === "mahjong" && !format) {
+      this.setData({ error: "请选择东风或半庄后再提交" });
+      return;
+    }
     const store = d.stores[d.storeIndex];
     const editingId = d.editingId;
     const kind = d.kind;
@@ -509,11 +559,16 @@ definePage({
     const time = d.time;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
-    const isStale = () =>
-      this.disposed ||
-      epoch !== this.draftEpoch ||
-      this.draftOwner !== owner ||
-      token() !== owner;
+    const isStale = () => {
+      if (
+        this.disposed ||
+        epoch !== this.draftEpoch ||
+        this.draftOwner !== owner
+      )
+        return true;
+      const current = readSession();
+      return current.status !== "authenticated" || current.token !== owner;
+    };
     this.setData({ busy: true, error: "" });
     void (async () => {
       if (editingId) {
@@ -565,6 +620,10 @@ definePage({
           this.draftOwner !== owner
         )
           return;
+        if (readSession().status === "unavailable") {
+          this.handleSessionUnavailable();
+          return;
+        }
         this.setData({ busy: false });
       });
   },

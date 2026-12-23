@@ -5,7 +5,7 @@ import {
   StoresDocument,
   UpdateActiveDocument,
 } from "../src/graphql/__generated__/operations";
-import { expireSession, saveToken } from "../src/services/client";
+import { expireSession, saveToken, token } from "../src/services/client";
 
 type RequestOptions = {
   url: string;
@@ -148,6 +148,7 @@ type ActiveEditPage = {
     detailError: string;
     loginRequired: boolean;
     loginOpening: boolean;
+    sessionUnavailable: boolean;
   };
   disposed: boolean;
   detailLoaded: boolean;
@@ -161,6 +162,7 @@ type ActiveEditPage = {
   chooseGame: () => void;
   retryDetail: () => void;
   relogin: () => void;
+  retrySession: () => Promise<void> | undefined;
   setData: (patch: Record<string, unknown>) => void;
   pick: (e: {
     detail: { value: string };
@@ -228,6 +230,21 @@ function holdStoresAndActive() {
 
 function editField(page: ActiveEditPage, key: string, value: string) {
   page.field({ currentTarget: { dataset: { key } }, detail: { value } });
+}
+
+function failSessionRead() {
+  const original = wx.getStorageSync.getMockImplementation() as
+    | ((key: string) => string)
+    | undefined;
+  wx.getStorageSync.mockImplementation((key: string) => {
+    if (key === "diceshock-miniapp-session")
+      throw new Error("session read failed");
+    return original ? original(key) : "";
+  });
+}
+
+function restoreStorageRead() {
+  wx.getStorageSync.mockImplementation((key: string) => storage.get(key) ?? "");
 }
 
 describe("active edit draft isolation", () => {
@@ -1161,7 +1178,7 @@ describe("active edit draft isolation", () => {
     page.onUnload();
   });
 
-  it("preserves a legacy mahjong active with a null format", async () => {
+  it("shows a legacy mahjong null format as unset and blocks submission", async () => {
     saveToken("token-A");
     wx.request.mockImplementation((options: RequestOptions) => {
       requests.push(options);
@@ -1186,14 +1203,130 @@ describe("active edit draft isolation", () => {
     await vi.waitFor(() =>
       expect(page.data.title).toBe("未设置玩法的旧日麻局"),
     );
-    expect(page.data.formatIndex).toBe(-1);
+    const formats = page.data.formats as string[];
+    expect(page.data.formatIndex).toBe(0);
+    expect(formats[page.data.formatIndex]).toBe("未设置");
     editField(page, "title", "只改日麻标题");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(page.data.error).toContain("请选择东风或半庄");
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(false);
+    expect(formats[page.data.formatIndex]).toBe("未设置");
+    expect(page.data.title).toBe("只改日麻标题");
+    page.onUnload();
+  });
+
+  it("allows submitting a legacy mahjong after choosing 东风", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("待补选玩法的日麻局", {
+            kind: "mahjong",
+            format: null,
+            time: null,
+            maxPlayers: 4,
+            content: null,
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("待补选玩法的日麻局"));
+    editField(page, "title", "补选东风");
+    page.pick({
+      currentTarget: { dataset: { key: "formatIndex" } },
+      detail: { value: "1" },
+    });
+    expect((page.data.formats as string[])[page.data.formatIndex]).toBe("东风");
     page.submit();
     await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
     expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
-      format: null,
+      format: "东风",
       time: null,
-      title: "只改日麻标题",
+      title: "补选东风",
+    });
+    page.onUnload();
+  });
+
+  it("allows submitting a legacy mahjong after choosing 半庄", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("另一局待补玩法日麻", {
+            kind: "mahjong",
+            format: null,
+            time: null,
+            maxPlayers: 4,
+            content: null,
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("另一局待补玩法日麻"));
+    editField(page, "title", "补选半庄");
+    page.pick({
+      currentTarget: { dataset: { key: "formatIndex" } },
+      detail: { value: "2" },
+    });
+    expect((page.data.formats as string[])[page.data.formatIndex]).toBe("半庄");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      format: "半庄",
+      time: null,
+      title: "补选半庄",
+    });
+    page.onUnload();
+  });
+
+  it("keeps an existing valid mahjong format when only the title changes", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("已有半庄玩法的日麻局", {
+            kind: "mahjong",
+            format: "半庄",
+            time: null,
+            maxPlayers: 4,
+            content: null,
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() =>
+      expect(page.data.title).toBe("已有半庄玩法的日麻局"),
+    );
+    expect((page.data.formats as string[])[page.data.formatIndex]).toBe("半庄");
+    editField(page, "title", "只改标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      format: "半庄",
+      time: null,
+      title: "只改标题",
     });
     page.onUnload();
   });
@@ -1328,6 +1461,146 @@ describe("active edit draft isolation", () => {
     editField(page, "title", "B 自己的约局");
     page.submit();
     await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    page.onUnload();
+  });
+
+  it("shows a recoverable session-read error when entering the edit page", async () => {
+    saveToken("token-A");
+    failSessionRead();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.draftEditable).toBe(false);
+    expect(wx.request).not.toHaveBeenCalled();
+    expect(wx.navigateTo).not.toHaveBeenCalled();
+
+    restoreStorageRead();
+    await page.retrySession();
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    expect(page.data.sessionUnavailable).toBe(false);
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("shows a recoverable session-read error while a store request is pending", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    failSessionRead();
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.draftEditable).toBe(false);
+    expect(page.data.detailReady).toBe(false);
+
+    restoreStorageRead();
+    void page.retrySession();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.stores[1].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.sessionUnavailable).toBe(false);
+    expect(page.data.error).toBe("");
+    expect(page.data.draftEditable).toBe(true);
+    page.onUnload();
+  });
+
+  it("ends loading with a session error when cache read fails during a pending detail request", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    failSessionRead();
+    held.active[0].success({ statusCode: 200, data: activeResponse });
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.title).toBe("");
+
+    restoreStorageRead();
+    void page.retrySession();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.stores[1].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(2));
+    held.active[1].success({ statusCode: 200, data: activeResponse });
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    expect(page.data.sessionUnavailable).toBe(false);
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("ends loading with a session error when cache read fails during a detail failure callback", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    failSessionRead();
+    held.active[0].success({
+      statusCode: 500,
+      data: { message: "详情请求失败" },
+    });
+    await vi.waitFor(() => expect(page.data.sessionUnavailable).toBe(true));
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.title).toBe("");
+    restoreStorageRead();
+    page.onUnload();
+  });
+
+  it("clears a draft and keeps the old session invalid when expiry also fails to read or delete storage", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 私有草稿");
+    failSessionRead();
+    wx.removeStorageSync.mockImplementation(() => {
+      throw new Error("storage delete failed");
+    });
+    expect(() => expireSession()).not.toThrow();
+    expect(page.data.title).toBe("");
+    expect(page.data.draftEditable).toBe(false);
+    expect(page.data.loginRequired).toBe(true);
+    expect(page.data.error).toContain("登录已过期");
+    expect(page.draftOwner).toBe("");
+
+    restoreStorageRead();
+    wx.removeStorageSync.mockImplementation((key: string) =>
+      storage.delete(key),
+    );
+    expect(token()).toBe("");
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.loginRequired).toBe(false);
+    expect(page.data.title).toBe("");
+    editField(page, "title", "B 重新登录后的约局");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    const create = requests.find(
+      (request) => request.data.query === CreateActiveDocument.toString(),
+    );
+    expect(create?.header?.Authorization).toBe("Bearer token-B");
     page.onUnload();
   });
 });

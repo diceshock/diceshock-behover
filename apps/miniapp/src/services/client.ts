@@ -35,34 +35,77 @@ function parseResponseBody(data: unknown): Record<string, unknown> | null {
 }
 
 let invalidatedToken: string | null = null;
+let invalidatedWhileUnreadable = false;
 let loginAttemptSeq = 0;
 let sessionMarkerToken = "";
 let sessionMarkerValue = "";
-const storedToken = (): string => wx.getStorageSync<string>(tokenKey);
 
-export const token = (): string => {
-  const value = storedToken();
+export const SESSION_UNAVAILABLE_MESSAGE = "登录状态暂时无法读取，请稍后重试";
+
+export type SessionRead = {
+  status: "authenticated" | "anonymous" | "unavailable";
+  token: string;
+};
+
+function readStoredToken():
+  | { readable: true; value: string }
+  | { readable: false } {
+  try {
+    return { readable: true, value: wx.getStorageSync<string>(tokenKey) ?? "" };
+  } catch {
+    return { readable: false };
+  }
+}
+
+export function readSession(): SessionRead {
+  const stored = readStoredToken();
+  if (!stored.readable) return { status: "unavailable", token: "" };
+  const value = stored.value;
+  if (!value) invalidatedWhileUnreadable = false;
+  if (invalidatedWhileUnreadable) return { status: "anonymous", token: "" };
   if (invalidatedToken !== null && value !== invalidatedToken)
     invalidatedToken = null;
-  return value === invalidatedToken ? "" : value;
+  if (value && value === invalidatedToken)
+    return { status: "anonymous", token: "" };
+  return value
+    ? { status: "authenticated", token: value }
+    : { status: "anonymous", token: "" };
+}
+
+export const token = (): string => {
+  const session = readSession();
+  return session.status === "authenticated" ? session.token : "";
 };
 export const saveToken = (value: string) => {
   wx.setStorageSync(tokenKey, value);
   invalidatedToken = null;
+  invalidatedWhileUnreadable = false;
   sessionMarkerToken = "";
   sessionMarkerValue = "";
   loginAttemptSeq += 1;
 };
 
 function invalidateStoredToken() {
-  const expiringToken = storedToken();
+  let expiringToken: string | null = null;
+  let readFailed = false;
+  try {
+    expiringToken = wx.getStorageSync<string>(tokenKey) ?? "";
+  } catch {
+    readFailed = true;
+  }
   try {
     wx.removeStorageSync(tokenKey);
   } catch {
     // Storage deletion may fail; the in-memory invalidation below still blocks
     // reuse of this credential until a new login replaces it or storage changes.
   }
-  invalidatedToken = expiringToken || null;
+  if (readFailed) {
+    invalidatedToken = null;
+    invalidatedWhileUnreadable = true;
+  } else {
+    invalidatedToken = expiringToken || null;
+    invalidatedWhileUnreadable = false;
+  }
   sessionMarkerToken = "";
   sessionMarkerValue = "";
 }
@@ -84,7 +127,8 @@ export function isLatestLoginAttempt(attempt: number): boolean {
 
 /** Opaque in-memory owner ID for cross-page handoffs; never expose the token. */
 export function currentSessionMarker(): string {
-  const value = token();
+  const session = readSession();
+  const value = session.status === "authenticated" ? session.token : "";
   if (!value) {
     sessionMarkerToken = "";
     sessionMarkerValue = "";
@@ -121,15 +165,27 @@ export function expireSession() {
   }
 }
 
+function sessionRejection(sessionToken: string): string | null {
+  if (!sessionToken) return null;
+  const session = readSession();
+  if (session.status === "unavailable") return SESSION_UNAVAILABLE_MESSAGE;
+  if (session.status !== "authenticated" || session.token !== sessionToken)
+    return "登录已过期，请重新登录";
+  return null;
+}
+
 const sessionStillCurrent = (sessionToken: string) =>
-  !sessionToken || token() === sessionToken;
+  sessionRejection(sessionToken) === null;
 
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
   url?.startsWith("/") ? apiOrigin + url : (url ?? "");
 
 export function uploadAvatar(filePath: string): Promise<string> {
-  const sessionToken = token();
+  const session = readSession();
+  if (session.status === "unavailable")
+    return Promise.reject(new Error(SESSION_UNAVAILABLE_MESSAGE));
+  const sessionToken = session.status === "authenticated" ? session.token : "";
   return new Promise((resolve, reject) =>
     wx.uploadFile({
       url: `${apiOrigin}/api/miniapp/avatar`,
@@ -139,7 +195,8 @@ export function uploadAvatar(filePath: string): Promise<string> {
       success(result) {
         try {
           if (result.statusCode === 401) {
-            if (sessionToken && token() === sessionToken) expireSession();
+            if (sessionToken && sessionStillCurrent(sessionToken))
+              expireSession();
             return reject(new Error("登录已过期，请重新登录"));
           }
           const body = parseResponseBody(result.data);
@@ -155,8 +212,8 @@ export function uploadAvatar(filePath: string): Promise<string> {
             !url.trim()
           )
             return reject(new Error(message));
-          if (!sessionStillCurrent(sessionToken))
-            return reject(new Error("登录已过期，请重新登录"));
+          const rejection = sessionRejection(sessionToken);
+          if (rejection) return reject(new Error(rejection));
           resolve(mediaUrl(url));
         } catch {
           reject(new Error("头像上传失败，请重试"));
@@ -168,9 +225,12 @@ export function uploadAvatar(filePath: string): Promise<string> {
 }
 
 function request<T>(path: string, data: object): Promise<T> {
-  const sessionToken = token();
   const establishesSession =
     path === "/api/miniapp/login" || path === "/api/miniapp/verify";
+  const session = readSession();
+  if (session.status === "unavailable" && !establishesSession)
+    return Promise.reject(new Error(SESSION_UNAVAILABLE_MESSAGE));
+  const sessionToken = session.status === "authenticated" ? session.token : "";
   return new Promise((resolve, reject) =>
     wx.request<ResponseBody>({
       url: apiOrigin + path,
@@ -187,7 +247,11 @@ function request<T>(path: string, data: object): Promise<T> {
             typeof result.statusCode === "number" ? result.statusCode : 0;
           const body = parseResponseBody(result.data);
           if (status === 401) {
-            if (!establishesSession && sessionToken && token() === sessionToken)
+            if (
+              !establishesSession &&
+              sessionToken &&
+              sessionStillCurrent(sessionToken)
+            )
               expireSession();
             return reject(
               new Error(
@@ -203,7 +267,11 @@ function request<T>(path: string, data: object): Promise<T> {
               entry.extensions.code === "UNAUTHORIZED",
           );
           if (unauthorized) {
-            if (!establishesSession && sessionToken && token() === sessionToken)
+            if (
+              !establishesSession &&
+              sessionToken &&
+              sessionStillCurrent(sessionToken)
+            )
               expireSession();
             return reject(new Error("登录已过期，请重新登录"));
           }
@@ -213,8 +281,8 @@ function request<T>(path: string, data: object): Promise<T> {
             );
           // Logout intentionally returns 204 No Content.
           if (path === "/api/miniapp/logout" && status === 204) {
-            if (!sessionStillCurrent(sessionToken))
-              return reject(new Error("登录已过期，请重新登录"));
+            const rejection = sessionRejection(sessionToken);
+            if (rejection) return reject(new Error(rejection));
             return resolve({} as T);
           }
           if (
@@ -242,8 +310,10 @@ function request<T>(path: string, data: object): Promise<T> {
             )
               return reject(new Error("服务端返回异常，请稍后重试"));
           }
-          if (!establishesSession && !sessionStillCurrent(sessionToken))
-            return reject(new Error("登录已过期，请重新登录"));
+          if (!establishesSession) {
+            const rejection = sessionRejection(sessionToken);
+            if (rejection) return reject(new Error(rejection));
+          }
           resolve(body as T);
         } catch {
           reject(new Error("服务端返回异常，请稍后重试"));

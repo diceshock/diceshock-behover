@@ -20,6 +20,23 @@ type GameCard = {
 };
 
 const PICK_STORAGE = "pending-board-game";
+const STORE_PREF_STORAGE = "board-game-store";
+
+function readStorePreference(): string {
+  try {
+    return wx.getStorageSync<string>(STORE_PREF_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorePreference(storeId: string) {
+  try {
+    wx.setStorageSync(STORE_PREF_STORAGE, storeId);
+  } catch {
+    // The preferred store is optional; the page can continue in memory.
+  }
+}
 
 function removePendingPick() {
   try {
@@ -87,7 +104,7 @@ definePage({
   pickSource: "",
   searchTimer: null as ReturnType<typeof setTimeout> | null,
   onLoad(options: Record<string, string | undefined>) {
-    const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+    const stored = readStorePreference();
     this.pickSource = options.pickSource ?? "";
     this.setData({
       pickMode: options.pick === "1",
@@ -104,29 +121,32 @@ definePage({
   async ensureStores() {
     try {
       const { trpgStores } = await graphql(StoresDocument);
+      if (this.disposed) return;
       const chips = trpgStores.map((store) => ({
         id: store.id,
         name: store.name,
       }));
-      const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+      const stored = readStorePreference();
       const storeId = chips.some((store) => store.id === this.data.storeId)
         ? this.data.storeId
         : chips.some((store) => store.id === stored)
           ? stored
           : (chips[0]?.id ?? "");
       if (!this.disposed) this.setData({ storeChips: chips, storeId });
-      wx.setStorageSync("board-game-store", storeId);
+      writeStorePreference(storeId);
       await this.load(false);
     } catch (error) {
-      this.setData({
-        error: error instanceof Error ? error.message : "门店加载失败",
-      });
+      if (!this.disposed)
+        this.setData({
+          error: error instanceof Error ? error.message : "门店加载失败",
+        });
     }
   },
   pickStore(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
+    if (this.disposed) return;
     const storeId = e.currentTarget.dataset.id ?? "";
     if (!storeId || storeId === this.data.storeId) return;
-    wx.setStorageSync("board-game-store", storeId);
+    writeStorePreference(storeId);
     this.setData({ storeId, games: [] });
     this.load(false);
   },

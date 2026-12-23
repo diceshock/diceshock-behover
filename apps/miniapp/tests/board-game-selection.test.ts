@@ -1,9 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { StoresDocument } from "../src/graphql/__generated__/operations";
+import {
+  BoardGamesDocument,
+  StoresDocument,
+} from "../src/graphql/__generated__/operations";
 import { expireSession, saveToken } from "../src/services/client";
 
 type RequestOptions = {
-  data: { query?: string };
+  data: {
+    query?: string;
+    variables?: { input?: { storeId?: string } };
+  };
   success: (result: { statusCode: number; data: unknown }) => void;
 };
 
@@ -56,10 +62,18 @@ type ActivePage = {
 };
 
 type GamesPage = {
-  data: { error: string };
+  data: Record<string, unknown> & {
+    error: string;
+    storeId: string;
+    storeChips: { id: string; name: string }[];
+    games: unknown[];
+  };
   pickSource: string;
   onLoad: (options: Record<string, string | undefined>) => void;
+  onShow: () => void;
   onUnload: () => void;
+  ensureStores: () => Promise<void>;
+  pickStore: (e: { currentTarget: { dataset: { id: string } } }) => void;
   open: (e: {
     currentTarget: {
       dataset: { id: string; name: string; cover: string };
@@ -190,6 +204,72 @@ function failRemoveForPendingPick() {
   wx.removeStorageSync.mockImplementation((key: string) => {
     if (key === PICK_STORAGE) throw new Error("cache remove failed");
     return original?.(key);
+  });
+}
+
+const STORE_PREF_STORAGE = "board-game-store";
+
+function respondGamesRequests() {
+  wx.request.mockImplementation((options: RequestOptions) => {
+    const query = options.data.query ?? "";
+    if (query === StoresDocument.toString()) {
+      options.success({
+        statusCode: 200,
+        data: {
+          data: {
+            trpgStores: [
+              { id: "store-a", name: "验收门店甲" },
+              { id: "store-b", name: "验收门店乙" },
+            ],
+          },
+        },
+      });
+      return;
+    }
+    if (query === BoardGamesDocument.toString()) {
+      const storeId = options.data.variables?.input?.storeId ?? "";
+      options.success({
+        statusCode: 200,
+        data: {
+          data: {
+            ownedBoardGames: [
+              {
+                id: `game-${storeId}`,
+                schName: storeId === "store-b" ? "卡坦岛乙" : "卡坦岛甲",
+                engName: "",
+                playerNum: "[2,3,4]",
+                bestPlayerNum: "[3]",
+                coverUrl: null,
+                gstoneRating: null,
+                stock: 1,
+              },
+            ],
+          },
+        },
+      });
+      return;
+    }
+    throw new Error("unexpected request");
+  });
+}
+
+function failPreferenceRead() {
+  const original = wx.getStorageSync.getMockImplementation() as
+    | ((key: string) => string)
+    | undefined;
+  wx.getStorageSync.mockImplementation((key: string) => {
+    if (key === STORE_PREF_STORAGE) throw new Error("preference read failed");
+    return original ? original(key) : "";
+  });
+}
+
+function failPreferenceWrite() {
+  const original = wx.setStorageSync.getMockImplementation() as
+    | ((key: string, value: string) => void)
+    | undefined;
+  wx.setStorageSync.mockImplementation((key: string, value: string) => {
+    if (key === STORE_PREF_STORAGE) throw new Error("preference write failed");
+    original?.(key, value);
   });
 }
 
@@ -377,5 +457,102 @@ describe("pending board game selection ownership", () => {
     expect(fresh.data.boardGameId).toBe("");
     expect(fresh.data.boardGameName).toBe("");
     fresh.onUnload();
+  });
+
+  it("keeps route store onLoad when the board game preference read fails", async () => {
+    saveToken("token-A");
+    failPreferenceRead();
+    const games = await loadGamesPage();
+    expect(() => games.onLoad({ storeId: "store-b" })).not.toThrow();
+    expect(games.data.storeId).toBe("store-b");
+    games.onUnload();
+  });
+
+  it("loads available stores and games when the preference read fails", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    failPreferenceRead();
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(2));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+    expect(games.data.storeId).toBe("store-a");
+    expect(games.data.error).toBe("");
+    expect((games.data.games as { name: string }[])[0].name).toBe("卡坦岛甲");
+    games.onUnload();
+  });
+
+  it("still selects a store and loads games when the preference write fails", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    failPreferenceWrite();
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(2));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+    expect(games.data.storeId).toBe("store-a");
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("switches stores and reloads games when the preference write fails in pickStore", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(2));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+    failPreferenceWrite();
+    expect(() =>
+      games.pickStore({ currentTarget: { dataset: { id: "store-b" } } }),
+    ).not.toThrow();
+    expect(games.data.storeId).toBe("store-b");
+    await vi.waitFor(() =>
+      expect((games.data.games as { name: string }[])[0]?.name).toBe(
+        "卡坦岛乙",
+      ),
+    );
+    expect(games.data.error).toBe("");
+    games.onUnload();
+  });
+
+  it("still browses board games when the preference cache is fully unavailable", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    failPreferenceRead();
+    failPreferenceWrite();
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(2));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+    expect(games.data.storeId).toBe("store-a");
+    expect(games.data.error).toBe("");
+    expect((games.data.games as { name: string }[])[0].name).toBe("卡坦岛甲");
+    games.onUnload();
+  });
+
+  it("does not write an async store error after the games page is unloaded", async () => {
+    saveToken("token-A");
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const before = JSON.stringify(games.data);
+    games.onUnload();
+    pending[0].success({
+      statusCode: 500,
+      data: { message: "门店加载失败" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.error).toBe("");
+    expect(JSON.stringify(games.data)).toBe(before);
   });
 });
