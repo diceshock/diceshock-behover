@@ -5,6 +5,10 @@
     {{detailError || '约局详情加载失败，请重试'}}
     <button class="chip" bindtap="retryDetail" disabled="{{detailLoading || busy}}">重试加载</button>
   </view>
+  <view wx:if="{{loginRequired}}" class="card">
+    <view class="muted">请先登录后继续填写约局草稿。</view>
+    <button class="primary" bindtap="relogin" disabled="{{loginOpening}}">重新登录</button>
+  </view>
 
   <view class="section">{{editingId ? '编辑约局' : '发起约局'}}</view>
 
@@ -59,7 +63,7 @@
       <view wx:if="{{kind === 'mahjong'}}">
         <view class="label">玩法</view>
         <picker range="{{formats}}" value="{{formatIndex}}" data-key="formatIndex" bindchange="pick" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">
-          <view class="picker">{{formats[formatIndex]}} ▾</view>
+          <view class="picker">{{formats[formatIndex] || '未设置'}} ▾</view>
         </picker>
       </view>
     </view>

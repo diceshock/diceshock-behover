@@ -57,6 +57,7 @@ type ActivePage = {
 
 type GamesPage = {
   data: { error: string };
+  pickSource: string;
   onLoad: (options: Record<string, string | undefined>) => void;
   onUnload: () => void;
   open: (e: {
@@ -184,6 +185,14 @@ async function pickFor(active: ActivePage) {
   return { games, source };
 }
 
+function failRemoveForPendingPick() {
+  const original = wx.removeStorageSync.getMockImplementation();
+  wx.removeStorageSync.mockImplementation((key: string) => {
+    if (key === PICK_STORAGE) throw new Error("cache remove failed");
+    return original?.(key);
+  });
+}
+
 describe("pending board game selection ownership", () => {
   it("keeps a same-session selection without storing the raw token", async () => {
     const active = await setupActive();
@@ -271,6 +280,95 @@ describe("pending board game selection ownership", () => {
     expect(storage.has(PICK_STORAGE)).toBe(true);
     active.onUnload();
     expect(storage.has(PICK_STORAGE)).toBe(false);
+
+    const fresh = await loadActivePage();
+    fresh.onLoad({});
+    fresh.onShow();
+    await vi.waitFor(() => expect(fresh.data.stores).toHaveLength(3));
+    expect(fresh.data.boardGameId).toBe("");
+    expect(fresh.data.boardGameName).toBe("");
+    fresh.onUnload();
+  });
+
+  it("reports a cache write failure without navigating back or storing a selection", async () => {
+    const active = await setupActive();
+    active.chooseGame();
+    const navigation = wx.navigateTo.mock.calls.at(-1)?.[0] as { url: string };
+    const source =
+      new URL(navigation.url, "https://example.test").searchParams.get(
+        "pickSource",
+      ) ?? "";
+    const games = await loadGamesPage();
+    games.onLoad({ pick: "1", storeId: "store-a", pickSource: source });
+    const originalSet = wx.setStorageSync.getMockImplementation() as
+      | ((key: string, value: string) => void)
+      | undefined;
+    wx.setStorageSync.mockImplementation((key: string, value: string) => {
+      if (key === PICK_STORAGE) throw new Error("cache write failed");
+      originalSet?.(key, value);
+    });
+    expect(() =>
+      games.open({
+        currentTarget: {
+          dataset: { id: "game-1", name: "阿瓦隆", cover: "" },
+        },
+      }),
+    ).not.toThrow();
+    expect(games.data.error).not.toBe("");
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    expect(storage.has(PICK_STORAGE)).toBe(false);
+    games.onUnload();
+    active.onUnload();
+  });
+
+  it("clears A's draft even when cache deletion fails and never gives A's game to B", async () => {
+    const active = await setupActive();
+    const { games } = await pickFor(active);
+    expect(storage.has(PICK_STORAGE)).toBe(true);
+    failRemoveForPendingPick();
+    expect(() => expireSession()).not.toThrow();
+    expect(active.data.title).toBe("");
+    expect(active.data.boardGameId).toBe("");
+    expect(games.pickSource).toBe("");
+    expect(storage.has(PICK_STORAGE)).toBe(true);
+
+    saveToken("token-B");
+    active.onShow();
+    await vi.waitFor(() => expect(active.data.stores).toHaveLength(3));
+    expect(active.data.title).toBe("");
+    expect(active.data.boardGameId).toBe("");
+    expect(active.data.boardGameName).toBe("");
+    active.onUnload();
+    games.onUnload();
+  });
+
+  it("treats a pending cache read failure as no selection and still initializes", async () => {
+    const active = await setupActive();
+    const requestCallsBefore = wx.request.mock.calls.length;
+    const originalGet = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === PICK_STORAGE) throw new Error("cache read failed");
+      return originalGet ? originalGet(key) : "";
+    });
+    active.onShow();
+    await vi.waitFor(() =>
+      expect(wx.request.mock.calls.length).toBeGreaterThan(requestCallsBefore),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(active.data.title).toBe("周五桌游局");
+    expect(active.data.error).toBe("");
+    active.onUnload();
+  });
+
+  it("tolerates cache cleanup failure during unload and does not accept the stale pick later", async () => {
+    const active = await setupActive();
+    await pickFor(active);
+    expect(storage.has(PICK_STORAGE)).toBe(true);
+    failRemoveForPendingPick();
+    expect(() => active.onUnload()).not.toThrow();
+    expect(storage.has(PICK_STORAGE)).toBe(true);
 
     const fresh = await loadActivePage();
     fresh.onLoad({});

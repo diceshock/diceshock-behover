@@ -10,7 +10,7 @@ import { expireSession, saveToken } from "../src/services/client";
 type RequestOptions = {
   url: string;
   header?: Record<string, string>;
-  data: { query?: string };
+  data: { query?: string; variables?: Record<string, unknown> };
   success: (result: { statusCode: number; data: unknown }) => void;
 };
 
@@ -146,6 +146,8 @@ type ActiveEditPage = {
     detailReady: boolean;
     detailFailed: boolean;
     detailError: string;
+    loginRequired: boolean;
+    loginOpening: boolean;
   };
   disposed: boolean;
   detailLoaded: boolean;
@@ -158,7 +160,12 @@ type ActiveEditPage = {
   submit: () => void;
   chooseGame: () => void;
   retryDetail: () => void;
+  relogin: () => void;
   setData: (patch: Record<string, unknown>) => void;
+  pick: (e: {
+    detail: { value: string };
+    currentTarget: { dataset: { key: string } };
+  }) => void;
   field: (e: {
     detail: { value: string };
     currentTarget: { dataset: { key: string } };
@@ -191,6 +198,32 @@ async function loadPage() {
 
 function hasMutation(query: string) {
   return requests.some((request) => request.data.query === query);
+}
+
+function mutationInput(query: string) {
+  const request = requests.find((item) => item.data.query === query);
+  const variables = request?.data.variables as
+    | { input?: Record<string, unknown> }
+    | undefined;
+  return variables?.input;
+}
+
+function holdStoresAndActive() {
+  const stores: RequestOptions[] = [];
+  const active: RequestOptions[] = [];
+  wx.request.mockImplementation((options: RequestOptions) => {
+    requests.push(options);
+    if (options.data.query === StoresDocument.toString()) {
+      stores.push(options);
+      return;
+    }
+    if (options.data.query === ActiveDocument.toString()) {
+      active.push(options);
+      return;
+    }
+    respond(options);
+  });
+  return { stores, active };
 }
 
 function editField(page: ActiveEditPage, key: string, value: string) {
@@ -767,6 +800,534 @@ describe("active edit draft isolation", () => {
       { id: "", name: "不指定门店" },
       { id: "store-b", name: "B 的门店" },
     ]);
+    page.onUnload();
+  });
+
+  it("does not let old detail A unlock editing while init B's stores are pending", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.active[0].success({
+      statusCode: 200,
+      data: activeDataWith("A 详情"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.title).toBe("");
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.detailLoading).toBe(true);
+    expect(page.data.detailFailed).toBe(false);
+    editField(page, "title", "被旧详情解锁的输入");
+    expect(page.data.title).toBe("");
+
+    held.stores[1].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(2));
+    held.active[1].success({
+      statusCode: 200,
+      data: activeDataWith("B 详情"),
+    });
+    await vi.waitFor(() => expect(page.data.title).toBe("B 详情"));
+    expect(page.data.detailReady).toBe(true);
+    page.onUnload();
+  });
+
+  it("does not let a late detail success clear the newer init's store failure", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.stores[1].success({
+      statusCode: 500,
+      data: { message: "门店 B 加载失败" },
+    });
+    await vi.waitFor(() =>
+      expect(page.data.error).toContain("门店 B 加载失败"),
+    );
+    held.active[0].success({
+      statusCode: 200,
+      data: activeDataWith("旧详情 A"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.error).toContain("门店 B 加载失败");
+    expect(page.data.detailFailed).toBe(true);
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.title).toBe("");
+    page.onUnload();
+  });
+
+  it("does not let a stale detail failure end the newer init's loading", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.active[0].success({
+      statusCode: 500,
+      data: { message: "旧详情 A 加载失败" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.error).toBe("");
+    expect(page.data.detailError).toBe("");
+    expect(page.data.detailLoading).toBe(true);
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.title).toBe("");
+
+    held.stores[1].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(2));
+    held.active[1].success({
+      statusCode: 200,
+      data: activeDataWith("B 详情"),
+    });
+    await vi.waitFor(() => expect(page.data.title).toBe("B 详情"));
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.detailLoading).toBe(false);
+    page.onUnload();
+  });
+
+  it("only lets the latest of three overlapping onShow detail requests update the form", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.stores[1].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(2));
+
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(3));
+    held.active[1].success({
+      statusCode: 200,
+      data: activeDataWith("第二次详情"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.title).toBe("");
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.detailLoading).toBe(true);
+    held.active[0].success({
+      statusCode: 500,
+      data: { message: "第一次详情失败" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.error).toBe("");
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.detailLoading).toBe(true);
+
+    held.stores[2].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(3));
+    held.active[2].success({
+      statusCode: 200,
+      data: activeDataWith("第三次详情"),
+    });
+    await vi.waitFor(() => expect(page.data.title).toBe("第三次详情"));
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.detailLoading).toBe(false);
+    page.onUnload();
+  });
+
+  it("does not let an old detail success change state after an identity switch", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(2));
+    held.active[0].success({
+      statusCode: 200,
+      data: activeDataWith("A 迟到详情"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.draftOwner).toBe("token-B");
+    expect(page.data.editingId).toBe("");
+    expect(page.data.title).toBe("");
+    expect(page.data.detailReady).toBe(false);
+    expect(page.data.detailLoading).toBe(false);
+    page.onUnload();
+  });
+
+  it("ignores a detail response that arrives after the page is unloaded", async () => {
+    saveToken("token-A");
+    const held = holdStoresAndActive();
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(held.stores).toHaveLength(1));
+    held.stores[0].success({ statusCode: 200, data: storesResponse });
+    await vi.waitFor(() => expect(held.active).toHaveLength(1));
+    page.onUnload();
+    const before = JSON.stringify(page.data);
+    held.active[0].success({
+      statusCode: 200,
+      data: activeDataWith("卸载后迟到详情"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(JSON.stringify(page.data)).toBe(before);
+  });
+
+  it("preserves a null time and nullable fields when only the title changes", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("旧标题", {
+            time: null,
+            content: null,
+            boardGame: null,
+            format: null,
+            kind: "board",
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("旧标题"));
+    expect(page.data.time).toBe("");
+    editField(page, "title", "只改标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      title: "只改标题",
+      time: null,
+      content: null,
+      boardGameId: null,
+      format: null,
+      date: "2026-12-24",
+      maxPlayers: 6,
+    });
+    page.onUnload();
+  });
+
+  it("preserves an explicit time when only the title changes", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("14:30 的约局", { time: "14:30" }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("14:30 的约局"));
+    expect(page.data.time).toBe("14:30");
+    editField(page, "title", "只改标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      time: "14:30",
+      title: "只改标题",
+    });
+    page.onUnload();
+  });
+
+  it("submits a time the user explicitly selects", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("可修改时间的约局", { time: "14:30" }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.title).toBe("可修改时间的约局"));
+    page.pick({
+      currentTarget: { dataset: { key: "time" } },
+      detail: { value: "20:15" },
+    });
+    expect(page.data.time).toBe("20:15");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      time: "20:15",
+    });
+    page.onUnload();
+  });
+
+  it("keeps the default time for a new active", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.time).toBe("19:00");
+    editField(page, "title", "新约局");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    expect(mutationInput(CreateActiveDocument.toString())).toMatchObject({
+      title: "新约局",
+      time: "19:00",
+    });
+    page.onUnload();
+  });
+
+  it("preserves original nullable fields after a failed detail load retries successfully", async () => {
+    saveToken("token-A");
+    let activeAttempts = 0;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        activeAttempts += 1;
+        if (activeAttempts === 1) {
+          options.success({
+            statusCode: 500,
+            data: { message: "详情加载失败" },
+          });
+          return;
+        }
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("重试后的约局", {
+            time: null,
+            content: null,
+            boardGame: null,
+            format: null,
+            kind: "board",
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.detailFailed).toBe(true));
+    page.retryDetail();
+    await vi.waitFor(() => expect(page.data.title).toBe("重试后的约局"));
+    expect(page.data.time).toBe("");
+    expect(page.data.detailReady).toBe(true);
+    editField(page, "title", "重试后只改标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      time: null,
+      content: null,
+      boardGameId: null,
+      format: null,
+      title: "重试后只改标题",
+    });
+    page.onUnload();
+  });
+
+  it("preserves a legacy mahjong active with a null format", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: activeDataWith("未设置玩法的旧日麻局", {
+            kind: "mahjong",
+            format: null,
+            time: null,
+            maxPlayers: 4,
+            content: null,
+          }),
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() =>
+      expect(page.data.title).toBe("未设置玩法的旧日麻局"),
+    );
+    expect(page.data.formatIndex).toBe(-1);
+    editField(page, "title", "只改日麻标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(mutationInput(UpdateActiveDocument.toString())).toMatchObject({
+      format: null,
+      time: null,
+      title: "只改日麻标题",
+    });
+    page.onUnload();
+  });
+
+  it("still clears session state when removing the pending pick cache throws", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 草稿");
+    wx.removeStorageSync.mockImplementation(() => {
+      throw new Error("cache remove failed");
+    });
+    expect(() => expireSession()).not.toThrow();
+    expect(page.draftOwner).toBe("");
+    expect(page.data.title).toBe("");
+    expect(page.data.content).toBe("");
+    expect(page.data.draftEditable).toBe(false);
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.error).toContain("登录已过期");
+    page.onUnload();
+  });
+
+  it("ignores a pending board game cache read failure during init", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "已加载草稿");
+    const storeCallsBefore = requests.filter(
+      (request) => request.data.query === StoresDocument.toString(),
+    ).length;
+    const getStorage = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === "pending-board-game") throw new Error("cache read failed");
+      return getStorage ? getStorage(key) : "";
+    });
+    page.onShow();
+    await vi.waitFor(() =>
+      expect(
+        requests.filter(
+          (request) => request.data.query === StoresDocument.toString(),
+        ).length,
+      ).toBe(storeCallsBefore + 1),
+    );
+    expect(page.data.title).toBe("已加载草稿");
+    expect(page.data.error).toBe("");
+    expect(page.data.draftEditable).toBe(true);
+    page.onUnload();
+  });
+
+  it("offers manual re-login after repeated cancelled prompts without looping", async () => {
+    const page = await loadPage();
+    page.onLoad({
+      kind: "mahjong",
+      storeId: "store-a",
+      boardGameId: "game-route",
+      boardGameName: encodeURIComponent("阿瓦隆"),
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(wx.navigateTo).toHaveBeenCalledTimes(1));
+    expect(page.data.loginRequired).toBe(true);
+    expect(page.data.draftEditable).toBe(false);
+    page.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    page.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(wx.navigateTo).toHaveBeenCalledTimes(1);
+    expect(page.data.loginRequired).toBe(true);
+    expect(page.data.loginOpening).toBe(false);
+    expect(page.data).toMatchObject({
+      kind: "mahjong",
+      storeIdParam: "store-a",
+      boardGameId: "game-route",
+      boardGameName: "阿瓦隆",
+    });
+    page.onUnload();
+  });
+
+  it("opens one login page for repeated manual re-login taps and recovers after success", async () => {
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(wx.navigateTo).toHaveBeenCalledTimes(1));
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.loginOpening).toBe(false));
+    page.relogin();
+    page.relogin();
+    page.relogin();
+    expect(wx.navigateTo).toHaveBeenCalledTimes(2);
+    expect(page.data.loginOpening).toBe(true);
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.loginRequired).toBe(false);
+    expect(page.data.draftEditable).toBe(true);
+    expect(page.data.loginOpening).toBe(false);
+    editField(page, "title", "B 恢复后的约局");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    const create = requests.find(
+      (request) => request.data.query === CreateActiveDocument.toString(),
+    );
+    expect(create?.header?.Authorization).toBe("Bearer token-B");
+    page.onUnload();
+  });
+
+  it("recovers from an expired session through the manual login button", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 私有草稿");
+    expireSession();
+    expect(page.data.loginRequired).toBe(true);
+    expect(page.data.draftEditable).toBe(false);
+    expect(page.data.title).toBe("");
+    const navBefore = wx.navigateTo.mock.calls.length;
+    page.relogin();
+    expect(wx.navigateTo).toHaveBeenCalledTimes(navBefore + 1);
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.loginRequired).toBe(false);
+    expect(page.data.draftEditable).toBe(true);
+    expect(page.data.title).toBe("");
+    editField(page, "title", "B 自己的约局");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
     page.onUnload();
   });
 });

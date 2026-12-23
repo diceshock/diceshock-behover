@@ -635,4 +635,62 @@ describe("miniapp phone login page", () => {
     earlier.onUnload();
     later.onUnload();
   });
+
+  it("does not let a late phoneLogin event from an unloaded page supersede the active login", async () => {
+    const earlier = await loadPage();
+    const later = await loadPage();
+    earlier.onLoad();
+    later.onLoad();
+    const login: { success: (result: { code: string }) => void }[] = [];
+    wx.login.mockImplementation(
+      (options: { success: (result: { code: string }) => void }) =>
+        login.push(options),
+    );
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) =>
+      pending.push(options),
+    );
+    later.phoneLogin({ detail: { code: "phone-later" } });
+    await vi.waitFor(() => expect(login).toHaveLength(1));
+    earlier.onUnload();
+    earlier.phoneLogin({ detail: { code: "phone-earlier" } });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(login).toHaveLength(1);
+    expect(pending).toHaveLength(0);
+    login[0].success({ code: "wx-later" });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    pending[0].success({
+      statusCode: 200,
+      data: { accessToken: "token-later" },
+    });
+    await vi.waitFor(() =>
+      expect(wx.setStorageSync).toHaveBeenCalledWith(
+        "diceshock-miniapp-session",
+        "token-later",
+      ),
+    );
+    expect(wx.navigateBack).toHaveBeenCalledTimes(1);
+    later.onUnload();
+  });
+
+  it("does nothing when an unloaded page receives repeated phoneLogin events", async () => {
+    const page = await loadPage();
+    page.onLoad();
+    page.onUnload();
+    const dataBefore = JSON.stringify(page.data);
+    wx.requirePrivacyAuthorize.mockClear();
+    wx.login.mockClear();
+    wx.request.mockClear();
+    wx.navigateBack.mockClear();
+    wx.redirectTo.mockClear();
+    page.phoneLogin({ detail: { code: "phone-one" } });
+    page.phoneLogin({ detail: { code: "phone-two" } });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(wx.requirePrivacyAuthorize).not.toHaveBeenCalled();
+    expect(wx.login).not.toHaveBeenCalled();
+    expect(wx.request).not.toHaveBeenCalled();
+    expect(wx.navigateBack).not.toHaveBeenCalled();
+    expect(wx.redirectTo).not.toHaveBeenCalled();
+    expect(JSON.stringify(page.data)).toBe(dataBefore);
+  });
 });

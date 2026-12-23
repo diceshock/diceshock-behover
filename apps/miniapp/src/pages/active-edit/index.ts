@@ -38,6 +38,14 @@ function newPickFlowId(): string {
   return `pf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
+function removePendingPick() {
+  try {
+    wx.removeStorageSync(PICK_STORAGE);
+  } catch {
+    // The cache is advisory; a storage failure must never block session cleanup.
+  }
+}
+
 function blankDraftData() {
   return {
     editingId: "",
@@ -67,6 +75,8 @@ definePage({
     detailReady: false,
     detailFailed: false,
     detailError: "",
+    loginRequired: false,
+    loginOpening: false,
   },
   detailLoaded: false,
   storesLoaded: false,
@@ -102,9 +112,10 @@ definePage({
     });
   },
   onUnload() {
-    wx.removeStorageSync(PICK_STORAGE);
+    removePendingPick();
   },
   onShow() {
+    if (this.data.loginOpening) this.setData({ loginOpening: false });
     void this.init();
   },
   clearSession() {
@@ -115,7 +126,7 @@ definePage({
     this.storesLoaded = false;
     this.draftOwner = "";
     this.loginRequested = false;
-    wx.removeStorageSync(PICK_STORAGE);
+    removePendingPick();
     if (this.disposed) return;
     this.setData({
       ...blankDraftData(),
@@ -124,14 +135,35 @@ definePage({
       detailReady: false,
       detailFailed: false,
       detailError: "",
+      loginRequired: true,
+      loginOpening: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
   },
   requestLogin() {
-    if (this.loginRequested) return;
+    if (this.loginRequested || this.data.loginOpening) return;
     this.loginRequested = true;
-    wx.navigateTo({ url: "/pages/login/index" });
+    this.openLogin();
+  },
+  openLogin() {
+    this.setData({ loginOpening: true });
+    try {
+      wx.navigateTo({
+        url: "/pages/login/index",
+        fail: () => {
+          if (!this.disposed) this.setData({ loginOpening: false });
+        },
+      });
+    } catch {
+      if (!this.disposed) this.setData({ loginOpening: false });
+    }
+  },
+  relogin() {
+    if (this.disposed || !this.data.loginRequired || this.data.loginOpening)
+      return;
+    this.loginRequested = true;
+    this.openLogin();
   },
   canEditDraft() {
     return (
@@ -151,7 +183,7 @@ definePage({
     const sessionToken = token();
     if (!sessionToken) {
       if (this.draftOwner) this.clearSession();
-      if (this.data.draftEditable) this.setData({ draftEditable: false });
+      this.setData({ draftEditable: false, loginRequired: true });
       if (!this.loginRequested) {
         this.requestLogin();
       } else if (!this.data.error) {
@@ -176,7 +208,7 @@ definePage({
         this.detailLoaded = false;
         this.storesLoaded = false;
         this.pickFlowId = newPickFlowId();
-        wx.removeStorageSync(PICK_STORAGE);
+        removePendingPick();
       } else if (this.routePrefill) {
         this.setData({
           ...blankDraftData(),
@@ -191,10 +223,15 @@ definePage({
       this.hadOwner = true;
     }
     const initId = ++this.initSeq;
+    // Invalidate any detail request from the previous init before waiting on
+    // the new store request, so an old response cannot unlock this init.
+    this.detailRequestSeq += 1;
     const epoch = this.draftEpoch;
     const editing = !!this.data.editingId && !this.detailLoaded;
     this.setData({
       draftEditable: true,
+      loginRequired: false,
+      loginOpening: false,
       ...(options.preserveError ? {} : { error: "" }),
       ...(editing
         ? {
@@ -209,7 +246,7 @@ definePage({
     try {
       await this.loadStores();
       if (this.isStaleInit(epoch, sessionToken, initId)) return;
-      if (editing) await this.loadActive();
+      if (editing) await this.loadActive(initId);
     } catch (error) {
       if (this.isStaleInit(epoch, sessionToken, initId)) return;
       const message =
@@ -228,9 +265,14 @@ definePage({
     }
   },
   takePickedGame() {
-    const raw = wx.getStorageSync<string>(PICK_STORAGE);
+    let raw = "";
+    try {
+      raw = wx.getStorageSync<string>(PICK_STORAGE) ?? "";
+    } catch {
+      return;
+    }
     if (!raw) return;
-    wx.removeStorageSync(PICK_STORAGE);
+    removePendingPick();
     let picked: PickedBoardGame | null = null;
     try {
       picked = JSON.parse(raw) as PickedBoardGame;
@@ -256,7 +298,7 @@ definePage({
   chooseGame() {
     if (!this.canEditDraft()) return;
     this.pickFlowId = newPickFlowId();
-    wx.removeStorageSync(PICK_STORAGE);
+    removePendingPick();
     const storeId = this.data.stores[this.data.storeIndex]?.id ?? "";
     wx.navigateTo({
       url: `/pages/games/index?pick=1&storeId=${encodeURIComponent(storeId)}&pickSource=${encodeURIComponent(this.pickFlowId)}`,
@@ -298,24 +340,21 @@ definePage({
     this.storesLoaded = true;
     this.setData({ stores, storeIndex });
   },
-  async loadActive() {
+  async loadActive(initId?: number) {
+    const initSequence = initId ?? this.initSeq;
     const requestId = ++this.detailRequestSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
     const id = this.data.editingId;
+    const isCurrent = () =>
+      !this.isStaleInit(epoch, owner, initSequence) &&
+      this.data.editingId === id &&
+      requestId === this.detailRequestSeq;
     try {
       const { active } = await graphql(ActiveDocument, {
         id,
       });
-      if (
-        this.disposed ||
-        epoch !== this.draftEpoch ||
-        owner !== this.draftOwner ||
-        token() !== owner ||
-        this.data.editingId !== id ||
-        requestId !== this.detailRequestSeq
-      )
-        return;
+      if (!isCurrent()) return;
       const storeIndex = this.data.stores.findIndex(
         (store) => store.id === active.storeId,
       );
@@ -328,10 +367,13 @@ definePage({
         boardGameName: active.boardGame?.schName ?? "",
         boardGameCover: active.boardGame?.coverUrl ?? "",
         date: active.date,
-        time: active.time ?? "19:00",
+        time: active.time ?? "",
         maxPlayers: String(active.maxPlayers),
         storeIndex: Math.max(0, storeIndex),
-        formatIndex: Math.max(0, MAHJONG_FORMATS.indexOf(active.format ?? "")),
+        formatIndex:
+          active.kind === "mahjong"
+            ? MAHJONG_FORMATS.indexOf(active.format ?? "")
+            : 0,
         detailLoading: false,
         detailReady: true,
         detailFailed: false,
@@ -339,15 +381,7 @@ definePage({
         error: "",
       });
     } catch (error) {
-      if (
-        this.disposed ||
-        epoch !== this.draftEpoch ||
-        owner !== this.draftOwner ||
-        token() !== owner ||
-        this.data.editingId !== id ||
-        requestId !== this.detailRequestSeq
-      )
-        return;
+      if (!isCurrent()) return;
       const message =
         (error instanceof Error && error.message) || "约局详情加载失败";
       this.setData({
@@ -460,7 +494,12 @@ definePage({
       this.setData({ error: "桌游局需要 2 到 50 人" });
       return;
     }
-    const format = d.kind === "mahjong" ? d.formats[d.formatIndex] : undefined;
+    const format =
+      d.kind === "mahjong" &&
+      d.formatIndex >= 0 &&
+      d.formatIndex < d.formats.length
+        ? d.formats[d.formatIndex]
+        : undefined;
     const store = d.stores[d.storeIndex];
     const editingId = d.editingId;
     const kind = d.kind;

@@ -21,6 +21,14 @@ type GameCard = {
 
 const PICK_STORAGE = "pending-board-game";
 
+function removePendingPick() {
+  try {
+    wx.removeStorageSync(PICK_STORAGE);
+  } catch {
+    // The cache is advisory; a storage failure must never block page cleanup.
+  }
+}
+
 function parseNums(value: string | null | undefined): number[] {
   if (!value) return [];
   try {
@@ -91,7 +99,7 @@ definePage({
   },
   clearSession() {
     this.pickSource = "";
-    wx.removeStorageSync(PICK_STORAGE);
+    removePendingPick();
   },
   async ensureStores() {
     try {
@@ -199,7 +207,12 @@ definePage({
   ) {
     const { id, name, cover } = e.currentTarget.dataset;
     if (this.data.pickMode) {
-      const owner = currentSessionMarker();
+      let owner = "";
+      try {
+        owner = currentSessionMarker();
+      } catch {
+        owner = "";
+      }
       if (!owner || !this.pickSource) {
         this.setData({
           error: owner
@@ -209,16 +222,21 @@ definePage({
         return;
       }
       this.setData({ error: "" });
-      wx.setStorageSync(
-        PICK_STORAGE,
-        JSON.stringify({
-          id,
-          name,
-          coverUrl: cover,
-          source: this.pickSource,
-          owner,
-        }),
-      );
+      try {
+        wx.setStorageSync(
+          PICK_STORAGE,
+          JSON.stringify({
+            id,
+            name,
+            coverUrl: cover,
+            source: this.pickSource,
+            owner,
+          }),
+        );
+      } catch {
+        this.setData({ error: "桌游选择保存失败，请重试" });
+        return;
+      }
       wx.navigateBack();
       return;
     }

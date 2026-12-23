@@ -68,11 +68,13 @@ definePage({
     this.resolvePrivacy = null;
   },
   openPrivacy() {
+    if (this.disposed) return;
     wx.openPrivacyContract({
       fail: () => this.setData({ error: "无法打开隐私保护指引，请稍后重试" }),
     });
   },
   agree() {
+    if (this.disposed) return;
     this.resolvePrivacy?.({ buttonId: "agree-privacy", event: "agree" });
     this.resolvePrivacy = null;
     this.setData({
@@ -82,6 +84,7 @@ definePage({
     });
   },
   decline() {
+    if (this.disposed) return;
     this.resolvePrivacy?.({ event: "disagree" });
     this.resolvePrivacy = null;
     this.setData({
@@ -91,6 +94,7 @@ definePage({
     });
   },
   phoneLogin(e: WechatMiniprogram.ButtonGetPhoneNumber) {
+    if (this.disposed) return;
     if (this.data.submitting || this.verifyCompleted) return;
     const privacyBlocked =
       this.data.privacyNeeded || !this.data.privacyAuthorized;
