@@ -1,7 +1,7 @@
 <view class="page">
   <view wx:if="{{error && !detailFailed && !sessionUnavailable}}" class="error" role="alert">
     {{error}}
-    <button wx:if="{{storeIdParam && !editingId && (storeLoadFailed || storePreselectMissing)}}" class="chip" bindtap="chooseNoStore">选择「不指定门店」</button>
+    <button wx:if="{{!editingId && (storePreselectMissing || storeChoiceMissing || (storeIdParam && storeLoadFailed))}}" class="chip" bindtap="chooseNoStore">选择「不指定门店」</button>
   </view>
   <view wx:if="{{editingId && detailLoading && !sessionUnavailable}}" class="empty">正在加载约局详情…</view>
   <view wx:if="{{editingId && detailFailed && !sessionUnavailable}}" class="error" role="alert">

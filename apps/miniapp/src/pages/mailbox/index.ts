@@ -30,6 +30,7 @@ definePage({
   ownerVersion: 0,
   refreshWanted: false,
   refreshDraining: false,
+  reportPrefill: null as { message: string } | null,
   clearSession() {
     this.key = null;
     this.payload = null;
@@ -47,13 +48,58 @@ definePage({
       error: "登录已过期，请重新登录",
     });
   },
-  isOwnerCurrent(ownerToken: string, ownerVersion: number) {
-    return (
-      this.ownerStatus === "authenticated" &&
-      this.ownerToken === ownerToken &&
-      this.ownerVersion === ownerVersion &&
-      sessionBoundState(ownerToken, ownerVersion) === "current"
-    );
+  prefillPatch() {
+    return this.reportPrefill
+      ? { kind: "report", message: this.reportPrefill.message }
+      : { message: "" };
+  },
+  requestOwnerState(ownerToken: string, ownerVersion: number) {
+    if (this.disposed) return "disposed" as const;
+    if (
+      this.ownerStatus !== "authenticated" ||
+      this.ownerToken !== ownerToken ||
+      this.ownerVersion !== ownerVersion
+    )
+      return "stale" as const;
+    return sessionBoundState(ownerToken, ownerVersion);
+  },
+  enterUnavailableState() {
+    this.refreshWanted = false;
+    if (this.disposed) return;
+    this.setData({
+      sessionUnavailable: true,
+      error: SESSION_UNAVAILABLE_MESSAGE,
+    });
+  },
+  dropChangedOwner() {
+    this.refreshWanted = false;
+    this.ownerStatus = "unknown";
+    this.ownerToken = "";
+    this.ownerVersion = 0;
+    this.key = null;
+    this.payload = null;
+    if (this.disposed) return;
+    this.setData({
+      letters: [],
+      hasMore: false,
+      sent: false,
+      ...this.prefillPatch(),
+      sessionUnavailable: true,
+      error: "登录状态已变化，请刷新后重试",
+    });
+  },
+  handleRequestOwnerState(ownerToken: string, ownerVersion: number) {
+    const state = this.requestOwnerState(ownerToken, ownerVersion);
+    if (state === "current") return true;
+    if (state === "unavailable") {
+      this.enterUnavailableState();
+      return false;
+    }
+    if (state === "changed") {
+      this.dropChangedOwner();
+      return false;
+    }
+    return false;
   },
   handleUnavailableSession(session: SessionSnapshot) {
     this.refreshWanted = false;
@@ -71,7 +117,7 @@ definePage({
           letters: [],
           hasMore: false,
           sent: false,
-          message: "",
+          ...this.prefillPatch(),
           sessionUnavailable: true,
           error: SESSION_UNAVAILABLE_MESSAGE,
         });
@@ -90,13 +136,15 @@ definePage({
     }
     if (this.data.sessionUnavailable && !this.disposed)
       this.setData({ sessionUnavailable: false, error: "" });
+    const previousStatus = this.ownerStatus;
     if (session.status !== "authenticated") {
       const hadPrivate =
-        this.ownerStatus === "authenticated" || !!this.ownerToken;
+        previousStatus === "authenticated" || !!this.ownerToken;
+      const unconfirmed = previousStatus === "unknown";
       this.ownerStatus = "anonymous";
       this.ownerToken = "";
       this.ownerVersion = session.version;
-      if (hadPrivate) {
+      if (hadPrivate || unconfirmed) {
         this.key = null;
         this.payload = null;
         if (!this.disposed)
@@ -104,14 +152,13 @@ definePage({
             letters: [],
             hasMore: false,
             sent: false,
-            message: "",
-            error: "登录已过期，请重新登录",
+            ...this.prefillPatch(),
+            error: hadPrivate ? "登录已过期，请重新登录" : "",
           });
         return true;
       }
       return false;
     }
-    const previousStatus = this.ownerStatus;
     const changed =
       previousStatus === "authenticated" &&
       (this.ownerToken !== session.token ||
@@ -128,7 +175,7 @@ definePage({
           letters: [],
           hasMore: false,
           sent: false,
-          message: "",
+          ...this.prefillPatch(),
           error: "",
         });
       return true;
@@ -136,13 +183,13 @@ definePage({
     return false;
   },
   onLoad(options: Record<string, string | undefined>) {
+    this.reportPrefill = null;
     const report = options.report;
     if (report) {
       const activeId = options.id ? `（约局 ID：${options.id}）` : "";
-      this.setData({
-        kind: "report",
-        message: `举报约局：${decodeURIComponent(report)}${activeId}。请说明问题：`,
-      });
+      const message = `举报约局：${decodeURIComponent(report)}${activeId}。请说明问题：`;
+      this.reportPrefill = { message };
+      this.setData({ kind: "report", message });
     }
   },
   onShow() {
@@ -200,11 +247,22 @@ definePage({
     return this.drainRefresh();
   },
   more() {
+    if (this.disposed) return;
+    const session = snapshotSession();
+    if (session.status === "unavailable") {
+      this.handleUnavailableSession(session);
+      return;
+    }
+    const changed = this.syncOwner(session);
+    if (session.status !== "authenticated") return;
+    if (changed) {
+      void this.refresh();
+      return;
+    }
     if (
-      this.disposed ||
-      this.data.sessionUnavailable ||
       this.ownerStatus !== "authenticated" ||
-      !this.ownerToken
+      !this.ownerToken ||
+      this.data.sessionUnavailable
     )
       return;
     this.run(() => this.load(true));
@@ -220,10 +278,10 @@ definePage({
         offset: previous.length,
       }));
     } catch (error) {
-      if (!this.isOwnerCurrent(ownerToken, ownerVersion)) return;
-      throw error;
+      if (this.handleRequestOwnerState(ownerToken, ownerVersion)) throw error;
+      return;
     }
-    if (this.disposed || !this.isOwnerCurrent(ownerToken, ownerVersion)) return;
+    if (!this.handleRequestOwnerState(ownerToken, ownerVersion)) return;
     this.setData({
       letters: [...previous, ...trpgMail],
       hasMore: trpgMail.length === 30,
@@ -262,10 +320,10 @@ definePage({
           requestId: key,
         });
       } catch (error) {
-        if (!this.isOwnerCurrent(ownerToken, ownerVersion)) return;
-        throw error;
+        if (this.handleRequestOwnerState(ownerToken, ownerVersion)) throw error;
+        return;
       }
-      if (!this.isOwnerCurrent(ownerToken, ownerVersion)) return;
+      if (!this.handleRequestOwnerState(ownerToken, ownerVersion)) return;
       this.key = null;
       this.payload = null;
       if (!this.disposed) this.setData({ sent: true, message: "" });
