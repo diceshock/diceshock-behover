@@ -226,6 +226,14 @@ export function sessionBoundState(
     : "changed";
 }
 
+export function sessionSnapshotState(
+  snapshot: SessionSnapshot,
+): SessionBoundState {
+  if (snapshot.version !== sessionVersion) return "changed";
+  if (!snapshot.token) return "current";
+  return sessionBoundState(snapshot.token, snapshot.version);
+}
+
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
 export const mediaUrl = (url: string | null | undefined): string =>
   url?.startsWith("/") ? apiOrigin + url : (url ?? "");
@@ -339,18 +347,12 @@ function requestOutcome<T>(
             );
           // Logout intentionally returns 204 No Content.
           if (path === "/api/miniapp/logout" && status === 204) {
-            if (sessionToken) {
-              const state = sessionBoundState(
-                sessionToken,
-                requestSessionVersion,
-              );
-              if (state === "changed")
-                return reject(new Error("登录已过期，请重新登录"));
-              if (state === "unavailable")
-                return resolve({ body: {} as T, session: null });
-            }
-            const rejection = sessionRejection(sessionToken);
-            if (rejection) return reject(new Error(rejection));
+            if (
+              sessionToken &&
+              sessionBoundState(sessionToken, requestSessionVersion) ===
+                "changed"
+            )
+              return reject(new Error("登录已过期，请重新登录"));
             return resolve({ body: {} as T, session: null });
           }
           if (

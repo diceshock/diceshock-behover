@@ -91,10 +91,12 @@ definePage({
     createCompleted: false,
     navigationFailed: false,
     storeLoadFailed: false,
+    storePreselectMissing: false,
   },
   detailLoaded: false,
   storesLoaded: false,
   storeSelectionExplicit: false,
+  storePreselectMissing: false,
   draftOwner: "",
   draftEpoch: 0,
   loginRequested: false,
@@ -165,6 +167,7 @@ definePage({
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.storeSelectionExplicit = false;
+    this.storePreselectMissing = false;
     this.draftOwner = "";
     this.loginRequested = false;
     removePendingPick();
@@ -182,6 +185,7 @@ definePage({
       createCompleted: false,
       navigationFailed: false,
       storeLoadFailed: false,
+      storePreselectMissing: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -512,14 +516,29 @@ definePage({
       this.storesLoaded || this.storeSelectionExplicit
         ? (this.data.stores[this.data.storeIndex]?.id ?? "")
         : this.data.storeIdParam;
-    const storeIndex = preferredStoreId
-      ? Math.max(
-          0,
-          stores.findIndex((store) => store.id === preferredStoreId),
-        )
-      : 0;
+    const matchedIndex = preferredStoreId
+      ? stores.findIndex((store) => store.id === preferredStoreId)
+      : -1;
+    const preselectMissing =
+      !this.data.editingId &&
+      !this.storeSelectionExplicit &&
+      !!this.data.storeIdParam &&
+      matchedIndex < 0;
+    const storeIndex = matchedIndex >= 0 ? matchedIndex : 0;
+    this.storePreselectMissing = preselectMissing;
     this.storesLoaded = true;
-    this.setData({ stores, storeIndex, storeLoadFailed: false });
+    this.setData({
+      stores,
+      storeIndex,
+      storeLoadFailed: false,
+      storePreselectMissing: preselectMissing,
+      ...(preselectMissing
+        ? {
+            error:
+              "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+          }
+        : {}),
+    });
   },
   async loadActive(initId?: number) {
     const initSequence = initId ?? this.initSeq;
@@ -607,8 +626,16 @@ definePage({
     if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
     if (key === "storeIndex") {
+      const hadStoreIssue =
+        this.data.storePreselectMissing || this.data.storeLoadFailed;
       this.storeSelectionExplicit = true;
-      this.setData({ storeIndex: Number(e.detail.value) });
+      this.storePreselectMissing = false;
+      this.setData({
+        storeIndex: Number(e.detail.value),
+        storePreselectMissing: false,
+        storeLoadFailed: false,
+        ...(hadStoreIssue ? { error: "" } : {}),
+      });
     }
     if (key === "formatIndex")
       this.setData({ formatIndex: Number(e.detail.value) });
@@ -618,7 +645,13 @@ definePage({
   chooseNoStore() {
     if (this.disposed || this.data.editingId || !this.canEditDraft()) return;
     this.storeSelectionExplicit = true;
-    this.setData({ storeIndex: 0, error: "" });
+    this.storePreselectMissing = false;
+    this.setData({
+      storeIndex: 0,
+      storePreselectMissing: false,
+      storeLoadFailed: false,
+      error: "",
+    });
   },
   field(
     e: WechatMiniprogram.Input & {
@@ -796,13 +829,15 @@ definePage({
     if (
       !d.editingId &&
       d.storeIdParam &&
-      !this.storesLoaded &&
-      !this.storeSelectionExplicit
+      !this.storeSelectionExplicit &&
+      (!this.storesLoaded || this.data.storePreselectMissing)
     ) {
       this.setData({
-        error: this.data.storeLoadFailed
-          ? "门店信息加载失败，请重试加载或选择「不指定门店」后再提交"
-          : "正在加载门店信息，请稍候",
+        error: !this.storesLoaded
+          ? this.data.storeLoadFailed
+            ? "门店信息加载失败，请重试加载或选择「不指定门店」后再提交"
+            : "正在加载门店信息，请稍候"
+          : "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
       });
       return;
     }

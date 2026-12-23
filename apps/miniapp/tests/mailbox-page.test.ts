@@ -58,15 +58,18 @@ type MailboxPage = {
     sent: boolean;
     error: string;
     busy: boolean;
+    sessionUnavailable: boolean;
   };
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
   input: (e: { detail: { value: string } }) => void;
   send: () => void;
+  more: () => void;
   refresh: () => Promise<void> | void;
   ownerToken: string;
   ownerVersion: number;
+  ownerStatus: "unknown" | "anonymous" | "authenticated";
   key: string | null;
   payload: string | null;
 };
@@ -422,6 +425,378 @@ describe("mailbox report draft", () => {
     expect(sends[1].data.variables?.requestId).toBeTruthy();
     expect(sends[1].data.variables?.requestId).not.toBe(firstKey);
     await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    mailbox.onUnload();
+  });
+
+  it("clears A's letters and draft when the session changes while cache is unreadable", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的私有草稿" } });
+    saveToken("token-B");
+    let readable = false;
+    const original = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === "diceshock-miniapp-session" && !readable)
+        throw new Error("login cache read failed");
+      return original ? original(key) : "";
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.sessionUnavailable).toBe(true));
+    expect(mailbox.ownerStatus).toBe("unknown");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.error).toContain("登录状态暂时无法读取");
+    readable = true;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      respondMail(options, [
+        { id: "private-b", kind: "wish", message: "B 的来信" },
+      ]);
+    });
+    mailbox.onShow();
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("private-b"),
+    );
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.sessionUnavailable).toBe(false);
+    mailbox.onUnload();
+  });
+
+  it("does not give an unconfirmed draft to B after the first mailbox read failed", async () => {
+    saveToken("token-A");
+    let readable = false;
+    const original = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === "diceshock-miniapp-session" && !readable)
+        throw new Error("login cache read failed");
+      return original ? original(key) : "";
+    });
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    expect(mailbox.data.sessionUnavailable).toBe(true);
+    expect(mailbox.ownerStatus).toBe("unknown");
+    mailbox.input({ detail: { value: "未确认归属的内容" } });
+    expect(mailbox.data.message).toBe("");
+    mailbox.data.message = "未确认归属的内容";
+    saveToken("token-B");
+    readable = true;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      respondMail(options, []);
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.sessionUnavailable).toBe(false));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.ownerStatus).toBe("authenticated");
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.error).toBe("");
+    mailbox.send();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      requests.filter(
+        (request) => request.data.query === SendMailDocument.toString(),
+      ),
+    ).toHaveLength(0);
+    mailbox.onUnload();
+  });
+
+  it("restores the same account's draft after a temporary cache read failure", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "原账号草稿" } });
+    let readable = false;
+    const original = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === "diceshock-miniapp-session" && !readable)
+        throw new Error("login cache read failed");
+      return original ? original(key) : "";
+    });
+    mailbox.onShow();
+    expect(mailbox.data.sessionUnavailable).toBe(true);
+    expect(mailbox.data.message).toBe("原账号草稿");
+    expect(mailbox.data.letters).toHaveLength(1);
+    readable = true;
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.sessionUnavailable).toBe(false));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.message).toBe("原账号草稿");
+    expect(mailbox.data.letters).toHaveLength(1);
+    expect(mailbox.ownerStatus).toBe("authenticated");
+    mailbox.onUnload();
+  });
+
+  it("keeps a confirmed anonymous report draft through an unreadable login transition", async () => {
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({ report: encodeURIComponent("周六桌游"), id: "game-1" });
+    mailbox.onShow();
+    const prefill = mailbox.data.message;
+    mailbox.input({ detail: { value: `${prefill}补充说明` } });
+    const draft = mailbox.data.message;
+    saveToken("token-B");
+    let readable = false;
+    const original = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    wx.getStorageSync.mockImplementation((key: string) => {
+      if (key === "diceshock-miniapp-session" && !readable)
+        throw new Error("login cache read failed");
+      return original ? original(key) : "";
+    });
+    mailbox.onShow();
+    expect(mailbox.data.sessionUnavailable).toBe(true);
+    expect(mailbox.data.message).toBe(draft);
+    readable = true;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      respondMail(options, []);
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.sessionUnavailable).toBe(false));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.message).toBe(draft);
+    expect(mailbox.data.kind).toBe("report");
+    mailbox.onUnload();
+  });
+
+  it.each([
+    "success",
+    "failure",
+  ] as const)("queues B's refresh after A's pending list request ends with %s", async (outcome) => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    const pending: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        pending.push(options);
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    saveToken("token-B");
+    mailbox.onShow();
+    mailbox.onShow();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(pending).toHaveLength(1);
+    if (outcome === "success") {
+      pending[0].success({
+        statusCode: 200,
+        data: {
+          data: {
+            trpgMail: [
+              { id: "a-letter", kind: "suggestion", message: "A 的来信" },
+            ],
+          },
+        },
+      });
+    } else {
+      pending[0].success({
+        statusCode: 500,
+        data: { message: "A 列表失败" },
+      });
+    }
+    await vi.waitFor(() => expect(pending).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(pending[1].header?.Authorization).toBe("Bearer token-B");
+    expect(mailbox.data.error).toBe("");
+    pending[1].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgMail: [{ id: "b-letter", kind: "wish", message: "B 的来信" }],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("b-letter"),
+    );
+    expect(mailbox.data.letters).toHaveLength(1);
+    expect(mailbox.data.error).toBe("");
+    expect(mailbox.data.busy).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(pending).toHaveLength(2);
+    mailbox.onUnload();
+  });
+
+  it("does not write A's send success into B's page after an account switch", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    const mailRequests: RequestOptions[] = [];
+    let pendingSend: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === SendMailDocument.toString()) {
+        pendingSend = options;
+        return;
+      }
+      if (options.data.query === MailDocument.toString()) {
+        mailRequests.push(options);
+        if (options.header?.Authorization?.includes("token-A")) {
+          respondMail(options, [
+            { id: "a-letter", kind: "suggestion", message: "A 的来信" },
+          ]);
+        } else {
+          respondMail(options, [
+            { id: "b-letter", kind: "wish", message: "B 的来信" },
+          ]);
+        }
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "A 的待发送草稿" } });
+    mailbox.send();
+    await vi.waitFor(() => expect(pendingSend).toBeDefined());
+    pendingSend?.success({
+      statusCode: 200,
+      data: { data: { sendTrpgMail: { success: true } } },
+    });
+    saveToken("token-B");
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("b-letter"),
+    );
+    expect(mailbox.data.sent).toBe(false);
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.key).toBeNull();
+    expect(mailbox.payload).toBeNull();
+    expect(mailbox.data.error).toBe("");
+    expect(
+      requests.filter(
+        (request) => request.data.query === SendMailDocument.toString(),
+      ),
+    ).toHaveLength(1);
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    mailbox.onUnload();
+  });
+
+  it("discards A's late pagination and keeps B's new draft after a switch", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    const pending: RequestOptions[] = [];
+    let firstMail = true;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query !== MailDocument.toString())
+        throw new Error("unexpected request");
+      if (firstMail) {
+        firstMail = false;
+        respondMail(
+          options,
+          Array.from({ length: 30 }, (_, index) => ({
+            id: `a-${index}`,
+            kind: "suggestion",
+            message: "A 的旧来信",
+          })),
+        );
+        return;
+      }
+      pending.push(options);
+    });
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(30));
+    expect(mailbox.data.hasMore).toBe(true);
+    mailbox.more();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    saveToken("token-B");
+    mailbox.onShow();
+    mailbox.input({ detail: { value: "B 的新草稿" } });
+    expect(mailbox.data.message).toBe("B 的新草稿");
+    pending[0].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgMail: [
+            { id: "a-more", kind: "suggestion", message: "A 的旧分页" },
+          ],
+        },
+      },
+    });
+    await vi.waitFor(() => expect(pending).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(mailbox.data.message).toBe("B 的新草稿");
+    expect(mailbox.data.letters).toEqual([]);
+    pending[1].success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgMail: [{ id: "b-letter", kind: "wish", message: "B 的来信" }],
+        },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("b-letter"),
+    );
+    expect(mailbox.data.letters).toHaveLength(1);
+    expect(mailbox.data.message).toBe("B 的新草稿");
+    expect(mailbox.data.error).toBe("");
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    mailbox.onUnload();
+  });
+
+  it("reuses the idempotency key when retrying the same content for the same account", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: "同一份内容" } });
+    const sendRequests: RequestOptions[] = [];
+    let sendAttempts = 0;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === SendMailDocument.toString()) {
+        sendRequests.push(options);
+        sendAttempts += 1;
+        if (sendAttempts === 1) {
+          options.success({ statusCode: 500, data: { message: "发送失败" } });
+        } else {
+          options.success({
+            statusCode: 200,
+            data: { data: { sendTrpgMail: { success: true } } },
+          });
+        }
+        return;
+      }
+      respondMail(options, []);
+    });
+    mailbox.send();
+    await vi.waitFor(() => expect(sendRequests).toHaveLength(1));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.message).toBe("同一份内容");
+    mailbox.send();
+    await vi.waitFor(() => expect(sendRequests).toHaveLength(2));
+    expect(sendRequests[0].data.variables?.requestId).toBeTruthy();
+    expect(sendRequests[1].data.variables?.requestId).toBe(
+      sendRequests[0].data.variables?.requestId,
+    );
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.sent).toBe(true);
     mailbox.onUnload();
   });
 });

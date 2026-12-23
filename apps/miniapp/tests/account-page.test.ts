@@ -653,4 +653,129 @@ describe("miniapp account page auth invalidation", () => {
     page.onUnload();
     saveToken("token");
   });
+
+  it.each([
+    ["204", { statusCode: 204, data: "" }],
+    ["500", { statusCode: 500, data: { message: "退出失败" } }],
+  ] as const)("does not clear B when logout entry reads fail before a late %s response", async (_name, response) => {
+    let stored = "token-A";
+    let failNextRead = false;
+    wx.setStorageSync.mockImplementation((key: string, value: string) => {
+      if (key === "diceshock-miniapp-session") stored = String(value);
+    });
+    wx.getStorageSync.mockImplementation((key?: string) => {
+      if (key !== "diceshock-miniapp-session") return "";
+      if (failNextRead) {
+        failNextRead = false;
+        throw new Error("logout entry cache read failed");
+      }
+      return stored;
+    });
+    saveToken("token-A");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    wx.removeStorageSync.mockClear();
+    failNextRead = true;
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    saveToken("token-B");
+    pendingLogout?.success({
+      statusCode: response.statusCode,
+      data: response.data as unknown as RequestOptions["data"],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(token()).toBe("token-B");
+    expect(wx.removeStorageSync).not.toHaveBeenCalled();
+    page.onUnload();
+    wx.setStorageSync.mockImplementation(() => {});
+    saveToken("token");
+  });
+
+  it("completes logout 204 when the first response check passes and the next read fails", async () => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    const original = wx.getStorageSync.getMockImplementation() as
+      | ((key: string) => string)
+      | undefined;
+    let responseReads = 0;
+    wx.getStorageSync.mockImplementation((key?: string) => {
+      if (key === "diceshock-miniapp-session") {
+        responseReads += 1;
+        if (responseReads === 2) throw new Error("cache read failed");
+      }
+      return original ? original(key ?? "") : "";
+    });
+    pendingLogout?.success({
+      statusCode: 204,
+      data: "" as unknown as RequestOptions["data"],
+    });
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.error).toBe("");
+    expect(token()).toBe("");
+    page.onUnload();
+    saveToken("token");
+  });
+
+  it.each([
+    ["204", { statusCode: 204, data: "" }, ""],
+    ["500", { statusCode: 500, data: { message: "退出失败" } }, "退出失败"],
+  ] as const)("clears logout %s state when both cache reading and deleting fail", async (_name, response, expectedError) => {
+    saveToken("token");
+    wx.getStorageSync.mockReturnValue("token");
+    const page = await loadAccountPage();
+    page.onLoad();
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.profile).not.toBeNull());
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    let readable = true;
+    wx.getStorageSync.mockImplementation(() => {
+      if (!readable) throw new Error("login cache read failed");
+      return "token";
+    });
+    wx.removeStorageSync.mockImplementation(() => {
+      throw new Error("login cache delete failed");
+    });
+    let pendingLogout: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      pendingLogout = options;
+    });
+    page.logout();
+    await vi.waitFor(() => expect(pendingLogout).toBeDefined());
+    readable = false;
+    pendingLogout?.success({
+      statusCode: response.statusCode,
+      data: response.data as unknown as RequestOptions["data"],
+    });
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.loggedIn).toBe(false);
+    expect(page.data.profile).toBeNull();
+    expect(page.data.records).toEqual([]);
+    expect(page.data.error).toBe(expectedError);
+    readable = true;
+    expect(token()).toBe("");
+    page.onUnload();
+    wx.removeStorageSync.mockImplementation(() => {});
+    saveToken("token");
+  });
 });
