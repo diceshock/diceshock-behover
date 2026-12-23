@@ -4,19 +4,38 @@ import {
   StoresDocument,
   UpdateActiveDocument,
 } from "../../graphql/__generated__/operations";
-import { graphql, token } from "../../services/client";
+import { currentSessionMarker, graphql, token } from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type Kind = "board" | "mahjong";
 type StoreOption = { id: string; name: string };
+type PickedBoardGame = {
+  id?: string;
+  name?: string;
+  coverUrl?: string;
+  source?: string;
+  owner?: string;
+};
+type RoutePrefill = {
+  editingId: string;
+  kind: Kind;
+  storeIdParam: string;
+  boardGameId: string;
+  boardGameName: string;
+};
 
 const MAHJONG_FORMATS = ["东风", "半庄"];
 const DAY_MS = 86400000;
+const PICK_STORAGE = "pending-board-game";
 
 function localDate(offsetDays = 0): string {
   return new Date(Date.now() + 8 * 3600000 + offsetDays * DAY_MS)
     .toISOString()
     .slice(0, 10);
+}
+
+function newPickFlowId(): string {
+  return `pf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
 function blankDraftData() {
@@ -43,43 +62,68 @@ definePage({
   data: {
     ...blankDraftData(),
     formats: MAHJONG_FORMATS,
+    draftEditable: false,
+    detailLoading: false,
+    detailReady: false,
+    detailFailed: false,
+    detailError: "",
   },
   detailLoaded: false,
   storesLoaded: false,
   draftOwner: "",
   draftEpoch: 0,
   loginRequested: false,
+  hadOwner: false,
+  initSeq: 0,
+  storesRequestSeq: 0,
+  detailRequestSeq: 0,
+  pickFlowId: "",
+  routePrefill: null as RoutePrefill | null,
   onLoad(options: Record<string, string | undefined>) {
     const id = options.id ?? "";
     const kind = options.kind === "mahjong" ? "mahjong" : "board";
+    const boardGameName = options.boardGameName
+      ? decodeURIComponent(options.boardGameName)
+      : "";
+    this.routePrefill = {
+      editingId: id,
+      kind,
+      storeIdParam: options.storeId ?? "",
+      boardGameId: options.boardGameId ?? "",
+      boardGameName,
+    };
+    this.pickFlowId = newPickFlowId();
     this.setData({
       editingId: id,
       kind,
       storeIdParam: options.storeId ?? "",
       boardGameId: options.boardGameId ?? "",
-      boardGameName: options.boardGameName
-        ? decodeURIComponent(options.boardGameName)
-        : "",
+      boardGameName,
     });
   },
+  onUnload() {
+    wx.removeStorageSync(PICK_STORAGE);
+  },
   onShow() {
-    const epoch = this.draftEpoch;
-    void this.init().catch((error) => {
-      if (this.disposed || epoch !== this.draftEpoch) return;
-      this.setData({
-        error: (error instanceof Error && error.message) || "加载失败，请重试",
-      });
-    });
+    void this.init();
   },
   clearSession() {
     this.draftEpoch += 1;
+    this.storesRequestSeq += 1;
+    this.detailRequestSeq += 1;
     this.detailLoaded = false;
     this.storesLoaded = false;
     this.draftOwner = "";
     this.loginRequested = false;
+    wx.removeStorageSync(PICK_STORAGE);
     if (this.disposed) return;
     this.setData({
       ...blankDraftData(),
+      draftEditable: false,
+      detailLoading: false,
+      detailReady: false,
+      detailFailed: false,
+      detailError: "",
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -89,10 +133,25 @@ definePage({
     this.loginRequested = true;
     wx.navigateTo({ url: "/pages/login/index" });
   },
-  async init() {
+  canEditDraft() {
+    return (
+      this.data.draftEditable && (!this.data.editingId || this.data.detailReady)
+    );
+  },
+  isStaleInit(epoch: number, owner: string, initId: number) {
+    return (
+      this.disposed ||
+      epoch !== this.draftEpoch ||
+      owner !== this.draftOwner ||
+      token() !== owner ||
+      initId !== this.initSeq
+    );
+  },
+  async init(options: { preserveError?: boolean } = {}) {
     const sessionToken = token();
     if (!sessionToken) {
       if (this.draftOwner) this.clearSession();
+      if (this.data.draftEditable) this.setData({ draftEditable: false });
       if (!this.loginRequested) {
         this.requestLogin();
       } else if (!this.data.error) {
@@ -105,53 +164,110 @@ definePage({
       this.clearSession();
     }
     if (!this.draftOwner) {
+      if (this.hadOwner) {
+        // Any content in the unowned state belongs to no valid session.
+        this.setData({
+          ...blankDraftData(),
+          detailLoading: false,
+          detailReady: false,
+          detailFailed: false,
+          detailError: "",
+        });
+        this.detailLoaded = false;
+        this.storesLoaded = false;
+        this.pickFlowId = newPickFlowId();
+        wx.removeStorageSync(PICK_STORAGE);
+      } else if (this.routePrefill) {
+        this.setData({
+          ...blankDraftData(),
+          ...this.routePrefill,
+          detailLoading: false,
+          detailReady: false,
+          detailFailed: false,
+          detailError: "",
+        });
+      }
       this.draftOwner = sessionToken;
-      if (this.data.error) this.setData({ error: "" });
+      this.hadOwner = true;
     }
+    const initId = ++this.initSeq;
     const epoch = this.draftEpoch;
-    this.takePickedGame();
-    await this.loadStores();
-    if (
-      this.disposed ||
-      epoch !== this.draftEpoch ||
-      this.draftOwner !== sessionToken ||
-      token() !== sessionToken
-    )
-      return;
-    if (this.data.editingId && !this.detailLoaded) {
-      await this.loadActive();
+    const editing = !!this.data.editingId && !this.detailLoaded;
+    this.setData({
+      draftEditable: true,
+      ...(options.preserveError ? {} : { error: "" }),
+      ...(editing
+        ? {
+            detailLoading: true,
+            detailReady: false,
+            detailFailed: false,
+            detailError: "",
+          }
+        : {}),
+    });
+    if (this.canEditDraft()) this.takePickedGame();
+    try {
+      await this.loadStores();
+      if (this.isStaleInit(epoch, sessionToken, initId)) return;
+      if (editing) await this.loadActive();
+    } catch (error) {
+      if (this.isStaleInit(epoch, sessionToken, initId)) return;
+      const message =
+        (error instanceof Error && error.message) || "加载失败，请重试";
+      this.setData({
+        error: message,
+        ...(editing
+          ? {
+              detailLoading: false,
+              detailReady: false,
+              detailFailed: true,
+              detailError: message,
+            }
+          : {}),
+      });
     }
   },
   takePickedGame() {
-    const raw = wx.getStorageSync<string>("pending-board-game");
+    const raw = wx.getStorageSync<string>(PICK_STORAGE);
     if (!raw) return;
-    wx.removeStorageSync("pending-board-game");
+    wx.removeStorageSync(PICK_STORAGE);
+    let picked: PickedBoardGame | null = null;
     try {
-      const picked = JSON.parse(raw) as {
-        id?: string;
-        name?: string;
-        coverUrl?: string;
-      };
-      if (picked.id)
-        this.setData({
-          boardGameId: picked.id,
-          boardGameName: picked.name ?? "",
-          boardGameCover: picked.coverUrl ?? "",
-        });
+      picked = JSON.parse(raw) as PickedBoardGame;
     } catch {
-      // Ignore a malformed handoff and let the user pick again.
+      return;
     }
+    const owner = currentSessionMarker();
+    if (
+      !picked?.id ||
+      !this.canEditDraft() ||
+      !owner ||
+      picked.owner !== owner ||
+      picked.source !== this.pickFlowId
+    )
+      return;
+    this.pickFlowId = newPickFlowId();
+    this.setData({
+      boardGameId: picked.id,
+      boardGameName: picked.name ?? "",
+      boardGameCover: picked.coverUrl ?? "",
+    });
   },
   chooseGame() {
+    if (!this.canEditDraft()) return;
+    this.pickFlowId = newPickFlowId();
+    wx.removeStorageSync(PICK_STORAGE);
     const storeId = this.data.stores[this.data.storeIndex]?.id ?? "";
     wx.navigateTo({
-      url: `/pages/games/index?pick=1&storeId=${encodeURIComponent(storeId)}`,
+      url: `/pages/games/index?pick=1&storeId=${encodeURIComponent(storeId)}&pickSource=${encodeURIComponent(this.pickFlowId)}`,
     });
   },
   clearGame() {
+    if (!this.canEditDraft()) return;
     this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
   async loadStores() {
+    const requestId = ++this.storesRequestSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
     const { trpgStores } = await graphql(StoresDocument);
@@ -159,7 +275,8 @@ definePage({
       this.disposed ||
       epoch !== this.draftEpoch ||
       owner !== this.draftOwner ||
-      token() !== owner
+      token() !== owner ||
+      requestId !== this.storesRequestSeq
     )
       return;
     const stores = [
@@ -167,8 +284,8 @@ definePage({
       ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
     ];
     // After the first load keep whatever the page is showing; a reload on
-    // onShow must not snap the picker back to the initial route parameter
-    // (P2-04). "不指定门店" is a real choice and must be preserved too.
+    // onShow must not snap the picker back to the initial route parameter.
+    // "不指定门店" is a real choice and must be preserved too.
     const preferredStoreId = this.storesLoaded
       ? (this.data.stores[this.data.storeIndex]?.id ?? "")
       : this.data.storeIdParam;
@@ -182,39 +299,79 @@ definePage({
     this.setData({ stores, storeIndex });
   },
   async loadActive() {
+    const requestId = ++this.detailRequestSeq;
     const epoch = this.draftEpoch;
     const owner = this.draftOwner;
     const id = this.data.editingId;
-    const { active } = await graphql(ActiveDocument, {
-      id,
-    });
-    if (
-      this.disposed ||
-      epoch !== this.draftEpoch ||
-      owner !== this.draftOwner ||
-      token() !== owner ||
-      this.data.editingId !== id
-    )
-      return;
-    const storeIndex = this.data.stores.findIndex(
-      (store) => store.id === active.storeId,
-    );
-    this.detailLoaded = true;
+    try {
+      const { active } = await graphql(ActiveDocument, {
+        id,
+      });
+      if (
+        this.disposed ||
+        epoch !== this.draftEpoch ||
+        owner !== this.draftOwner ||
+        token() !== owner ||
+        this.data.editingId !== id ||
+        requestId !== this.detailRequestSeq
+      )
+        return;
+      const storeIndex = this.data.stores.findIndex(
+        (store) => store.id === active.storeId,
+      );
+      this.detailLoaded = true;
+      this.setData({
+        kind: active.kind === "mahjong" ? "mahjong" : "board",
+        title: active.title,
+        content: active.content ?? "",
+        boardGameId: active.boardGame?.id ?? "",
+        boardGameName: active.boardGame?.schName ?? "",
+        boardGameCover: active.boardGame?.coverUrl ?? "",
+        date: active.date,
+        time: active.time ?? "19:00",
+        maxPlayers: String(active.maxPlayers),
+        storeIndex: Math.max(0, storeIndex),
+        formatIndex: Math.max(0, MAHJONG_FORMATS.indexOf(active.format ?? "")),
+        detailLoading: false,
+        detailReady: true,
+        detailFailed: false,
+        detailError: "",
+        error: "",
+      });
+    } catch (error) {
+      if (
+        this.disposed ||
+        epoch !== this.draftEpoch ||
+        owner !== this.draftOwner ||
+        token() !== owner ||
+        this.data.editingId !== id ||
+        requestId !== this.detailRequestSeq
+      )
+        return;
+      const message =
+        (error instanceof Error && error.message) || "约局详情加载失败";
+      this.setData({
+        detailLoading: false,
+        detailReady: false,
+        detailFailed: true,
+        detailError: message,
+      });
+      throw error;
+    }
+  },
+  retryDetail() {
+    if (this.disposed || this.data.detailLoading) return;
+    this.detailLoaded = false;
     this.setData({
-      kind: active.kind === "mahjong" ? "mahjong" : "board",
-      title: active.title,
-      content: active.content ?? "",
-      boardGameId: active.boardGame?.id ?? "",
-      boardGameName: active.boardGame?.schName ?? "",
-      boardGameCover: active.boardGame?.coverUrl ?? "",
-      date: active.date,
-      time: active.time ?? "19:00",
-      maxPlayers: String(active.maxPlayers),
-      storeIndex: Math.max(0, storeIndex),
-      formatIndex: Math.max(0, MAHJONG_FORMATS.indexOf(active.format ?? "")),
+      detailFailed: false,
+      detailError: "",
+      detailReady: false,
+      error: "",
     });
+    return this.init();
   },
   pickKind(e: WechatMiniprogram.TouchEvent<object, object, { kind?: Kind }>) {
+    if (!this.canEditDraft() || this.data.editingId) return;
     const kind = e.currentTarget.dataset.kind ?? "board";
     this.setData({
       kind,
@@ -226,6 +383,7 @@ definePage({
       currentTarget: { dataset: { key: string } };
     },
   ) {
+    if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
     if (key === "storeIndex")
       this.setData({ storeIndex: Number(e.detail.value) });
@@ -239,6 +397,7 @@ definePage({
       currentTarget: { dataset: { key: string } };
     },
   ) {
+    if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
     if (key === "title") this.setData({ title: e.detail.value });
     if (key === "content") this.setData({ content: e.detail.value });
@@ -261,6 +420,18 @@ definePage({
         error: hadDraft
           ? "账号已切换，上一账号的草稿已清空，请重新填写"
           : "登录状态已更新，请重新填写",
+      });
+      void this.init({ preserveError: true });
+      return;
+    }
+    if (
+      this.data.editingId &&
+      (!this.detailLoaded || !this.data.detailReady || this.data.detailLoading)
+    ) {
+      this.setData({
+        error: this.data.detailLoading
+          ? "正在加载约局详情，请稍候"
+          : this.data.detailError || "约局详情尚未加载成功，请重试",
       });
       return;
     }

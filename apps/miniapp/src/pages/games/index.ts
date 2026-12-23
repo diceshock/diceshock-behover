@@ -3,7 +3,7 @@ import {
   type BoardGamesQuery,
   StoresDocument,
 } from "../../graphql/__generated__/operations";
-import { graphql } from "../../services/client";
+import { currentSessionMarker, graphql } from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type GameItem = BoardGamesQuery["ownedBoardGames"][number];
@@ -76,9 +76,11 @@ definePage({
     storeId: "",
     storeChips: [] as { id: string; name: string }[],
   },
+  pickSource: "",
   searchTimer: null as ReturnType<typeof setTimeout> | null,
   onLoad(options: Record<string, string | undefined>) {
     const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+    this.pickSource = options.pickSource ?? "";
     this.setData({
       pickMode: options.pick === "1",
       storeId: options.storeId ?? stored,
@@ -86,6 +88,10 @@ definePage({
   },
   onShow() {
     void this.ensureStores();
+  },
+  clearSession() {
+    this.pickSource = "";
+    wx.removeStorageSync(PICK_STORAGE);
   },
   async ensureStores() {
     try {
@@ -193,9 +199,25 @@ definePage({
   ) {
     const { id, name, cover } = e.currentTarget.dataset;
     if (this.data.pickMode) {
+      const owner = currentSessionMarker();
+      if (!owner || !this.pickSource) {
+        this.setData({
+          error: owner
+            ? "选择入口已失效，请返回约局页重新选择"
+            : "请先登录后再选择桌游",
+        });
+        return;
+      }
+      this.setData({ error: "" });
       wx.setStorageSync(
         PICK_STORAGE,
-        JSON.stringify({ id, name, coverUrl: cover }),
+        JSON.stringify({
+          id,
+          name,
+          coverUrl: cover,
+          source: this.pickSource,
+          owner,
+        }),
       );
       wx.navigateBack();
       return;

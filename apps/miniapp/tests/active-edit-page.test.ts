@@ -115,6 +115,14 @@ function respond(options: RequestOptions, mode: "active" | "empty" = "active") {
   throw new Error("unexpected request");
 }
 
+function activeDataWith(title: string, extra: Record<string, unknown> = {}) {
+  return {
+    data: {
+      active: { ...activeResponse.data.active, title, ...extra },
+    },
+  };
+}
+
 type ActiveEditPage = {
   data: Record<string, unknown> & {
     editingId: string;
@@ -133,6 +141,11 @@ type ActiveEditPage = {
     storeIdParam: string;
     error: string;
     busy: boolean;
+    draftEditable: boolean;
+    detailLoading: boolean;
+    detailReady: boolean;
+    detailFailed: boolean;
+    detailError: string;
   };
   disposed: boolean;
   detailLoaded: boolean;
@@ -143,6 +156,9 @@ type ActiveEditPage = {
   onShow: () => void;
   onUnload: () => void;
   submit: () => void;
+  chooseGame: () => void;
+  retryDetail: () => void;
+  setData: (patch: Record<string, unknown>) => void;
   field: (e: {
     detail: { value: string };
     currentTarget: { dataset: { key: string } };
@@ -192,21 +208,59 @@ describe("active edit draft isolation", () => {
     editField(page, "content", "新手友好");
     editField(page, "maxPlayers", "6");
 
-    storage.set(
-      "pending-board-game",
-      JSON.stringify({ id: "game-1", name: "阿瓦隆", coverUrl: "" }),
-    );
+    page.chooseGame();
+    const navigation = wx.navigateTo.mock.calls.at(-1)?.[0] as {
+      url: string;
+    };
+    const source =
+      new URL(navigation.url, "https://example.test").searchParams.get(
+        "pickSource",
+      ) ?? "";
+    expect(source).not.toBe("");
+    await import("../src/pages/games/index");
+    const gamesOptions = Page.mock.calls.at(-1)?.[0] as Record<
+      string,
+      unknown
+    > & {
+      data: Record<string, unknown>;
+    };
+    const gamesData = structuredClone(gamesOptions.data);
+    const games = {
+      ...gamesOptions,
+      data: gamesData,
+      disposed: false,
+      setData(patch: Record<string, unknown>) {
+        Object.assign(gamesData, patch);
+      },
+    } as unknown as Record<string, unknown> & {
+      data: { error: string };
+      onLoad: (options: Record<string, string | undefined>) => void;
+      open: (e: {
+        currentTarget: {
+          dataset: { id: string; name: string; cover: string };
+        };
+      }) => void;
+    };
+    for (const [key, value] of Object.entries(gamesOptions)) {
+      if (typeof value === "function") games[key] = value.bind(games);
+    }
+    games.onLoad({ pick: "1", storeId: "store-a", pickSource: source });
+    games.open({
+      currentTarget: { dataset: { id: "game-1", name: "阿瓦隆", cover: "" } },
+    });
+    expect(storage.get("pending-board-game") ?? "").not.toContain("token-A");
     page.onShow();
     await vi.waitFor(() => expect(page.data.boardGameName).toBe("阿瓦隆"));
     expect(page.data.title).toBe("周五桌游局");
     expect(page.data.content).toBe("新手友好");
     expect(page.data.maxPlayers).toBe("6");
 
+    const navigationsAfterPick = wx.navigateTo.mock.calls.length;
     page.onShow();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(page.data.title).toBe("周五桌游局");
     expect(page.data.boardGameName).toBe("阿瓦隆");
-    expect(wx.navigateTo).not.toHaveBeenCalled();
+    expect(wx.navigateTo).toHaveBeenCalledTimes(navigationsAfterPick);
     page.onUnload();
   });
 
@@ -216,6 +270,10 @@ describe("active edit draft isolation", () => {
     page.onLoad({ id: "active-a" });
     page.onShow();
     await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    expect(page.data.content).toBe("旧说明");
+    expect(page.data.maxPlayers).toBe("6");
+    expect(page.data.storeIndex).toBe(1);
+    expect(page.data.date).toBe("2026-12-24");
     editField(page, "title", "A 修改后的标题");
     editField(page, "content", "A 的草稿内容");
     editField(page, "maxPlayers", "8");
@@ -365,6 +423,350 @@ describe("active edit draft isolation", () => {
     expect(update).toBeDefined();
     expect(JSON.stringify(update?.data)).toContain("A 修改后的标题");
     expect(update?.header?.Authorization).toBe("Bearer token-A");
+    page.onUnload();
+  });
+
+  it("blocks input and submit while the edit detail is still loading", async () => {
+    saveToken("token-A");
+    const activeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        activeRequests.push(options);
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(activeRequests).toHaveLength(1));
+    expect(page.data.detailLoading).toBe(true);
+    expect(page.data.detailReady).toBe(false);
+
+    editField(page, "title", "加载期间提前输入");
+    expect(page.data.title).toBe("");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).not.toBe("");
+
+    activeRequests[0].success({ statusCode: 200, data: activeResponse });
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    expect(page.data.detailLoading).toBe(false);
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.error).toBe("");
+    editField(page, "title", "A 修改后的标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(true);
+    page.onUnload();
+  });
+
+  it("blocks submit after detail failure and allows a successful retry", async () => {
+    saveToken("token-A");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        options.success({
+          statusCode: 500,
+          data: { message: "详情加载失败" },
+        });
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.detailFailed).toBe(true));
+    expect(page.data.error).toContain("详情加载失败");
+    editField(page, "title", "失败后填写标题");
+    expect(page.data.title).toBe("");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).not.toBe("");
+
+    const activeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        activeRequests.push(options);
+        return;
+      }
+      respond(options);
+    });
+    page.retryDetail();
+    await vi.waitFor(() => expect(activeRequests).toHaveLength(1));
+    activeRequests[0].success({ statusCode: 200, data: activeResponse });
+    await vi.waitFor(() => expect(page.data.title).toBe("A 的旧约局"));
+    expect(page.data.detailFailed).toBe(false);
+    expect(page.data.detailReady).toBe(true);
+    expect(page.data.error).toBe("");
+    editField(page, "title", "A 重试后的标题");
+    page.submit();
+    await vi.waitFor(() => expect(wx.navigateBack).toHaveBeenCalled());
+    const update = requests.find(
+      (request) => request.data.query === UpdateActiveDocument.toString(),
+    );
+    expect(JSON.stringify(update?.data)).toContain("A 重试后的标题");
+    page.onUnload();
+  });
+
+  it("ignores an earlier edit-detail response when same-account onShow requests race", async () => {
+    saveToken("token-A");
+    const activeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === ActiveDocument.toString()) {
+        activeRequests.push(options);
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({ id: "active-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(activeRequests).toHaveLength(1));
+    page.onShow();
+    await vi.waitFor(() => expect(activeRequests).toHaveLength(2));
+
+    activeRequests[1].success({
+      statusCode: 200,
+      data: activeDataWith("第二次加载的标题"),
+    });
+    await vi.waitFor(() => expect(page.data.title).toBe("第二次加载的标题"));
+    expect(page.data.detailReady).toBe(true);
+    editField(page, "title", "用户刚修改的标题");
+
+    activeRequests[0].success({
+      statusCode: 200,
+      data: activeDataWith("第一次迟到的标题"),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.title).toBe("用户刚修改的标题");
+    expect(page.data.detailReady).toBe(true);
+    page.onUnload();
+  });
+
+  it("ignores a stale store-list response when same-account onShow requests race", async () => {
+    saveToken("token-A");
+    const storeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        storeRequests.push(options);
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    page.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+
+    storeRequests[1].success({
+      statusCode: 200,
+      data: {
+        data: { trpgStores: [{ id: "store-new", name: "最新门店" }] },
+      },
+    });
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(2));
+    editField(page, "title", "稳定草稿");
+    storeRequests[0].success({ statusCode: 200, data: storesResponse });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.stores).toEqual([
+      { id: "", name: "不指定门店" },
+      { id: "store-new", name: "最新门店" },
+    ]);
+    expect(page.data.title).toBe("稳定草稿");
+    page.onUnload();
+  });
+
+  it("blocks editing after expiry and does not let B inherit unowned input", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 的草稿");
+    expireSession();
+    expect(page.data.draftEditable).toBe(false);
+    editField(page, "title", "失效后输入");
+    editField(page, "content", "失效后说明");
+    expect(page.data.title).toBe("");
+    expect(page.data.content).toBe("");
+    page.setData({ title: "绕过控件残留", content: "不属于任何账号" });
+
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.title).toBe("");
+    expect(page.data.content).toBe("");
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).not.toBe("");
+
+    editField(page, "title", "B 自己重新填写");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(true);
+    page.onUnload();
+  });
+
+  it("preserves legal public route prefills for a first-time login", async () => {
+    const page = await loadPage();
+    page.onLoad({
+      kind: "mahjong",
+      storeId: "store-a",
+      boardGameId: "game-route",
+      boardGameName: encodeURIComponent("阿瓦隆"),
+    });
+    page.onShow();
+    expect(wx.navigateTo).toHaveBeenCalledTimes(1);
+    expect(page.data.draftEditable).toBe(false);
+    editField(page, "title", "匿名不可编辑");
+    expect(page.data.title).toBe("");
+
+    saveToken("token-B");
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data).toMatchObject({
+      kind: "mahjong",
+      storeIdParam: "store-a",
+      boardGameId: "game-route",
+      boardGameName: "阿瓦隆",
+      title: "",
+      draftEditable: true,
+    });
+    page.onUnload();
+  });
+
+  it("shows a new account's store error after identity switch and clears it on retry", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 的草稿");
+
+    saveToken("token-B");
+    let failStores = true;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString() && failStores) {
+        options.success({
+          statusCode: 500,
+          data: { message: "B 门店加载失败" },
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.error).toContain("B 门店加载失败"));
+    expect(page.data.title).toBe("");
+    expect(page.draftOwner).toBe("token-B");
+    expect(page.data.draftEditable).toBe(true);
+
+    failStores = false;
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.error).toBe("");
+    editField(page, "title", "B 的约局");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    const create = requests.find(
+      (request) => request.data.query === CreateActiveDocument.toString(),
+    );
+    expect(create?.header?.Authorization).toBe("Bearer token-B");
+    page.onUnload();
+  });
+
+  it("reloads stores after a direct submit notices an account switch", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "A 的草稿");
+    const storesBefore = requests.filter(
+      (request) => request.data.query === StoresDocument.toString(),
+    ).length;
+
+    saveToken("token-B");
+    page.submit();
+    await vi.waitFor(() =>
+      expect(
+        requests.filter(
+          (request) => request.data.query === StoresDocument.toString(),
+        ).length,
+      ).toBeGreaterThan(storesBefore),
+    );
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(hasMutation(UpdateActiveDocument.toString())).toBe(false);
+    expect(page.data.title).toBe("");
+
+    editField(page, "title", "B 二次提交");
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    const create = requests.find(
+      (request) => request.data.query === CreateActiveDocument.toString(),
+    );
+    expect(create).toBeDefined();
+    expect(create?.header?.Authorization).toBe("Bearer token-B");
+    expect(JSON.stringify(create?.data)).toContain("B 二次提交");
+    page.onUnload();
+  });
+
+  it("does not let an old session's late load error overwrite the new session", async () => {
+    saveToken("token-A");
+    const storeRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        storeRequests.push(options);
+        return;
+      }
+      respond(options);
+    });
+    const page = await loadPage();
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+
+    saveToken("token-B");
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: {
+            data: { trpgStores: [{ id: "store-b", name: "B 的门店" }] },
+          },
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(2));
+    storeRequests[0].success({
+      statusCode: 500,
+      data: { message: "A 旧会话的迟到错误" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(page.data.error).toBe("");
+    expect(page.data.stores).toEqual([
+      { id: "", name: "不指定门店" },
+      { id: "store-b", name: "B 的门店" },
+    ]);
     page.onUnload();
   });
 });

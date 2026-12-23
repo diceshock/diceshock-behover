@@ -36,6 +36,8 @@ function parseResponseBody(data: unknown): Record<string, unknown> | null {
 
 let invalidatedToken: string | null = null;
 let loginAttemptSeq = 0;
+let sessionMarkerToken = "";
+let sessionMarkerValue = "";
 const storedToken = (): string => wx.getStorageSync<string>(tokenKey);
 
 export const token = (): string => {
@@ -47,6 +49,8 @@ export const token = (): string => {
 export const saveToken = (value: string) => {
   wx.setStorageSync(tokenKey, value);
   invalidatedToken = null;
+  sessionMarkerToken = "";
+  sessionMarkerValue = "";
   loginAttemptSeq += 1;
 };
 
@@ -59,6 +63,8 @@ function invalidateStoredToken() {
     // reuse of this credential until a new login replaces it or storage changes.
   }
   invalidatedToken = expiringToken || null;
+  sessionMarkerToken = "";
+  sessionMarkerValue = "";
 }
 
 export const clearToken = () => {
@@ -74,6 +80,23 @@ export function beginLoginAttempt(): number {
 
 export function isLatestLoginAttempt(attempt: number): boolean {
   return attempt === loginAttemptSeq;
+}
+
+/** Opaque in-memory owner ID for cross-page handoffs; never expose the token. */
+export function currentSessionMarker(): string {
+  const value = token();
+  if (!value) {
+    sessionMarkerToken = "";
+    sessionMarkerValue = "";
+    return "";
+  }
+  if (sessionMarkerToken !== value) {
+    sessionMarkerToken = value;
+    sessionMarkerValue = `sm_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2)}${Math.random().toString(36).slice(2)}`;
+  }
+  return sessionMarkerValue;
 }
 
 type SessionExpiredListener = () => void;

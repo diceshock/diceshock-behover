@@ -104,38 +104,45 @@ definePage({
     }
     const phoneCode = e.detail.code;
     if (!phoneCode) return;
+    const attempt = beginLoginAttempt();
+    this.loginAttempt = attempt;
     this.setData({ submitting: true });
     void this.run(async () => {
+      const isCurrent = () => !this.disposed && isLatestLoginAttempt(attempt);
       try {
-        await requirePrivacy();
-      } catch {
-        if (!this.disposed)
-          this.setData({
-            privacyNeeded: true,
-            privacyAuthorized: false,
-          });
-        throw new Error(PRIVACY_REQUIRED_MESSAGE);
+        try {
+          await requirePrivacy();
+        } catch {
+          if (!isCurrent()) return;
+          if (!this.disposed)
+            this.setData({
+              privacyNeeded: true,
+              privacyAuthorized: false,
+            });
+          throw new Error(PRIVACY_REQUIRED_MESSAGE);
+        }
+        if (!isCurrent()) return;
+        const wxCode = await code();
+        if (!isCurrent()) return;
+        const result = await auth("verify", {
+          code: wxCode,
+          phoneCode,
+        });
+        if (!isCurrent()) return;
+        const accessToken = result.accessToken;
+        if (typeof accessToken !== "string" || accessToken.trim() === "")
+          throw new Error("登录失败，请重试");
+        this.finish(accessToken, attempt);
+      } catch (error) {
+        if (!isCurrent()) return;
+        throw error;
       }
-      if (this.disposed) return;
-      const wxCode = await code();
-      if (this.disposed) return;
-      const attempt = beginLoginAttempt();
-      this.loginAttempt = attempt;
-      const result = await auth("verify", {
-        code: wxCode,
-        phoneCode,
-      });
-      if (this.disposed) return;
-      if (!isLatestLoginAttempt(attempt)) {
-        if (!this.disposed) this.setData({ error: "登录请求已更新，请重试" });
-        return;
-      }
-      const accessToken = result.accessToken;
-      if (typeof accessToken !== "string" || accessToken.trim() === "")
-        throw new Error("登录失败，请重试");
-      this.finish(accessToken, attempt);
     }).finally(() => {
-      if (!this.verifyCompleted && !this.disposed)
+      if (
+        this.loginAttempt === attempt &&
+        !this.verifyCompleted &&
+        !this.disposed
+      )
         this.setData({ submitting: false });
     });
   },
