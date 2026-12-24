@@ -43,7 +43,7 @@ definePage({
       letters: [],
       hasMore: false,
       sent: false,
-      message: "",
+      ...this.prefillPatch(),
       sessionUnavailable: false,
       error: "登录已过期，请重新登录",
     });

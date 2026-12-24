@@ -3355,4 +3355,164 @@ describe("active edit draft isolation", () => {
     );
     page.onUnload();
   });
+
+  it("rejects a stale store index after the list shrinks and keeps the missing choice blocked", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    let storeIds = ["store-t"];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse(storeIds),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(2));
+    editField(page, "title", "旧索引不能静默变成不指定门店");
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 1 },
+    });
+    storeIds = [];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storeChoiceMissing).toBe(true));
+    expect(page.data.storeIndex).toBe(0);
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 1 },
+    });
+    expect(page.data.error).toContain("门店选择无效");
+    expect(page.data.storeChoiceMissing).toBe(true);
+    expect(page.data.storeIndex).toBe(0);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("所选门店");
+    page.onUnload();
+  });
+
+  it("rejects negative, out-of-range, non-integer and invalid store indexes while keeping missing blocks", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse([]),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({ storeId: "store-s" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storePreselectMissing).toBe(true));
+    editField(page, "title", "非法门店索引不得清除预选缺失");
+    const invalidValues: unknown[] = [
+      -1,
+      99,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      "abc",
+      "",
+      " ",
+      undefined,
+      null,
+      true,
+    ];
+    for (const value of invalidValues) {
+      page.pick({
+        currentTarget: { dataset: { key: "storeIndex" } },
+        detail: { value: value as string | number },
+      });
+      expect(page.data.error).toContain("门店选择无效");
+      expect(page.data.storePreselectMissing).toBe(true);
+      expect(page.data.storeIndex).toBe(0);
+    }
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("预选门店");
+    page.onUnload();
+  });
+
+  it("accepts a legal index zero as an explicit no-store choice after a selected store disappears", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    let storeIds = ["store-t"];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse(storeIds),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(2));
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 1 },
+    });
+    storeIds = [];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storeChoiceMissing).toBe(true));
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 0 },
+    });
+    expect(page.data.storeChoiceMissing).toBe(false);
+    expect(page.data.error).toBe("");
+    editField(page, "title", "合法零索引明确不指定门店");
+    page.submit();
+    await vi.waitFor(() =>
+      expect(hasMutation(CreateActiveDocument.toString())).toBe(true),
+    );
+    expect(
+      mutationInput(CreateActiveDocument.toString())?.storeId,
+    ).toBeUndefined();
+    page.onUnload();
+  });
+
+  it("still submits the store id chosen by a valid non-zero index", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse(["store-t", "store-u"]),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "合法索引选择对应门店");
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 2 },
+    });
+    page.submit();
+    await vi.waitFor(() => expect(wx.redirectTo).toHaveBeenCalled());
+    expect(mutationInput(CreateActiveDocument.toString())).toMatchObject({
+      storeId: "store-u",
+    });
+    page.onUnload();
+  });
 });

@@ -1380,4 +1380,213 @@ describe("mailbox report draft", () => {
     expect(mailbox.data.message).toBe("");
     mailbox.onUnload();
   });
+
+  it("restores only the public report prefill after a real session expiry", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({ report: encodeURIComponent(reportTitle), id: "game-1" });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    const privateDraft = `${reportPrefill}A 的私人补充`;
+    mailbox.input({ detail: { value: privateDraft } });
+    expect(mailbox.data.message).toBe(privateDraft);
+    expireSession();
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.message).not.toContain("A 的私人补充");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.sent).toBe(false);
+    expect(mailbox.data.hasMore).toBe(false);
+    expect(mailbox.data.error).toBe("登录已过期，请重新登录");
+    expect(mailbox.data.sessionUnavailable).toBe(false);
+    expect(mailbox.ownerStatus).toBe("anonymous");
+    expect(mailbox.key).toBeNull();
+    expect(mailbox.payload).toBeNull();
+    mailbox.onUnload();
+  });
+
+  it("shows only the public report prefill after an HTTP 401 and re-login to the same account", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({ report: encodeURIComponent(reportTitle), id: "game-1" });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: `${reportPrefill}A 的私人补充` } });
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        options.success({ statusCode: 401, data: {} });
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.ownerStatus).toBe("anonymous");
+    expect(mailbox.data.error).toContain("登录已过期");
+    const after401: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      after401.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        respondMail(options, makeLetters(1, "relogin"));
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    saveToken("token-A");
+    mailbox.onShow();
+    await vi.waitFor(() =>
+      expect(mailbox.data.letters[0]?.id).toBe("relogin-0"),
+    );
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(after401[0]?.header?.Authorization).toBe("Bearer token-A");
+    expect(mailbox.ownerStatus).toBe("authenticated");
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.error).toBe("");
+    mailbox.onUnload();
+  });
+
+  it("shows only the public report prefill after GraphQL UNAUTHORIZED and re-login to another account", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({ report: encodeURIComponent(reportTitle), id: "game-1" });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: `${reportPrefill}A 的私人补充` } });
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: {
+            errors: [
+              {
+                message: "未登录",
+                extensions: { code: "UNAUTHORIZED" },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.ownerStatus).toBe("anonymous");
+    const nextAccountRequests: RequestOptions[] = [];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      nextAccountRequests.push(options);
+      if (options.data.query === MailDocument.toString()) {
+        respondMail(options, makeLetters(1, "b"));
+        return;
+      }
+      throw new Error("unexpected request");
+    });
+    saveToken("token-B");
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters[0]?.id).toBe("b-0"));
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(nextAccountRequests[0]?.header?.Authorization).toBe(
+      "Bearer token-B",
+    );
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.message).not.toContain("A 的私人补充");
+    expect(mailbox.ownerStatus).toBe("authenticated");
+    expect(mailbox.data.error).toBe("");
+    mailbox.onUnload();
+  });
+
+  it("clears an ordinary wish draft after session expiry without generating report content", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({});
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.choose({ currentTarget: { dataset: { kind: "wish" } } });
+    mailbox.input({ detail: { value: "普通许愿草稿" } });
+    expireSession();
+    expect(mailbox.data.kind).toBe("wish");
+    expect(mailbox.data.message).toBe("");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.data.sent).toBe(false);
+    expect(mailbox.data.hasMore).toBe(false);
+    expect(mailbox.data.error).toBe("登录已过期，请重新登录");
+    expect(mailbox.data.sessionUnavailable).toBe(false);
+    expect(mailbox.key).toBeNull();
+    expect(mailbox.payload).toBeNull();
+    mailbox.onUnload();
+  });
+
+  it("keeps a fresh report supplement entered after expiry for the first login", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    mailbox.onLoad({ report: encodeURIComponent(reportTitle), id: "game-1" });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    mailbox.input({ detail: { value: `${reportPrefill}A 的旧补充` } });
+    expireSession();
+    expect(mailbox.data.message).toBe(reportPrefill);
+    const expiredDraft = `${reportPrefill}失效后补充`;
+    mailbox.input({ detail: { value: expiredDraft } });
+    expect(mailbox.data.message).toBe(expiredDraft);
+    saveToken("token-B");
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.message).toBe(expiredDraft);
+    expect(mailbox.data.message).not.toContain("A 的旧补充");
+    expect(mailbox.ownerStatus).toBe("authenticated");
+    mailbox.onUnload();
+  });
+
+  it("does not let a late old-account request restore cleared private report text", async () => {
+    saveToken("token-A");
+    const mailbox = await loadMailboxPage();
+    let firstMail = true;
+    let pendingMail: RequestOptions | undefined;
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query !== MailDocument.toString())
+        throw new Error("unexpected request");
+      if (firstMail) {
+        firstMail = false;
+        respondMail(options, makeLetters(1, "a"));
+        return;
+      }
+      pendingMail = options;
+    });
+    mailbox.onLoad({ report: encodeURIComponent(reportTitle), id: "game-1" });
+    mailbox.onShow();
+    await vi.waitFor(() => expect(mailbox.data.letters).toHaveLength(1));
+    const privateDraft = `${reportPrefill}A 的私人补充`;
+    mailbox.input({ detail: { value: privateDraft } });
+    void mailbox.refresh();
+    await vi.waitFor(() => expect(pendingMail).toBeDefined());
+    expireSession();
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.letters).toEqual([]);
+    pendingMail?.success({
+      statusCode: 200,
+      data: { data: { trpgMail: makeLetters(2, "late") } },
+    });
+    await vi.waitFor(() => expect(mailbox.data.busy).toBe(false));
+    expect(mailbox.data.kind).toBe("report");
+    expect(mailbox.data.message).toBe(reportPrefill);
+    expect(mailbox.data.message).not.toContain("A 的私人补充");
+    expect(mailbox.data.letters).toEqual([]);
+    expect(mailbox.ownerStatus).toBe("anonymous");
+    expect(mailbox.data.error).toContain("登录已过期");
+    mailbox.onUnload();
+  });
 });

@@ -680,7 +680,21 @@ definePage({
     if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
     if (key === "storeIndex") {
-      const storeIndex = Number(e.detail.value);
+      const rawStoreIndex = e.detail.value;
+      const storeIndex =
+        typeof rawStoreIndex === "number"
+          ? rawStoreIndex
+          : typeof rawStoreIndex === "string" && rawStoreIndex.trim() !== ""
+            ? Number(rawStoreIndex)
+            : Number.NaN;
+      if (
+        !Number.isInteger(storeIndex) ||
+        storeIndex < 0 ||
+        storeIndex >= this.data.stores.length
+      ) {
+        this.setData({ error: "门店选择无效，请重新选择门店" });
+        return;
+      }
       const chosenStoreId = this.data.stores[storeIndex]?.id ?? "";
       const hadStoreIssue =
         this.data.storePreselectMissing ||
