@@ -1,3 +1,5 @@
+import { onSessionExpired } from "../services/client";
+
 interface GuardData {
   busy: boolean;
   error: string;
@@ -6,6 +8,9 @@ interface GuardData {
 interface PageGuard {
   /** Set on unload; async results must not write into a destroyed page. */
   disposed: boolean;
+  /** Bumped whenever the authenticated session is invalidated. */
+  sessionEpoch: number;
+  sessionCleanup: (() => void) | null;
   /** Runs one task at a time and surfaces its error in `data.error`. */
   run(task: () => Promise<unknown>): Promise<void>;
 }
@@ -28,11 +33,26 @@ export function definePage<
   TData extends WechatMiniprogram.Page.DataOption,
   TCustom extends WechatMiniprogram.Page.CustomOption,
 >(options: PageOptions<TData, TCustom>): void {
+  const onLoad = options.onLoad;
   const onUnload = options.onUnload;
   Page<TData & GuardData, TCustom & PageGuard>({
     ...options,
     data: { ...options.data, busy: false, error: "" },
     disposed: false,
+    sessionEpoch: 0,
+    sessionCleanup: null,
+    onLoad(
+      this: PageInstance<TData, TCustom>,
+      query: Record<string, string | undefined>,
+    ) {
+      this.sessionCleanup = onSessionExpired(() => {
+        this.sessionEpoch += 1;
+        const clearSession = (this as unknown as { clearSession?: () => void })
+          .clearSession;
+        if (typeof clearSession === "function") clearSession.call(this);
+      });
+      onLoad?.call(this, query);
+    },
     async run(this: PageInstance<TData, TCustom>, task) {
       // setData's Partial<TData> cannot be proven for a generic TData; the
       // guard only touches its own GuardData keys.
@@ -52,6 +72,8 @@ export function definePage<
     },
     onUnload(this: PageInstance<TData, TCustom>) {
       this.disposed = true;
+      this.sessionCleanup?.();
+      this.sessionCleanup = null;
       onUnload?.call(this);
     },
   });

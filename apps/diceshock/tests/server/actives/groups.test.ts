@@ -147,6 +147,39 @@ describe("player-organized actives", () => {
     expect(created.format).toBe("东风");
   });
 
+  it("4a | rejects a historical mahjong active with no format until a format is chosen", async () => {
+    const active = await createBoard({
+      title: "历史日麻局",
+      kind: "mahjong",
+      format: "东风",
+      maxPlayers: 4,
+    });
+    fixture.sqlite
+      .prepare("UPDATE actives SET format = NULL, time = NULL WHERE id = ?")
+      .run(active.id);
+    await expect(
+      update(null, { input: { id: active.id, title: "只改标题" } }, context()),
+    ).rejects.toThrow("请选择东风或半庄");
+    const persisted = fixture.sqlite
+      .prepare("SELECT title, format, time FROM actives WHERE id = ?")
+      .get(active.id) as {
+      title: string;
+      format: string | null;
+      time: string | null;
+    };
+    expect(persisted.title).toBe("历史日麻局");
+    expect(persisted.format).toBeNull();
+    expect(persisted.time).toBeNull();
+
+    const updated = (await update(
+      null,
+      { input: { id: active.id, title: "补选半庄", format: "半庄" } },
+      context(),
+    )) as Record<string, unknown>;
+    expect(updated.format).toBe("半庄");
+    expect(updated.time).toBeNull();
+  });
+
   it("5 | limits players to three upcoming groups", async () => {
     await createBoard({ title: "A" });
     await createBoard({ title: "B", date: future(8) });

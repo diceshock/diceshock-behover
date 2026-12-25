@@ -24,6 +24,18 @@ definePage({
   /** Idempotency key reused while the same reward redemption is retried. */
   key: null as string | null,
   rewardId: null as string | null,
+  clearSession() {
+    this.key = null;
+    this.rewardId = null;
+    if (this.disposed) return;
+    this.setData({
+      loggedIn: false,
+      points: null,
+      vouchers: [],
+      hasMore: false,
+      error: "登录已过期，请重新登录",
+    });
+  },
   onShow() {
     this.refresh();
   },

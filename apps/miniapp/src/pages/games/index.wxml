@@ -30,5 +30,5 @@
     </button>
   </view>
 
-  <button wx:if="{{hasMore}}" bindtap="more" loading="{{busy}}">加载更多</button>
+  <button wx:if="{{hasMore}}" bindtap="more" loading="{{busy}}" disabled="{{busy}}">加载更多</button>
 </view>

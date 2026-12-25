@@ -56,6 +56,15 @@ definePage({
     hasMore: false,
     loggedIn: false,
   },
+  clearSession() {
+    if (this.disposed) return;
+    this.setData({
+      loggedIn: false,
+      cards: [],
+      hasMore: false,
+      error: "登录已过期，请重新登录",
+    });
+  },
   onShow() {
     this.setData({ loggedIn: !!token(), cards: [] });
     if (token()) this.load(false);

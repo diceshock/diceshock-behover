@@ -3,7 +3,7 @@ import {
   type BoardGamesQuery,
   StoresDocument,
 } from "../../graphql/__generated__/operations";
-import { graphql } from "../../services/client";
+import { currentSessionMarker, graphql } from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type GameItem = BoardGamesQuery["ownedBoardGames"][number];
@@ -20,6 +20,43 @@ type GameCard = {
 };
 
 const PICK_STORAGE = "pending-board-game";
+const STORE_PREF_STORAGE = "board-game-store";
+
+function readStorePreference(): string {
+  try {
+    return wx.getStorageSync<string>(STORE_PREF_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStorePreference(storeId: string) {
+  try {
+    wx.setStorageSync(STORE_PREF_STORAGE, storeId);
+  } catch {
+    // The preferred store is optional; the page can continue in memory.
+  }
+}
+
+function listCriteriaKey(
+  storeId: string,
+  searchWords: string,
+  numOfPlayers?: number,
+) {
+  return JSON.stringify({ storeId, searchWords, numOfPlayers });
+}
+
+function boardRequestKey(criteriaKey: string, offset: number) {
+  return JSON.stringify({ criteriaKey, offset, limit: 20 });
+}
+
+function removePendingPick() {
+  try {
+    wx.removeStorageSync(PICK_STORAGE);
+  } catch {
+    // The cache is advisory; a storage failure must never block page cleanup.
+  }
+}
 
 function parseNums(value: string | null | undefined): number[] {
   if (!value) return [];
@@ -76,9 +113,19 @@ definePage({
     storeId: "",
     storeChips: [] as { id: string; name: string }[],
   },
+  pickSource: "",
   searchTimer: null as ReturnType<typeof setTimeout> | null,
+  loadSeq: 0,
+  activeLoad: null as {
+    key: string;
+    requestId: number;
+    promise: Promise<void>;
+  } | null,
+  storesSeq: 0,
+  listQueryKey: "",
   onLoad(options: Record<string, string | undefined>) {
-    const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+    const stored = readStorePreference();
+    this.pickSource = options.pickSource ?? "";
     this.setData({
       pickMode: options.pick === "1",
       storeId: options.storeId ?? stored,
@@ -87,41 +134,90 @@ definePage({
   onShow() {
     void this.ensureStores();
   },
+  clearSearchTimer() {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+  },
+  onUnload() {
+    this.clearSearchTimer();
+    this.loadSeq += 1;
+    this.activeLoad = null;
+    this.storesSeq += 1;
+    this.listQueryKey = "";
+  },
+  clearSession() {
+    this.pickSource = "";
+    removePendingPick();
+  },
   async ensureStores() {
+    const requestId = ++this.storesSeq;
     try {
       const { trpgStores } = await graphql(StoresDocument);
+      if (this.disposed || requestId !== this.storesSeq) return;
       const chips = trpgStores.map((store) => ({
         id: store.id,
         name: store.name,
       }));
-      const stored = wx.getStorageSync<string>("board-game-store") ?? "";
+      const stored = readStorePreference();
       const storeId = chips.some((store) => store.id === this.data.storeId)
         ? this.data.storeId
         : chips.some((store) => store.id === stored)
           ? stored
           : (chips[0]?.id ?? "");
-      if (!this.disposed) this.setData({ storeChips: chips, storeId });
-      wx.setStorageSync("board-game-store", storeId);
+      const storeChanged = storeId !== this.data.storeId;
+      const currentListKey = listCriteriaKey(
+        storeId,
+        this.data.search.trim(),
+        this.data.player ? Number(this.data.player) : undefined,
+      );
+      const firstPageKey = boardRequestKey(currentListKey, 0);
+      const reuseActive = this.activeLoad?.key === firstPageKey;
+      const clearList =
+        storeChanged || !storeId || this.listQueryKey !== currentListKey;
+      if (!reuseActive) {
+        this.loadSeq += 1;
+        this.activeLoad = null;
+        this.listQueryKey = "";
+      } else if (clearList) {
+        this.listQueryKey = "";
+      }
+      this.setData({
+        storeChips: chips,
+        storeId,
+        ...(clearList ? { games: [], hasMore: false } : {}),
+        ...(!storeId ? { busy: false, error: "" } : {}),
+      });
+      writeStorePreference(storeId);
+      this.clearSearchTimer();
+      if (!storeId) return;
       await this.load(false);
     } catch (error) {
+      if (this.disposed || requestId !== this.storesSeq) return;
       this.setData({
         error: error instanceof Error ? error.message : "门店加载失败",
       });
     }
   },
   pickStore(e: WechatMiniprogram.TouchEvent<object, object, { id: string }>) {
+    if (this.disposed) return;
     const storeId = e.currentTarget.dataset.id ?? "";
     if (!storeId || storeId === this.data.storeId) return;
-    wx.setStorageSync("board-game-store", storeId);
-    this.setData({ storeId, games: [] });
-    this.load(false);
+    this.storesSeq += 1;
+    this.clearSearchTimer();
+    this.listQueryKey = "";
+    writeStorePreference(storeId);
+    this.setData({ storeId, games: [], hasMore: false });
+    void this.load(false);
   },
   onPullDownRefresh() {
-    this.ensureStores().finally(() => wx.stopPullDownRefresh());
+    this.ensureStores().finally(() => {
+      if (!this.disposed) wx.stopPullDownRefresh();
+    });
   },
   onCoverError(
     e: WechatMiniprogram.TouchEvent<object, object, { id: string }>,
   ) {
+    if (this.disposed) return;
     const id = e.currentTarget.dataset.id;
     this.setData({
       games: this.data.games.map((game) =>
@@ -133,43 +229,86 @@ definePage({
     return { title: "骰子奇兵桌游库", path: "/pages/games/index" };
   },
   load(append: boolean) {
-    if (!this.data.storeId) return Promise.resolve();
-    return this.run(async () => {
-      const previous = append ? this.data.games : [];
-      const { ownedBoardGames } = await graphql(BoardGamesDocument, {
-        input: {
-          searchWords: this.data.search.trim() || undefined,
-          numOfPlayers: this.data.player ? Number(this.data.player) : undefined,
-          storeId: this.data.storeId || undefined,
-          pagination: { offset: previous.length, limit: 20 },
-        },
-      });
-      if (!this.disposed)
+    if (this.disposed) return Promise.resolve();
+    const storeId = this.data.storeId;
+    if (!storeId) return Promise.resolve();
+    const searchWords = this.data.search.trim();
+    const numOfPlayers = this.data.player
+      ? Number(this.data.player)
+      : undefined;
+    const criteriaKey = listCriteriaKey(storeId, searchWords, numOfPlayers);
+    if (append) {
+      if (this.searchTimer || !this.data.hasMore) return Promise.resolve();
+      if (this.listQueryKey !== criteriaKey) return Promise.resolve();
+    }
+    const offset = append ? this.data.games.length : 0;
+    const key = boardRequestKey(criteriaKey, offset);
+    if (this.activeLoad?.key === key) return this.activeLoad.promise;
+    const requestId = ++this.loadSeq;
+    const previous = append ? [...this.data.games] : [];
+    const promise = (async () => {
+      this.setData({ busy: true, error: "" });
+      try {
+        const { ownedBoardGames } = await graphql(BoardGamesDocument, {
+          input: {
+            searchWords: searchWords || undefined,
+            numOfPlayers,
+            storeId: storeId || undefined,
+            pagination: { offset, limit: 20 },
+          },
+        });
+        if (this.disposed || requestId !== this.loadSeq) return;
+        this.listQueryKey = criteriaKey;
         this.setData({
           games: [...previous, ...ownedBoardGames.map(toCard)],
           hasMore: ownedBoardGames.length === 20,
+          busy: false,
+          error: "",
         });
-    });
+      } catch (error) {
+        if (this.disposed || requestId !== this.loadSeq) return;
+        this.setData({
+          busy: false,
+          error: error instanceof Error ? error.message : "桌游加载失败",
+        });
+      } finally {
+        if (this.activeLoad?.requestId === requestId) this.activeLoad = null;
+      }
+    })();
+    this.activeLoad = { key, requestId, promise };
+    return promise;
   },
   inputSearch(e: WechatMiniprogram.Input) {
-    this.setData({ search: e.detail.value });
-    if (this.searchTimer) clearTimeout(this.searchTimer);
+    if (this.disposed) return;
+    const value = e.detail.value;
+    if (value !== this.data.search) {
+      this.loadSeq += 1;
+      this.activeLoad = null;
+    }
+    this.setData({ search: value, hasMore: false });
+    this.clearSearchTimer();
     this.searchTimer = setTimeout(() => {
       this.searchTimer = null;
+      if (this.disposed) return;
       this.search();
     }, 350);
   },
   search() {
-    if (!this.data.storeId) return;
-    this.setData({ games: [] });
-    this.load(false);
+    if (this.disposed) return Promise.resolve();
+    this.clearSearchTimer();
+    if (!this.data.storeId) return Promise.resolve();
+    this.listQueryKey = "";
+    this.setData({ games: [], hasMore: false });
+    return this.load(false);
   },
   clearSearch() {
-    if (this.searchTimer) clearTimeout(this.searchTimer);
+    if (this.disposed) return;
+    this.clearSearchTimer();
     this.setData({ search: "" });
-    this.search();
+    void this.search();
   },
   pickPlayer(e: WechatMiniprogram.TouchEvent<object, object, { key: string }>) {
+    if (this.disposed) return;
     const player = (e.currentTarget.dataset.key ?? "") as
       | ""
       | "2"
@@ -178,11 +317,21 @@ definePage({
       | "5"
       | "6";
     if (player === this.data.player) return;
-    this.setData({ player, games: [] });
-    this.load(false);
+    this.clearSearchTimer();
+    this.listQueryKey = "";
+    this.setData({ player, games: [], hasMore: false });
+    void this.load(false);
   },
   more() {
-    this.run(() => this.load(true));
+    if (this.disposed || this.searchTimer || !this.data.hasMore) return;
+    if (!this.data.storeId) return;
+    const criteriaKey = listCriteriaKey(
+      this.data.storeId,
+      this.data.search.trim(),
+      this.data.player ? Number(this.data.player) : undefined,
+    );
+    if (this.listQueryKey !== criteriaKey) return;
+    return this.load(true);
   },
   open(
     e: WechatMiniprogram.TouchEvent<
@@ -193,10 +342,36 @@ definePage({
   ) {
     const { id, name, cover } = e.currentTarget.dataset;
     if (this.data.pickMode) {
-      wx.setStorageSync(
-        PICK_STORAGE,
-        JSON.stringify({ id, name, coverUrl: cover }),
-      );
+      let owner = "";
+      try {
+        owner = currentSessionMarker();
+      } catch {
+        owner = "";
+      }
+      if (!owner || !this.pickSource) {
+        this.setData({
+          error: owner
+            ? "选择入口已失效，请返回约局页重新选择"
+            : "请先登录后再选择桌游",
+        });
+        return;
+      }
+      this.setData({ error: "" });
+      try {
+        wx.setStorageSync(
+          PICK_STORAGE,
+          JSON.stringify({
+            id,
+            name,
+            coverUrl: cover,
+            source: this.pickSource,
+            owner,
+          }),
+        );
+      } catch {
+        this.setData({ error: "桌游选择保存失败，请重试" });
+        return;
+      }
       wx.navigateBack();
       return;
     }

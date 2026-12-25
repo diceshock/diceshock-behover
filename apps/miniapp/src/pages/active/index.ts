@@ -36,6 +36,10 @@ definePage({
     othersCount: 0,
   },
   activeId: "",
+  clearSession() {
+    if (this.disposed) return;
+    this.setData({ joined: false, isCreator: false });
+  },
   onLoad(options: Record<string, string | undefined>) {
     this.activeId = options.id ?? "";
   },

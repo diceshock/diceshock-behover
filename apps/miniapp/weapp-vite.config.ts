@@ -28,6 +28,9 @@ const outDirs: Record<MiniappTarget, string> = {
   local: fileURLToPath(
     new URL("../diceshock/.wrangler/miniapp-local", import.meta.url),
   ),
+  acceptance: fileURLToPath(
+    new URL("../../dist/miniapp-acceptance", import.meta.url),
+  ),
 };
 
 // `wv build` (production mode) is the uploadable release package; `wv dev`
@@ -35,14 +38,20 @@ const outDirs: Record<MiniappTarget, string> = {
 // uploaded. (Vite reserves the mode name `local`.)
 export default defineConfig(({ command, mode }) => {
   const target: MiniappTarget =
-    command === "build" && mode === "production" ? "release" : "local";
-  const { appId, apiOrigin, storeMedia } = loadMiniappConfig(target);
+    command === "build" && mode === "staging"
+      ? "acceptance"
+      : command === "build" && mode === "production"
+        ? "release"
+        : "local";
+  const { appId, apiOrigin, storeMedia, sessionStorageKey } =
+    loadMiniappConfig(target);
   assertNoStrayRaster();
   const outDir = outDirs[target];
   return {
     define: {
       __API_ORIGIN__: JSON.stringify(apiOrigin),
       __STORE_MEDIA__: JSON.stringify(storeMedia),
+      __SESSION_STORAGE_KEY__: JSON.stringify(sessionStorageKey),
     },
     build: { outDir, emptyOutDir: true },
     plugins: [
@@ -68,12 +77,14 @@ export default defineConfig(({ command, mode }) => {
           weapp: {
             appid: appId,
             projectname:
-              target === "local"
-                ? "骰子奇兵-原版设计-本地接口验收"
-                : "骰子奇兵",
+              target === "release"
+                ? "骰子奇兵"
+                : target === "acceptance"
+                  ? "骰子奇兵-安卓真机验收"
+                  : "骰子奇兵-原版设计-本地接口验收",
             compileType: "miniprogram",
             libVersion: "3.8.12",
-            setting: { es6: true, urlCheck: target === "release" },
+            setting: { es6: true, urlCheck: target !== "local" },
           },
         },
       },

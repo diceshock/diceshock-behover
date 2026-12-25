@@ -1,20 +1,36 @@
 <view class="page">
-  <view wx:if="{{error}}" class="error" role="alert">{{error}}</view>
+  <view wx:if="{{error && !detailFailed && !sessionUnavailable}}" class="error" role="alert">
+    {{error}}
+    <button wx:if="{{storeLoadFailed && storeIdParam && !storesLoaded && !editingId}}" class="chip" bindtap="chooseNoStore">选择「不指定门店」</button>
+  </view>
+  <view wx:if="{{editingId && detailLoading && !sessionUnavailable}}" class="empty">正在加载约局详情…</view>
+  <view wx:if="{{editingId && detailFailed && !sessionUnavailable}}" class="error" role="alert">
+    {{detailError || '约局详情加载失败，请重试'}}
+    <button class="chip" bindtap="retryDetail" disabled="{{detailLoading || busy}}">重试加载</button>
+  </view>
+  <view wx:if="{{sessionUnavailable}}" class="error" role="alert">
+    {{error || '登录状态暂时无法读取，请稍后重试'}}
+    <button class="chip" bindtap="retrySession">重试</button>
+  </view>
+  <view wx:if="{{loginRequired}}" class="card">
+    <view class="muted">请先登录后继续填写约局草稿。</view>
+    <button class="primary" bindtap="relogin" disabled="{{loginOpening}}">重新登录</button>
+  </view>
 
   <view class="section">{{editingId ? '编辑约局' : '发起约局'}}</view>
 
   <view class="kind-tabs">
-    <button class="kind-tab {{kind === 'board' ? 'is-active' : ''}}" data-kind="board" bindtap="pickKind" disabled="{{!!editingId}}">桌游</button>
-    <button class="kind-tab {{kind === 'mahjong' ? 'is-active' : ''}}" data-kind="mahjong" bindtap="pickKind" disabled="{{!!editingId}}">日麻</button>
+    <button class="kind-tab {{kind === 'board' ? 'is-active' : ''}}" data-kind="board" bindtap="pickKind" disabled="{{!draftEditable || busy || !!editingId}}">桌游</button>
+    <button class="kind-tab {{kind === 'mahjong' ? 'is-active' : ''}}" data-kind="mahjong" bindtap="pickKind" disabled="{{!draftEditable || busy || !!editingId}}">日麻</button>
   </view>
   <view class="muted form-hint">{{editingId ? '玩法创建后不能修改；门店也保持不变。' : '跑团由官方发布；玩家可以发起桌游局和日麻局。'}}</view>
 
   <view class="card">
     <view class="label">约局标题</view>
-    <input value="{{title}}" data-key="title" bindinput="field" maxlength="100" placeholder="例如：周五晚《阿瓦隆》新手局"/>
+    <input value="{{title}}" data-key="title" bindinput="field" maxlength="100" placeholder="例如：周五晚《阿瓦隆》新手局" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}"/>
 
     <view class="label">门店</view>
-    <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" data-key="storeIndex" bindchange="pick" disabled="{{!!editingId}}">
+    <picker range="{{stores}}" range-key="name" value="{{storeIndex}}" data-key="storeIndex" bindchange="pick" disabled="{{!draftEditable || busy || !!editingId}}">
       <view class="picker">{{stores[storeIndex].name}} ▾</view>
     </picker>
 
@@ -24,23 +40,23 @@
         <image wx:if="{{boardGameCover}}" class="game-picked-cover" src="{{boardGameCover}}" mode="aspectFill"/>
         <text class="game-picked-name">{{boardGameName}}</text>
         <view class="game-picked-actions">
-          <button class="chip" bindtap="chooseGame">更换</button>
-          <button class="chip" bindtap="clearGame">清除</button>
+          <button class="chip" bindtap="chooseGame" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">更换</button>
+          <button class="chip" bindtap="clearGame" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">清除</button>
         </view>
       </view>
-      <button wx:else class="chip game-pick-empty" bindtap="chooseGame">从桌游库选择</button>
+      <button wx:else class="chip game-pick-empty" bindtap="chooseGame" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">从桌游库选择</button>
     </view>
 
     <view class="split">
       <view>
         <view class="label">日期</view>
-        <picker mode="date" value="{{date}}" start="{{minDate}}" data-key="date" bindchange="pick">
+        <picker mode="date" value="{{date}}" start="{{minDate}}" data-key="date" bindchange="pick" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">
           <view class="picker">{{date || '选择日期'}}</view>
         </picker>
       </view>
       <view>
         <view class="label">时间</view>
-        <picker mode="time" value="{{time}}" data-key="time" bindchange="pick">
+        <picker mode="time" value="{{time}}" data-key="time" bindchange="pick" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">
           <view class="picker">{{time || '选择时间'}}</view>
         </picker>
       </view>
@@ -49,21 +65,22 @@
     <view class="split">
       <view>
         <view class="label">人数上限</view>
-        <input type="number" value="{{maxPlayers}}" data-key="maxPlayers" bindinput="field" maxlength="2"/>
+        <input type="number" value="{{maxPlayers}}" data-key="maxPlayers" bindinput="field" maxlength="2" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}"/>
       </view>
       <view wx:if="{{kind === 'mahjong'}}">
         <view class="label">玩法</view>
-        <picker range="{{formats}}" value="{{formatIndex}}" data-key="formatIndex" bindchange="pick">
-          <view class="picker">{{formats[formatIndex]}} ▾</view>
+        <picker range="{{formats}}" value="{{formatIndex}}" data-key="formatIndex" bindchange="pick" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">
+          <view class="picker">{{formats[formatIndex] || '未设置'}} ▾</view>
         </picker>
       </view>
     </view>
 
     <view class="label">说明（选填）</view>
-    <textarea value="{{content}}" data-key="content" bindinput="field" maxlength="2000" auto-height placeholder="想玩什么、适合新手吗、是否需要自带零食……"/>
+    <textarea value="{{content}}" data-key="content" bindinput="field" maxlength="2000" auto-height placeholder="想玩什么、适合新手吗、是否需要自带零食……" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}"/>
     <view class="muted form-hint">说明会公开显示；请到店与门店确认桌位，报名后可在群里沟通。</view>
   </view>
 
-  <button class="primary" bindtap="submit" disabled="{{busy}}" loading="{{busy}}">{{editingId ? '保存修改' : '发起约局'}}</button>
+  <button class="primary" bindtap="submit" disabled="{{busy || !draftEditable || (!!editingId && (!detailReady || detailLoading)) || createCompleted}}" loading="{{busy}}">{{editingId ? '保存修改' : '发起约局'}}</button>
+  <button wx:if="{{navigationFailed}}" class="primary" bindtap="retryNavigation" disabled="{{busy}}">重新进入约局</button>
   <button bindtap="cancel" disabled="{{busy}}">取消</button>
 </view>

@@ -10,6 +10,8 @@ import {
   graphql,
   mediaUrl,
   qrConfirm,
+  sessionBoundState,
+  snapshotSession,
   token,
   uploadAvatar,
 } from "../../services/client";
@@ -40,32 +42,90 @@ definePage({
     hasMore: false,
     nicknameDraft: "",
   },
+  sessionEpoch: 0,
+  refreshWanted: false,
+  refreshDraining: false,
+  clearSession() {
+    this.refreshWanted = false;
+    if (this.disposed) return;
+    this.setData({
+      loggedIn: false,
+      profile: null,
+      records: [],
+      hasMore: false,
+      nicknameDraft: "",
+      error: "登录已过期，请重新登录",
+    });
+  },
   onShow() {
     const loggedIn = !!token();
+    this.sessionEpoch += 1;
     this.setData({ loggedIn, profile: null, records: [], hasMore: false });
-    if (loggedIn) this.reload();
+    if (loggedIn) {
+      void this.reload();
+    } else {
+      this.refreshWanted = false;
+    }
   },
   login() {
     wx.navigateTo({ url: "/pages/login/index" });
   },
   reload() {
-    return this.run(async () => {
-      const { trpgProfile } = await graphql(ProfileDocument);
-      if (!this.disposed)
-        this.setData({
-          profile: profileView(trpgProfile),
-          nicknameDraft: trpgProfile.nickname,
-        });
-      await this.loadRecords(false);
+    this.refreshWanted = true;
+    return this.drainRefresh();
+  },
+  async drainRefresh() {
+    if (this.refreshDraining) return;
+    this.refreshDraining = true;
+    try {
+      while (this.refreshWanted && !this.disposed) {
+        if (this.data.busy) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          continue;
+        }
+        this.refreshWanted = false;
+        if (!token()) continue;
+        await this.run(() => this.loadAccount());
+      }
+    } finally {
+      this.refreshDraining = false;
+      // A refresh requested just as the loop exits must not be stranded.
+      if (this.refreshWanted && !this.disposed) {
+        this.refreshDraining = false;
+        void this.drainRefresh();
+      }
+    }
+  },
+  async loadAccount() {
+    const epoch = this.sessionEpoch;
+    const { trpgProfile } = await graphql(ProfileDocument);
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
     });
+    await this.loadRecords(false);
   },
   async reloadProfile() {
+    const epoch = this.sessionEpoch;
     const { trpgProfile } = await graphql(ProfileDocument);
-    if (!this.disposed)
-      this.setData({
-        profile: profileView(trpgProfile),
-        nicknameDraft: trpgProfile.nickname,
-      });
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      profile: profileView(trpgProfile),
+      nicknameDraft: trpgProfile.nickname,
+    });
   },
   nicknameInput(e: WechatMiniprogram.Input) {
     this.setData({ nicknameDraft: e.detail.value });
@@ -77,7 +137,11 @@ definePage({
       return;
     }
     this.run(async () => {
-      await graphql(UpdateTrpgNicknameDocument, { nickname });
+      const { updateTrpgNickname } = await graphql(UpdateTrpgNicknameDocument, {
+        nickname,
+      });
+      if (updateTrpgNickname?.success !== true)
+        throw new Error("昵称更新失败，请重试");
       await this.reloadProfile();
       wx.showToast({ title: "昵称已更新", icon: "success" });
     });
@@ -92,16 +156,23 @@ definePage({
     });
   },
   async loadRecords(append: boolean) {
+    const epoch = this.sessionEpoch;
     const previous = append ? this.data.records : [];
     const { trpgMyRecords } = await graphql(RecordsDocument, {
       archive: this.data.archive,
       offset: previous.length,
     });
-    if (!this.disposed)
-      this.setData({
-        records: [...previous, ...trpgMyRecords.items.map(sessionView)],
-        hasMore: trpgMyRecords.hasMore,
-      });
+    if (
+      this.disposed ||
+      epoch !== this.sessionEpoch ||
+      !this.data.loggedIn ||
+      !token()
+    )
+      return;
+    this.setData({
+      records: [...previous, ...trpgMyRecords.items.map(sessionView)],
+      hasMore: trpgMyRecords.hasMore,
+    });
   },
   changeMode(
     e: WechatMiniprogram.TouchEvent<object, object, { archive?: string }>,
@@ -139,19 +210,35 @@ definePage({
     });
   },
   logout() {
+    const session = snapshotSession();
+    const sessionToken = session.token;
     this.run(async () => {
+      let failure: unknown;
       try {
         await auth("logout");
-      } finally {
+      } catch (error) {
+        failure = error;
+      }
+      if (
+        sessionToken &&
+        sessionBoundState(sessionToken, session.version) === "changed"
+      )
+        return;
+      try {
         clearToken();
+      } finally {
+        this.refreshWanted = false;
+        this.sessionEpoch += 1;
         if (!this.disposed)
           this.setData({
             loggedIn: false,
             profile: null,
             records: [],
             hasMore: false,
+            nicknameDraft: "",
           });
       }
+      if (failure) throw failure;
     });
   },
 });
