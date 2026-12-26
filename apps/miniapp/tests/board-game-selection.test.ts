@@ -1007,7 +1007,7 @@ describe("pending board game selection ownership", () => {
     games.onUnload();
   });
 
-  it("clears the old inventory when the store list becomes empty", async () => {
+  it("falls back to the shared web inventory when the store list becomes empty", async () => {
     saveToken("token-A");
     const { games, storeRequests, boardRequests } =
       await loadGamesWithHeldStoreAndBoardRequests();
@@ -1026,15 +1026,139 @@ describe("pending board game selection ownership", () => {
     const refresh = games.ensureStores();
     await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
     respondStoreList(storeRequests[1], []);
-    await refresh;
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
     expect(games.data.storeId).toBe("");
     expect(games.data.storeChips).toEqual([]);
     expect(games.data.games).toEqual([]);
     expect(games.data.hasMore).toBe(false);
+    expect(boardRequests[1].data.variables?.input?.storeId).toBeUndefined();
+    expect(boardRequests[1].data.variables?.input?.pagination).toMatchObject({
+      offset: 0,
+      limit: 20,
+    });
+    respondBoard(boardRequests[1], ["Web-only"]);
+    await refresh;
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Web-only"]));
     expect(games.data.busy).toBe(false);
     expect(games.data.error).toBe("");
-    expect(boardRequests).toHaveLength(1);
+    games.onUnload();
+  });
+
+  it("loads the shared web inventory when there are no stores", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(games.data.storeId).toBe("");
+    expect(games.data.storeChips).toEqual([]);
+    expect(games.data.error).toBe("");
+    const input = boardRequests[0].data.variables?.input;
+    expect(input).toMatchObject({
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[0], ["Catan", "Wingspan"]);
+    await vi.waitFor(() =>
+      expect(boardNames(games)).toEqual(["Catan", "Wingspan"]),
+    );
+    expect(games.data.busy).toBe(false);
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
+  });
+
+  it("keeps search, player filters and pagination working for the shared web inventory", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `Web-${index}`),
+    );
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+
+    games.inputSearch({ detail: { value: "卡坦" } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2), {
+      timeout: 1500,
+    });
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      searchWords: "卡坦",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[1].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(
+      boardRequests[1],
+      Array.from({ length: 20 }, (_, index) => `Search-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)[0]).toBe("Search-0"));
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      searchWords: "卡坦",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[2].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(
+      boardRequests[2],
+      Array.from({ length: 20 }, (_, index) => `Player-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)[0]).toBe("Player-0"));
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+
+    games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(4));
+    expect(boardRequests[3].data.variables?.input).toMatchObject({
+      searchWords: "卡坦",
+      numOfPlayers: 4,
+      pagination: { offset: 20, limit: 20 },
+    });
+    expect(boardRequests[3].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[3], ["Player-20"]);
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(21));
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
+  });
+
+  it("allows picking from the shared web inventory when there are no stores", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({ pick: "1", storeId: "store-a", pickSource: "source-1" });
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(boardRequests[0].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[0], ["Catan"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Catan"]));
+    games.open({
+      currentTarget: {
+        dataset: { id: "Catan-0", name: "Catan", cover: "" },
+      },
+    });
+    expect(wx.navigateBack).toHaveBeenCalled();
+    const selected = JSON.parse(storage.get(PICK_STORAGE) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(selected).toMatchObject({
+      id: "Catan-0",
+      name: "Catan",
+      source: "source-1",
+    });
     games.onUnload();
   });
 

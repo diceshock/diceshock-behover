@@ -172,8 +172,7 @@ definePage({
       );
       const firstPageKey = boardRequestKey(currentListKey, 0);
       const reuseActive = this.activeLoad?.key === firstPageKey;
-      const clearList =
-        storeChanged || !storeId || this.listQueryKey !== currentListKey;
+      const clearList = storeChanged || this.listQueryKey !== currentListKey;
       if (!reuseActive) {
         this.loadSeq += 1;
         this.activeLoad = null;
@@ -185,11 +184,9 @@ definePage({
         storeChips: chips,
         storeId,
         ...(clearList ? { games: [], hasMore: false } : {}),
-        ...(!storeId ? { busy: false, error: "" } : {}),
       });
       writeStorePreference(storeId);
       this.clearSearchTimer();
-      if (!storeId) return;
       await this.load(false);
     } catch (error) {
       if (this.disposed || requestId !== this.storesSeq) return;
@@ -231,7 +228,6 @@ definePage({
   load(append: boolean) {
     if (this.disposed) return Promise.resolve();
     const storeId = this.data.storeId;
-    if (!storeId) return Promise.resolve();
     const searchWords = this.data.search.trim();
     const numOfPlayers = this.data.player
       ? Number(this.data.player)
@@ -296,7 +292,6 @@ definePage({
   search() {
     if (this.disposed) return Promise.resolve();
     this.clearSearchTimer();
-    if (!this.data.storeId) return Promise.resolve();
     this.listQueryKey = "";
     this.setData({ games: [], hasMore: false });
     return this.load(false);
@@ -324,7 +319,6 @@ definePage({
   },
   more() {
     if (this.disposed || this.searchTimer || !this.data.hasMore) return;
-    if (!this.data.storeId) return;
     const criteriaKey = listCriteriaKey(
       this.data.storeId,
       this.data.search.trim(),
