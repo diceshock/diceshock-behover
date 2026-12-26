@@ -122,6 +122,7 @@ definePage({
     promise: Promise<void>;
   } | null,
   storesSeq: 0,
+  storeState: "idle" as "idle" | "loading" | "ready" | "failed",
   listQueryKey: "",
   onLoad(options: Record<string, string | undefined>) {
     const stored = readStorePreference();
@@ -151,6 +152,7 @@ definePage({
   },
   async ensureStores() {
     const requestId = ++this.storesSeq;
+    if (this.storeState !== "ready") this.storeState = "loading";
     try {
       const { trpgStores } = await graphql(StoresDocument);
       if (this.disposed || requestId !== this.storesSeq) return;
@@ -176,10 +178,9 @@ definePage({
       if (!reuseActive) {
         this.loadSeq += 1;
         this.activeLoad = null;
-        this.listQueryKey = "";
-      } else if (clearList) {
-        this.listQueryKey = "";
       }
+      if (clearList) this.listQueryKey = "";
+      this.storeState = "ready";
       this.setData({
         storeChips: chips,
         storeId,
@@ -190,6 +191,7 @@ definePage({
       await this.load(false);
     } catch (error) {
       if (this.disposed || requestId !== this.storesSeq) return;
+      if (this.storeState !== "ready") this.storeState = "failed";
       this.setData({
         error: error instanceof Error ? error.message : "门店加载失败",
       });
@@ -227,6 +229,7 @@ definePage({
   },
   load(append: boolean) {
     if (this.disposed) return Promise.resolve();
+    if (this.storeState !== "ready") return Promise.resolve();
     const storeId = this.data.storeId;
     const searchWords = this.data.search.trim();
     const numOfPlayers = this.data.player
@@ -239,6 +242,8 @@ definePage({
     }
     const offset = append ? this.data.games.length : 0;
     const key = boardRequestKey(criteriaKey, offset);
+    if (append && this.activeLoad?.key === boardRequestKey(criteriaKey, 0))
+      return Promise.resolve();
     if (this.activeLoad?.key === key) return this.activeLoad.promise;
     const requestId = ++this.loadSeq;
     const previous = append ? [...this.data.games] : [];

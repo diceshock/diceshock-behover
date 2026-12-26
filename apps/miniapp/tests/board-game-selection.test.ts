@@ -82,6 +82,7 @@ type GamesPage = {
     player: string;
   };
   pickSource: string;
+  storeState: "idle" | "loading" | "ready" | "failed";
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
@@ -866,6 +867,7 @@ describe("pending board game selection ownership", () => {
     respondGamesRequests();
     const games = await loadGamesPage();
     games.onLoad({ storeId: "store-a" });
+    await games.ensureStores();
     games.inputSearch({ detail: { value: "策略" } });
     games.clearSearch();
     const boardQueries = () =>
@@ -874,9 +876,9 @@ describe("pending board game selection ownership", () => {
           (call[0] as RequestOptions).data.query ===
           BoardGamesDocument.toString(),
       ).length;
-    await vi.waitFor(() => expect(boardQueries()).toBe(1));
+    await vi.waitFor(() => expect(boardQueries()).toBe(2));
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(boardQueries()).toBe(1);
+    expect(boardQueries()).toBe(2);
     expect(games.data.search).toBe("");
     games.onUnload();
   });
@@ -888,14 +890,17 @@ describe("pending board game selection ownership", () => {
       pending.push(options),
     );
     const games = await loadGamesPage();
-    games.onLoad({ storeId: "store-a" });
-    void games.load(false);
+    games.onLoad({});
+    const ready = games.ensureStores();
     await vi.waitFor(() => expect(pending).toHaveLength(1));
+    respondStoreList(pending[0], ["store-a"]);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
     const before = JSON.stringify(games.data);
     games.onUnload();
-    respondBoard(pending[0], ["late-success"]);
+    respondBoard(pending[1], ["late-success"]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(JSON.stringify(games.data)).toBe(before);
+    await ready;
   });
 
   it("does not write UI when an in-flight board request fails after unload", async () => {
@@ -905,17 +910,20 @@ describe("pending board game selection ownership", () => {
       pending.push(options),
     );
     const games = await loadGamesPage();
-    games.onLoad({ storeId: "store-a" });
-    void games.load(false);
+    games.onLoad({});
+    const ready = games.ensureStores();
     await vi.waitFor(() => expect(pending).toHaveLength(1));
+    respondStoreList(pending[0], ["store-a"]);
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
     const before = JSON.stringify(games.data);
     games.onUnload();
-    pending[0].success({
+    pending[1].success({
       statusCode: 500,
       data: { message: "旧请求失败" },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(JSON.stringify(games.data)).toBe(before);
+    await ready;
   });
 
   it("keeps the newest store list when two ensureStores requests resolve out of order", async () => {
@@ -1159,6 +1167,226 @@ describe("pending board game selection ownership", () => {
       name: "Catan",
       source: "source-1",
     });
+    games.onUnload();
+  });
+
+  it("does not query the global library while the first store request is still pending", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    expect(games.storeState).toBe("loading");
+    expect(boardRequests).toHaveLength(0);
+    games.pickPlayer({ currentTarget: { dataset: { key: "3" } } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(0);
+    expect(games.data.player).toBe("3");
+    expect(games.data.busy).toBe(false);
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(boardRequests[0].data.variables?.input).toMatchObject({
+      numOfPlayers: 3,
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[0].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[0], ["Group-3"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Group-3"]));
+    expect(games.storeState).toBe("ready");
+    games.onUnload();
+  });
+
+  it("keeps a keyword entered while the first store lookup is pending and searches after resolution", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    games.inputSearch({ detail: { value: "卡坦" } });
+    expect(games.data.search).toBe("卡坦");
+    games.search();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(0);
+    expect(games.data.games).toEqual([]);
+    expect(games.data.busy).toBe(false);
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1), {
+      timeout: 1500,
+    });
+    expect(boardRequests[0].data.variables?.input).toMatchObject({
+      searchWords: "卡坦",
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[0].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[0], ["Catan"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Catan"]));
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    expect(boardRequests).toHaveLength(1);
+    games.onUnload();
+  });
+
+  it("does not query the global library when the first store lookup fails", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    storeRequests[0].success({
+      statusCode: 500,
+      data: { message: "门店列表失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("门店列表失败"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(0);
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    expect(games.data.busy).toBe(false);
+    expect(games.storeState).toBe("failed");
+    games.inputSearch({ detail: { value: "卡坦" } });
+    games.search();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(0);
+    expect(games.data.games).toEqual([]);
+    games.onUnload();
+  });
+
+  it("retries a failed store lookup and loads the global library with the latest filters", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    storeRequests[0].success({
+      statusCode: 500,
+      data: { message: "门店列表失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("门店列表失败"));
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    games.inputSearch({ detail: { value: "卡坦" } });
+    games.search();
+    expect(boardRequests).toHaveLength(0);
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    expect(games.storeState).toBe("loading");
+    respondStoreList(storeRequests[1], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    expect(boardRequests[0].data.variables?.input).toMatchObject({
+      searchWords: "卡坦",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(boardRequests[0].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[0], ["Retried"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Retried"]));
+    expect(games.data.error).toBe("");
+    expect(games.storeState).toBe("ready");
+    games.onUnload();
+  });
+
+  it("loads once with the resolved store and latest filters after a pending first lookup", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    games.pickPlayer({ currentTarget: { dataset: { key: "3" } } });
+    games.inputSearch({ detail: { value: "a" } });
+    games.search();
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    games.inputSearch({ detail: { value: "b" } });
+    games.search();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(0);
+    respondStoreList(storeRequests[0], ["store-a", "store-b"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1), {
+      timeout: 1500,
+    });
+    expect(boardRequests[0].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      searchWords: "b",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[0], ["Latest"]);
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Latest"]));
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    expect(boardRequests).toHaveLength(1);
+    expect(games.storeState).toBe("ready");
+    games.onUnload();
+  });
+
+  it("discards a pending global library response after a later store refresh returns stores", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(boardRequests[0], ["Global-first"]);
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Global-first"]));
+    expect(games.storeState).toBe("ready");
+
+    void games.search();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.storeId).toBeUndefined();
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], ["store-a"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 0, limit: 20 },
+    });
+    respondBoard(boardRequests[1], ["stale-global"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.games).toEqual([]);
+    respondBoard(boardRequests[2], ["Store-live"]);
+    await refresh;
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Store-live"]));
+    games.onUnload();
+  });
+
+  it("discards a pending store inventory response after a refresh returns an empty store list", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], ["store-a"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `Store-${index}`),
+    );
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.storeState).toBe("ready");
+
+    void games.search();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input?.storeId).toBe("store-a");
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input?.storeId).toBeUndefined();
+    expect(games.data.games).toEqual([]);
+    respondBoard(boardRequests[1], ["stale-store"]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(games.data.games).toEqual([]);
+    respondBoard(boardRequests[2], ["Global-live"]);
+    await refresh;
+    await vi.waitFor(() => expect(boardNames(games)).toEqual(["Global-live"]));
     games.onUnload();
   });
 
@@ -1675,6 +1903,180 @@ describe("pending board game selection ownership", () => {
     expect(boardNames(games)).toHaveLength(20);
     respondBoard(boardRequests[2], ["refresh-0"]);
     await vi.waitFor(() => expect(boardNames(games)).toEqual(["refresh-0"]));
+    games.onUnload();
+  });
+
+  it("keeps global pagination usable when a same-condition refresh fails", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `Global-${index}`),
+    );
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(games.data.games).toHaveLength(20);
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "全量刷新失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("全量刷新失败"));
+    await refresh;
+    expect(games.data.games).toHaveLength(20);
+    expect(games.data.hasMore).toBe(true);
+    expect(games.data.busy).toBe(false);
+
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      pagination: { offset: 20, limit: 20 },
+    });
+    expect(boardRequests[2].data.variables?.input?.storeId).toBeUndefined();
+    expect(boardRequests[2].data.variables?.input?.searchWords).toBeUndefined();
+    respondBoard(boardRequests[2], ["Global-20"]);
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(21));
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
+  });
+
+  it("keeps store pagination usable when a same-condition refresh fails", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], ["store-a"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `Store-${index}`),
+    );
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.hasMore).toBe(true);
+
+    const refresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], ["store-a"]);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(games.data.games).toHaveLength(20);
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "门店库存刷新失败" },
+    });
+    await vi.waitFor(() =>
+      expect(games.data.error).toContain("门店库存刷新失败"),
+    );
+    await refresh;
+    expect(games.data.games).toHaveLength(20);
+    expect(games.data.hasMore).toBe(true);
+    expect(games.data.busy).toBe(false);
+
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    expect(boardRequests[2].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      pagination: { offset: 20, limit: 20 },
+    });
+    respondBoard(boardRequests[2], ["Store-20"]);
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(21));
+    expect(games.data.hasMore).toBe(false);
+    games.onUnload();
+  });
+
+  it("does not keep the old inventory when a player-filter refresh fails", async () => {
+    const { games, boardRequests } = await startGamesWithHeldLoads();
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `A-${index}`),
+    );
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    games.pickPlayer({ currentTarget: { dataset: { key: "4" } } });
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    expect(boardRequests[1].data.variables?.input).toMatchObject({
+      storeId: "store-a",
+      numOfPlayers: 4,
+      pagination: { offset: 0, limit: 20 },
+    });
+    expect(games.data.games).toEqual([]);
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "人数筛选失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("人数筛选失败"));
+    expect(games.data.games).toEqual([]);
+    expect(games.data.hasMore).toBe(false);
+    expect(games.data.busy).toBe(false);
+    void games.more();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(boardRequests).toHaveLength(2);
+    games.onUnload();
+  });
+
+  it("restores pagination after a failed global refresh is followed by a successful reload", async () => {
+    saveToken("token-A");
+    const { games, storeRequests, boardRequests } =
+      await loadGamesWithHeldStoreAndBoardRequests();
+    games.onLoad({});
+    const initial = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(1));
+    respondStoreList(storeRequests[0], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(1));
+    respondBoard(
+      boardRequests[0],
+      Array.from({ length: 20 }, (_, index) => `Global-${index}`),
+    );
+    await initial;
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+
+    const failedRefresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(2));
+    respondStoreList(storeRequests[1], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(2));
+    boardRequests[1].success({
+      statusCode: 500,
+      data: { message: "全量刷新失败" },
+    });
+    await vi.waitFor(() => expect(games.data.error).toContain("全量刷新失败"));
+    await failedRefresh;
+    expect(games.data.games).toHaveLength(20);
+
+    const successfulRefresh = games.ensureStores();
+    await vi.waitFor(() => expect(storeRequests).toHaveLength(3));
+    respondStoreList(storeRequests[2], []);
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(3));
+    respondBoard(
+      boardRequests[2],
+      Array.from({ length: 20 }, (_, index) => `Fresh-${index}`),
+    );
+    await successfulRefresh;
+    await vi.waitFor(() => expect(boardNames(games)[0]).toBe("Fresh-0"));
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(20));
+    expect(games.data.error).toBe("");
+    expect(games.data.hasMore).toBe(true);
+
+    void games.more();
+    await vi.waitFor(() => expect(boardRequests).toHaveLength(4));
+    expect(boardRequests[3].data.variables?.input).toMatchObject({
+      pagination: { offset: 20, limit: 20 },
+    });
+    expect(boardRequests[3].data.variables?.input?.storeId).toBeUndefined();
+    respondBoard(boardRequests[3], ["Fresh-20"]);
+    await vi.waitFor(() => expect(boardNames(games)).toHaveLength(21));
+    expect(games.data.hasMore).toBe(false);
     games.onUnload();
   });
 });
