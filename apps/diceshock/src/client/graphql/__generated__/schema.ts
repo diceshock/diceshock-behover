@@ -805,6 +805,7 @@ export type Mutation = {
   sendTrpgMail: OperationResult;
   sendWechatTemplateTest: WechatTemplateAssignment;
   setCaptchaEnabled: CaptchaSettings;
+  setStoreInventoryMode: OperationResult;
   setTrpgAccess: OperationResult;
   setTrpgHost: OperationResult;
   setTrpgMember: OperationResult;
@@ -1275,6 +1276,12 @@ export type MutationSendWechatTemplateTestArgs = {
 
 export type MutationSetCaptchaEnabledArgs = {
   enabled: Scalars['Boolean']['input'];
+};
+
+
+export type MutationSetStoreInventoryModeArgs = {
+  mode: Scalars['String']['input'];
+  storeId: Scalars['ID']['input'];
 };
 
 
@@ -2747,6 +2754,7 @@ export type TrpgStore = {
   canReview: Scalars['Boolean']['output'];
   code?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  inventoryMode: Scalars['String']['output'];
   name: Scalars['String']['output'];
   upcoming: Scalars['Int']['output'];
 };

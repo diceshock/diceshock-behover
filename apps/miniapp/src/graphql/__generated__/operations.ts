@@ -109,12 +109,14 @@ export type ManagedSessionFieldsFragment = { tableId: string | null, revision: n
 
 export type BookingFieldsFragment = { booking: { id: string, status: string, reason: string | null } | null };
 
+export type BookingStatusFieldsFragment = { booking: { status: string } | null };
+
 export type SessionsQueryVariables = Exact<{
   filters?: TrpgFilters | null | undefined;
 }>;
 
 
-export type SessionsQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
+export type SessionsQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { status: string } | null }> } };
 
 export type StoresQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -477,6 +479,13 @@ export const BookingFieldsFragmentDoc = new TypedDocumentString(`
   }
 }
     `, {"fragmentName":"BookingFields"}) as unknown as TypedDocumentString<BookingFieldsFragment, unknown>;
+export const BookingStatusFieldsFragmentDoc = new TypedDocumentString(`
+    fragment BookingStatusFields on TrpgSession {
+  booking {
+    status
+  }
+}
+    `, {"fragmentName":"BookingStatusFields"}) as unknown as TypedDocumentString<BookingStatusFieldsFragment, unknown>;
 export const BoardGameFieldsFragmentDoc = new TypedDocumentString(`
     fragment BoardGameFields on BoardGameSummary {
   id
@@ -546,7 +555,7 @@ export const SessionsDocument = new TypedDocumentString(`
   trpgSessions(filters: $filters) {
     items {
       ...SessionFields
-      ...BookingFields
+      ...BookingStatusFields
     }
     hasMore
   }
@@ -579,11 +588,9 @@ export const SessionsDocument = new TypedDocumentString(`
   tags
   registrationOpen
 }
-fragment BookingFields on TrpgSession {
+fragment BookingStatusFields on TrpgSession {
   booking {
-    id
     status
-    reason
   }
 }`) as unknown as TypedDocumentString<SessionsQuery, SessionsQueryVariables>;
 export const StoresDocument = new TypedDocumentString(`

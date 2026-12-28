@@ -2,6 +2,7 @@ import dbFactory, {
   type boardGamesTable,
   drizzle,
   storeInventoryTable,
+  storesTable,
 } from "@lib/db";
 import { z } from "zod/v4";
 import type { GQLContext } from "../context";
@@ -63,6 +64,11 @@ const inputSchema = z.object({
   quantity: z.number().int().min(0).max(999),
   status: z.enum(["available", "unavailable", "damaged"]).default("available"),
   notes: z.string().trim().max(500).nullable().optional(),
+});
+
+const inventoryModeSchema = z.object({
+  storeId: z.string().min(1).max(100),
+  mode: z.enum(["shared", "managed"]),
 });
 
 export const inventoryResolvers: ResolverMap = {
@@ -149,10 +155,47 @@ export const inventoryResolvers: ResolverMap = {
           .returning();
       }
       if (!row) throw notFound("库存记录保存失败");
+      // The first inventory entry switches the store from the shared library
+      // to a managed stock list. Deleting the last row must NOT switch back.
+      await tdb
+        .update(storesTable)
+        .set({ inventory_mode: "managed" })
+        .where(drizzle.eq(storesTable.id, input.storeId));
       const freshGame = await tdb.query.boardGamesTable.findFirst({
         where: (g, { eq }) => eq(g.id, input.boardGameId),
       });
       return toEntry(row, freshGame);
+    },
+    async setStoreInventoryMode(
+      _source: unknown,
+      args: Record<string, unknown>,
+      ctx: GQLContext,
+    ) {
+      requireAuth(ctx);
+      requireStaff(ctx);
+      const input = zodToGraphQLError(inventoryModeSchema, args);
+      const tdb = dbFactory(ctx.env.DB);
+      const store = await tdb.query.storesTable.findFirst({
+        where: (s, { eq }) => eq(s.id, input.storeId),
+        columns: { id: true },
+      });
+      if (!store) throw validationError("storeId", "门店不存在");
+      if (input.mode === "shared") {
+        const existing = await tdb.query.storeInventoryTable.findFirst({
+          where: (i, { eq }) => eq(i.store_id, input.storeId),
+          columns: { id: true },
+        });
+        if (existing)
+          throw validationError(
+            "mode",
+            "请先清空该门店的库存记录，再恢复共享桌游库",
+          );
+      }
+      await tdb
+        .update(storesTable)
+        .set({ inventory_mode: input.mode })
+        .where(drizzle.eq(storesTable.id, input.storeId));
+      return { success: true };
     },
     async removeStoreInventory(
       _source: unknown,
@@ -174,18 +217,19 @@ export const inventoryResolvers: ResolverMap = {
 };
 
 /**
- * Whether a store has any per-store inventory row at all. Stores seeded before
- * the inventory import keep using the global (web) board-game library.
+ * Explicit board-game inventory mode for a store. "shared" keeps using the
+ * global (web) board-game library; "managed" means the store owns its stock
+ * list, even when that list is empty. Unknown stores fall back to shared.
  */
-export async function storeHasInventory(
+export async function storeInventoryMode(
   tdb: ReturnType<typeof dbFactory>,
   storeId: string,
-): Promise<boolean> {
-  const row = await tdb.query.storeInventoryTable.findFirst({
-    where: (i, { eq }) => eq(i.store_id, storeId),
-    columns: { id: true },
+): Promise<"shared" | "managed"> {
+  const row = await tdb.query.storesTable.findFirst({
+    where: (s, { eq }) => eq(s.id, storeId),
+    columns: { inventory_mode: true },
   });
-  return !!row;
+  return row?.inventory_mode === "managed" ? "managed" : "shared";
 }
 
 /** Exposed for createActive: is this game stocked at the store? */

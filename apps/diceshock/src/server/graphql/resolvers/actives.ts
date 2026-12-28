@@ -12,7 +12,7 @@ import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
-import { gameStockAtStore, storeHasInventory } from "./inventory";
+import { gameStockAtStore, storeInventoryMode } from "./inventory";
 import { notifyUserSafe } from "./notifications";
 
 const PLAYER_ACTIVE_LIMIT = 3;
@@ -283,19 +283,24 @@ async function validateActiveState(
   if (state.boardGameId) {
     const game = await tdb.query.boardGamesTable.findFirst({
       where: (g, { eq }) => eq(g.id, state.boardGameId as string),
-      columns: { id: true },
+      columns: { id: true, removeDate: true },
     });
     if (!game) throw validationError("boardGameId", "桌游不存在");
-    if (state.storeId) {
+    // The shared library only lists games whose removeDate is the epoch; a
+    // removed game must not come back through a stale cache or a direct
+    // GraphQL create/update either.
+    if (game.removeDate?.getTime() !== 0)
+      throw validationError("boardGameId", "这款桌游已下架，不能发起约局");
+    if (
+      state.storeId &&
+      (await storeInventoryMode(tdb, state.storeId)) === "managed"
+    ) {
       const stock = await gameStockAtStore(
         tdb,
         state.storeId,
         state.boardGameId,
       );
-      // A store that has never had any inventory configured still uses the
-      // shared web board-game library; only stores with inventory rows are
-      // checked against per-store stock.
-      if (stock <= 0 && (await storeHasInventory(tdb, state.storeId)))
+      if (stock <= 0)
         throw validationError("boardGameId", "这家门店目前没有这款桌游的库存");
     }
   }

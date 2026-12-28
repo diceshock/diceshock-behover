@@ -1845,6 +1845,7 @@ type TrpgStore {
   name: String!
   address: String
   code: String
+  inventoryMode: String!
   canReview: Boolean!
 }
 
@@ -1936,6 +1937,7 @@ extend type Mutation {
   updateTrpgNickname(nickname: String!): OperationResult!
   upsertStoreInventory(input: StoreInventoryInput!): StoreInventoryEntry!
   removeStoreInventory(id: ID!): OperationResult!
+  setStoreInventoryMode(storeId: ID!, mode: String!): OperationResult!
 }
 
 type TrpgPublicParticipant {

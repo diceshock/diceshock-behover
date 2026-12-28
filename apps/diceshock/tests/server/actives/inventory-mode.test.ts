@@ -1,0 +1,273 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { GQLContext } from "@/server/graphql/context";
+import { activesResolvers } from "@/server/graphql/resolvers/actives";
+import { inventoryResolvers } from "@/server/graphql/resolvers/inventory";
+import { usersResolvers } from "@/server/graphql/resolvers/users";
+import { createActiveDatabase } from "./database";
+
+let fixture: ReturnType<typeof createActiveDatabase>;
+beforeEach(() => {
+  fixture = createActiveDatabase();
+});
+afterEach(() => fixture.sqlite.close());
+
+type Resolver = (
+  source: unknown,
+  args: unknown,
+  ctx: GQLContext,
+) => Promise<unknown>;
+type CtxOptions = { userId?: string; role?: string };
+
+function context({ userId = "alice", role = "customer" }: CtxOptions = {}) {
+  return {
+    db: fixture.db,
+    role,
+    userId,
+    preferredStoreId: null,
+    env: { DB: fixture.d1, AUTH_URL: "http://127.0.0.1:5173" },
+  } as unknown as GQLContext;
+}
+
+function staffContext() {
+  return context({ userId: "staff", role: "staff" });
+}
+
+const create = activesResolvers.Mutation.createActive as unknown as Resolver;
+const update = activesResolvers.Mutation.updateActive as unknown as Resolver;
+const ownedBoardGames = usersResolvers.Query
+  .ownedBoardGames as unknown as Resolver;
+const upsertInventory = inventoryResolvers.Mutation
+  .upsertStoreInventory as unknown as Resolver;
+const removeInventory = inventoryResolvers.Mutation
+  .removeStoreInventory as unknown as Resolver;
+const setInventoryMode = inventoryResolvers.Mutation
+  .setStoreInventoryMode as unknown as Resolver;
+const storeInventory = inventoryResolvers.Query
+  .storeInventory as unknown as Resolver;
+
+const DAY = 86400000;
+function future(days: number): string {
+  return new Date(Date.now() + 8 * 3600000 + days * DAY)
+    .toISOString()
+    .slice(0, 10);
+}
+
+function boardInput(overrides: Record<string, unknown> = {}) {
+  return {
+    title: "库存模式测试",
+    date: future(7),
+    time: "19:30",
+    maxPlayers: 4,
+    ...overrides,
+  };
+}
+
+function addStore(id: string, mode: "shared" | "managed" = "shared") {
+  fixture.sqlite
+    .prepare(
+      "INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES (?,?,?,1,?)",
+    )
+    .run(id, id, `Store ${id}`, mode);
+}
+
+async function inventoryIds(storeId: string): Promise<string[]> {
+  const rows = (await storeInventory(
+    null,
+    { storeId },
+    staffContext(),
+  )) as Array<{ id: string }>;
+  return rows.map((row) => row.id);
+}
+
+async function addInventory(storeId: string, boardGameId: string) {
+  return (await upsertInventory(
+    null,
+    {
+      input: {
+        storeId,
+        boardGameId,
+        quantity: 1,
+        status: "available",
+      },
+    },
+    staffContext(),
+  )) as { id: string };
+}
+
+async function storeMode(storeId: string): Promise<string> {
+  const row = fixture.sqlite
+    .prepare("SELECT inventory_mode FROM stores WHERE id=?")
+    .get(storeId) as { inventory_mode: string };
+  return row.inventory_mode;
+}
+
+async function listGameIds(storeId: string): Promise<string[]> {
+  const games = (await ownedBoardGames(
+    null,
+    { input: { storeId, pagination: { offset: 0, limit: 20 } } },
+    context(),
+  )) as Array<{ id: string }>;
+  return games.map((game) => game.id).sort();
+}
+
+it("deleting the last inventory row keeps a managed store empty until shared mode is chosen explicitly", async () => {
+  addStore("s2");
+  await addInventory("s2", "g1");
+  expect(await storeMode("s2")).toBe("managed");
+  const ids = await inventoryIds("s2");
+  expect(ids).toHaveLength(1);
+  await removeInventory(null, { id: ids[0] }, staffContext());
+
+  expect(await storeMode("s2")).toBe("managed");
+  expect(await listGameIds("s2")).toEqual([]);
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "managed and empty",
+          storeId: "s2",
+          boardGameId: "g2",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("没有这款桌游的库存");
+  const draft = (await create(
+    null,
+    { input: boardInput({ title: "empty stock edit", storeId: "s2" }) },
+    context(),
+  )) as { id: string };
+  await expect(
+    update(
+      null,
+      { input: { id: draft.id, boardGameId: "g2" } },
+      context(),
+    ),
+  ).rejects.toThrow("没有这款桌游的库存");
+
+  await setInventoryMode(
+    null,
+    { storeId: "s2", mode: "shared" },
+    staffContext(),
+  );
+  expect(await storeMode("s2")).toBe("shared");
+  expect(await listGameIds("s2")).toEqual(["g1", "g2"]);
+  const active = (await create(
+    null,
+    {
+      input: boardInput({
+        title: "shared again",
+        storeId: "s2",
+        boardGameId: "g2",
+      }),
+    },
+    context(),
+  )) as { id: string };
+  expect(active.id).toBeTruthy();
+});
+
+it("a managed store whose inventory is entirely unavailable returns no games and rejects board-game actives", async () => {
+  addStore("s2");
+  await upsertInventory(
+    null,
+    {
+      input: {
+        storeId: "s2",
+        boardGameId: "g1",
+        quantity: 2,
+        status: "unavailable",
+      },
+    },
+    staffContext(),
+  );
+  expect(await storeMode("s2")).toBe("managed");
+  expect(await listGameIds("s2")).toEqual([]);
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "unavailable stock",
+          storeId: "s2",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("没有这款桌游的库存");
+});
+
+it("moving the last inventory row to another store leaves the source managed and empty", async () => {
+  addStore("s2");
+  const moved = await addInventory("s2", "g1");
+  expect(await storeMode("s2")).toBe("managed");
+  const s1InventoryIds = await inventoryIds("s1");
+  expect(s1InventoryIds).toHaveLength(1);
+  await removeInventory(null, { id: s1InventoryIds[0] }, staffContext());
+
+  expect(await storeMode("s1")).toBe("managed");
+  expect(await listGameIds("s1")).toEqual([]);
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "sold out source",
+          storeId: "s1",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("没有这款桌游的库存");
+  expect(await storeMode("s2")).toBe("managed");
+  expect(await listGameIds("s2")).toEqual(["g1"]);
+  expect(moved.id).toBeTruthy();
+});
+
+it("cannot switch a managed store back to shared while it still has inventory rows", async () => {
+  addStore("s2");
+  await addInventory("s2", "g1");
+  await expect(
+    setInventoryMode(
+      null,
+      { storeId: "s2", mode: "shared" },
+      staffContext(),
+    ),
+  ).rejects.toThrow("请先清空该门店的库存记录");
+  expect(await storeMode("s2")).toBe("managed");
+});
+
+it("removed shared-library board games cannot create or edit an active", async () => {
+  addStore("s2");
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g2'",
+  );
+  expect(await listGameIds("s2")).toEqual(["g1"]);
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "removed game",
+          storeId: "s2",
+          boardGameId: "g2",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("这款桌游已下架");
+  const active = (await create(
+    null,
+    { input: boardInput({ title: "normal game", storeId: "s2" }) },
+    context(),
+  )) as { id: string };
+  await expect(
+    update(
+      null,
+      { input: { id: active.id, boardGameId: "g2" } },
+      context(),
+    ),
+  ).rejects.toThrow("这款桌游已下架");
+});

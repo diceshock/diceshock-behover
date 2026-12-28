@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SessionsDocument } from "../src/graphql/__generated__/operations";
 import { recruitmentBoard } from "../src/utils/board";
+import { buildFeed } from "../src/utils/feed";
 import { priceDetail, priceText, sessionView } from "../src/utils/session";
 
 describe("session fee copy", () => {
@@ -53,19 +54,31 @@ describe("session cards show my intent registration", () => {
     registrationOpen: true,
   };
 
-  it("the home session list asks for my booking and the interest count", () => {
+  it("the home session list asks for my booking status and the interest count", () => {
     const query = SessionsDocument.toString();
     expect(query).toContain("interestedCount");
-    expect(query).toContain("...BookingFields");
+    expect(query).toContain("...BookingStatusFields");
+    expect(query).not.toContain("...BookingFields");
+    expect(query).toContain("fragment BookingStatusFields on TrpgSession");
   });
 
   it("renders the booking label on a home-list card", () => {
     const groups = recruitmentBoard([
-      { ...row, booking: { id: "r1", status: "interested", reason: null } },
+      { ...row, booking: { status: "interested" } },
     ]);
     const card = groups[0]?.cards[0];
     expect(card?.interestedCount).toBe(2);
     expect(card?.bookingText).toBe("已登记意向");
+
+    const feed = buildFeed({
+      sessionCards: groups.flatMap((group) => group.cards),
+      actives: [],
+      storeNames: new Map(),
+      branch: "",
+      dateTab: "",
+      kind: "trpg",
+    });
+    expect(feed[0]?.cards[0]?.bookingText).toBe("已登记意向");
   });
 
   it("shows the intent count on the public detail view", () => {

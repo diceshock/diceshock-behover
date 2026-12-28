@@ -2,10 +2,14 @@ import { storeMedia } from "../../config";
 import {
   ActivesDocument,
   type ActivesQuery,
-  type SessionFieldsFragment,
   SessionsDocument,
+  type SessionsQuery,
 } from "../../graphql/__generated__/operations";
-import { graphql } from "../../services/client";
+import {
+  graphql,
+  sessionSnapshotState,
+  snapshotSession,
+} from "../../services/client";
 import { recruitmentBoard } from "../../utils/board";
 import {
   type ActiveItem,
@@ -58,7 +62,7 @@ definePage({
     queryTag: "",
     queryAvailable: false,
     filtersOpen: false,
-    sessions: [] as SessionFieldsFragment[],
+    sessions: [] as SessionsQuery["trpgSessions"]["items"],
     actives: [] as ActiveItem[],
     feed: [] as FeedGroup[],
     feedTotal: 0,
@@ -66,8 +70,32 @@ definePage({
     activesHasMore: false,
   },
   activesOffset: 0,
+  feedSessionVersion: -1,
   onShow() {
+    const snapshot = snapshotSession();
+    if (
+      this.feedSessionVersion !== -1 &&
+      this.feedSessionVersion !== snapshot.version
+    ) {
+      // Account switched (or signed out) while this tab stayed loaded. Strip
+      // the previous account's booking labels before fetching the next page.
+      this.clearFeedBookings();
+    }
     this.load(false);
+  },
+  clearFeedBookings() {
+    if (this.disposed) return;
+    this.setData({
+      sessions: this.data.sessions.map((session) => ({
+        ...session,
+        booking: null,
+      })),
+    });
+    this.rebuildFeed();
+  },
+  clearSession() {
+    this.feedSessionVersion = -1;
+    this.clearFeedBookings();
   },
   onPullDownRefresh() {
     this.load(false).finally(() => wx.stopPullDownRefresh());
@@ -104,8 +132,11 @@ definePage({
       feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
     });
   },
-  load(append: boolean) {
-    return this.run(async () => {
+  load(append: boolean): Promise<void> {
+    let stale = false;
+    const task = this.run(async () => {
+      const sessionSnapshot = snapshotSession();
+      const sessionEpoch = this.sessionEpoch;
       const d = this.data;
       // TRPG takes an exclusive dateTo; actives take an inclusive one.
       const filters = dateTabFilters(d.dateTab);
@@ -144,8 +175,17 @@ definePage({
       const activeValue =
         activeResult.status === "fulfilled" ? activeResult.value : null;
       // 跑团或桌游任一侧失败都不该打挂整个首页；两边都失败才算错误。
-      if (!sessionValue && !activeValue)
+      if (!sessionValue && !activeValue) {
+        if (
+          sessionEpoch !== this.sessionEpoch ||
+          sessionSnapshotState(sessionSnapshot) !== "current"
+        ) {
+          // Both requests were rejected because the account changed in flight.
+          stale = true;
+          return;
+        }
         throw new Error("加载失败，请稍后重试");
+      }
       const sessions = [
         ...(append ? d.sessions : []),
         ...(sessionValue?.trpgSessions.items ?? []),
@@ -183,7 +223,14 @@ definePage({
               : ""),
         cover: storeMedia[s.id]?.cover || "",
       }));
-      if (this.disposed) return;
+      if (
+        this.disposed ||
+        sessionEpoch !== this.sessionEpoch ||
+        sessionSnapshotState(sessionSnapshot) !== "current"
+      ) {
+        stale = !this.disposed;
+        return;
+      }
       this.setData({
         sessions,
         actives,
@@ -199,7 +246,13 @@ definePage({
         storeLabel:
           branches.find((s) => s.id === this.data.branch)?.name ?? "全部门店",
       });
+      this.feedSessionVersion = sessionSnapshot.version;
       this.rebuildFeed();
+    });
+    return task.then(async () => {
+      // The session changed while a request was in flight (its result was
+      // discarded). Retry once for the new account after run() releases busy.
+      if (stale && !this.disposed) await this.load(false);
     });
   },
   refresh() {

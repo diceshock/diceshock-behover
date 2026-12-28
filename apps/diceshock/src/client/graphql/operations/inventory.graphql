@@ -2,6 +2,7 @@ query DashStores {
   trpgStores {
     id
     name
+    inventoryMode
   }
 }
 
@@ -34,6 +35,12 @@ mutation UpsertStoreInventory($input: StoreInventoryInput!) {
 
 mutation RemoveStoreInventory($id: ID!) {
   removeStoreInventory(id: $id) {
+    success
+  }
+}
+
+mutation SetStoreInventoryMode($storeId: ID!, $mode: String!) {
+  setStoreInventoryMode(storeId: $storeId, mode: $mode) {
     success
   }
 }

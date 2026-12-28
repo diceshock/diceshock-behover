@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
+import { inventoryResolvers } from "@/server/graphql/resolvers/inventory";
 import { notificationResolvers } from "@/server/graphql/resolvers/notifications";
 import { usersResolvers } from "@/server/graphql/resolvers/users";
 import { createActiveDatabase } from "./database";
@@ -64,6 +65,12 @@ const markRead = notificationResolvers.Mutation
   .markNotificationsRead as unknown as Resolver;
 const ownedBoardGames = usersResolvers.Query
   .ownedBoardGames as unknown as Resolver;
+const upsertInventory = inventoryResolvers.Mutation
+  .upsertStoreInventory as unknown as Resolver;
+const removeInventory = inventoryResolvers.Mutation
+  .removeStoreInventory as unknown as Resolver;
+const setInventoryMode = inventoryResolvers.Mutation
+  .setStoreInventoryMode as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -435,9 +442,9 @@ describe("player-organized actives", () => {
     ).rejects.toThrow("没有这款桌游的库存");
   });
 
-  it("16b | a store with no inventory rows falls back to the shared board-game library", async () => {
+  it("16b | a shared-mode store uses the shared library and the first inventory entry makes it managed", async () => {
     fixture.sqlite.exec(
-      "INSERT INTO stores(id,code,name,is_active) VALUES ('s2','s2','Store Two',1);\nUPDATE board_games_table SET removeDate=0;",
+      "INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES ('s2','s2','Store Two',1,'shared');",
     );
     const games = (await ownedBoardGames(
       null,
@@ -460,10 +467,24 @@ describe("player-organized actives", () => {
     )) as Record<string, unknown>;
     expect(active.id).toBeTruthy();
 
-    // Once the store has inventory rows, per-store stock filtering applies.
-    fixture.sqlite.exec(
-      "INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('inv-s2','s2','g1',1,'available');",
+    // The first inventory entry switches the store to managed mode.
+    await upsertInventory(
+      null,
+      {
+        input: {
+          storeId: "s2",
+          boardGameId: "g1",
+          quantity: 1,
+          status: "available",
+        },
+      },
+      context({ userId: "staff", role: "staff" }),
     );
+    expect(
+      fixture.sqlite
+        .prepare("SELECT inventory_mode FROM stores WHERE id='s2'")
+        .get(),
+    ).toEqual({ inventory_mode: "managed" });
     expect(
       (
         (await ownedBoardGames(

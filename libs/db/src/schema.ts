@@ -29,6 +29,10 @@ export const storesTable = sqlite.sqliteTable("stores", {
   name: sqlite.text().notNull(),
   address: sqlite.text(),
   is_active: sqlite.integer().default(1),
+  inventory_mode: sqlite
+    .text("inventory_mode", { enum: ["shared", "managed"] })
+    .notNull()
+    .default("shared"),
   created_at: sqlite
     .integer("created_at", { mode: "timestamp_ms" })
     .$defaultFn(() => new Date(Date.now())),

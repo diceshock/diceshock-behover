@@ -801,6 +801,16 @@ button::after {
 .session-line.is-muted {
   color: #6d7f73;
 }
+.session-booking {
+  align-self: flex-start;
+  margin-top: 6rpx;
+  padding: 2rpx 12rpx;
+  border-radius: 8rpx;
+  background: #def9e7;
+  color: #17442a;
+  font-size: 22rpx;
+  font-weight: 600;
+}
 .session-foot {
   display: flex;
   align-items: center;

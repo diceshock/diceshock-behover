@@ -31,9 +31,11 @@
 
 **如果某个测试环境曾执行旧 PR #4/#5 的同名迁移，不能把新文件当作已升级完成。** Wrangler 会按迁移名记录状态。请先确认该环境的数据保留要求，在隔离测试数据库重建验证，或者另行编写有数据映射的向前迁移；本分支不自动删除或猜测迁移已有数据。未对远程 D1 执行任何迁移。
 
-`0079_repair_actives_and_seed_stores.sql` 修复 2026-12-28 在线上盘到的两处漂移：生产 D1 的 `d1_migrations` 已登记 0044，但 `actives` 没有 `is_system_recommended` 列；`stores` 表为空，导致小程序「发起约局」的门店选择只有“不指定门店”。SQLite 没有 `ADD COLUMN IF NOT EXISTS`，因此该迁移按 0060 的方式重建 `actives` 及引用它的 `active_registrations`，并把 `is_system_recommended` 恢复为默认 0（执行时生产 `actives` 为空；其他已存在该列的环境也会被重置为 0）。同时用 `INSERT OR IGNORE` 播种 `store_001` 光谷天地店（code `gg`）与 `store_002` 街道口店（code `jdk`），已存在相同 code 的环境保持不变。`drizzle-post-baseline/` 中有同名镜像。
+`0079_repair_actives_and_seed_stores.sql` 修复 2026-12-28 在线上盘到的两处漂移：生产 D1 的 `d1_migrations` 已登记 0044，但 `actives` 没有 `is_system_recommended` 列；`stores` 表为空，导致小程序「发起约局」的门店选择只有“不指定门店”。SQLite 没有 `ADD COLUMN IF NOT EXISTS`，因此该迁移按 0060 的方式重建 `actives` 及引用它的 `active_registrations`；重建前备份 `preference_push_log` 的非空 `active_id`（`DROP TABLE actives` 的 `ON DELETE SET NULL` 会清空它），重建后回填。系统推荐标记按唯一写入方（`recommendedActiveCreator`：`creator_id = SYSTEM_USER_ID` 且标题以「[推荐] 周」开头）恢复，无法从旧表读回时这是尽力而为的恢复规则。迁移先 `CREATE TABLE IF NOT EXISTS` 补齐 0044 的 `user_preferences`/`preference_push_log` 及索引；生产这两表列与基线一致。门店用 `code` 匹配，已存在同 code 的不同 id 门店会保留；目标 id 被其他 code 占用时生成新 id，最后用 guard 断言两个 code 均存在。`drizzle-post-baseline/` 中有同名镜像。
 
-`0080_seed_trpg_rooms.sql` 按店主 2026-12-28 确认的信息播种跑团包间：光谷天地店 4 间、街道口店 3 间，名称暂用「跑团包间 1…」，统一容量 6（场次容量上限）、`type=fixed`、`scope=trpg`、`status=active`，暂不区分人数。门店通过 `code` 匹配，`INSERT OR IGNORE` 可重复执行且不覆盖同名 id 的已有包间；`drizzle-post-baseline/` 同样有镜像。
+`0080_seed_trpg_rooms.sql` 按店主 2026-12-28 确认的信息补齐跑团包间：光谷天地店 4 间、街道口店 3 间，名称暂用「跑团包间 1…」，统一容量 6（场次容量上限）、`type=fixed`、`scope=trpg`、`status=active`，暂不区分人数。每店只补到确认的包间总数：已有同名包间（不论 id）会跳过，其他真实包间也计入数量，避免重复扩充；桌码从 `TRPG22…TRPG39` 中选未被任何桌台占用的值，不会产生重复桌码；最后用 guard 断言两店包间数达标。可重复执行，`drizzle-post-baseline/` 有镜像。
+
+`0081_store_inventory_mode.sql` 给 `stores` 增加 `inventory_mode`（`shared` / `managed`，默认 `shared`）：已有 `store_inventory` 记录的门店初始化为 `managed`。首次录入库存（`upsertStoreInventory`）也会切换为 `managed`；删除最后一条库存后保持 `managed`，桌游库返回空、发起/编辑带桌游的约局会被拒绝。只有明确的 `setStoreInventoryMode(mode: "shared")` 操作（且门店已无库存记录）才能恢复共享桌游库。桌游库查询、创建约局、编辑约局共用该模式判断。
 
 通过既有部署流程先在隔离 D1 应用迁移并配置 Worker 微信 secrets，再部署对应 Worker。管理员从主持人管理页面搜索会员并授予两店通用主持身份；授予与撤销主持身份均保留各门店已有的店员审核权限。既有场次不会自动取消，撤销权限时需要检查后续排期。
 

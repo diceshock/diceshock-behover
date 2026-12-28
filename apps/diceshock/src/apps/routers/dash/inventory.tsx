@@ -7,6 +7,7 @@ import {
   useDashStoreInventoryQuery,
   useDashStoresQuery,
   useRemoveStoreInventoryMutation,
+  useSetStoreInventoryModeMutation,
   useUpsertStoreInventoryMutation,
 } from "@/client/graphql/__generated__";
 
@@ -39,8 +40,11 @@ function InventoryPage() {
   const [remove] = useRemoveStoreInventoryMutation({
     refetchQueries: ["DashStoreInventory"],
   });
+  const [setStoreInventoryMode] = useSetStoreInventoryModeMutation({
+    refetchQueries: ["DashStores"],
+  });
 
-  type StoreOption = { id: string; name: string };
+  type StoreOption = { id: string; name: string; inventoryMode: string };
   type GameOption = { id: string; schName: string | null };
   type InventoryRow = {
     id: string;
@@ -56,6 +60,27 @@ function InventoryPage() {
   const storeList = (stores.data?.trpgStores ?? []) as StoreOption[];
   const gameList = (gameResults?.ownedBoardGames ?? []) as GameOption[];
   const rows = (inventory.data?.storeInventory ?? []) as InventoryRow[];
+  const storeMode =
+    storeList.find((store) => store.id === effectiveStore)?.inventoryMode ??
+    "shared";
+
+  async function restoreSharedLibrary() {
+    if (!effectiveStore) return;
+    if (
+      !window.confirm(
+        "恢复共享桌游库？恢复后小程序会重新展示网页端全部桌游；当前门店库存清单为空。",
+      )
+    )
+      return;
+    try {
+      await setStoreInventoryMode({
+        variables: { storeId: effectiveStore, mode: "shared" },
+      });
+      msg.success("已恢复共享桌游库");
+    } catch (error) {
+      msg.error(error instanceof Error ? error.message : "恢复失败");
+    }
+  }
 
   async function runSearch() {
     try {
@@ -140,6 +165,29 @@ function InventoryPage() {
           </select>
         </label>
       </header>
+
+      <section className="rounded-box border border-base-300 bg-base-100 p-4 text-sm">
+        {storeMode === "shared" ? (
+          <p>
+            当前门店使用共享桌游库：尚未启用门店库存，小程序展示网页端全部桌游。
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p>
+              当前门店使用门店库存清单：小程序只展示这里的可借桌游，空仓时不会回退到共享库。
+            </p>
+            {!inventory.loading && rows.length === 0 ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void restoreSharedLibrary()}
+              >
+                恢复共享桌游库
+              </button>
+            ) : null}
+          </div>
+        )}
+      </section>
 
       <section className="rounded-box border border-base-300 bg-base-100 p-4">
         <h2 className="mb-3 font-semibold">

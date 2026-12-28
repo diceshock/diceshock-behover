@@ -44,6 +44,12 @@ fragment BookingFields on TrpgSession {
   }
 }
 
+fragment BookingStatusFields on TrpgSession {
+  booking {
+    status
+  }
+}
+
 query Sessions($filters: TrpgFilters) {
   trpgStores {
     id
@@ -54,7 +60,7 @@ query Sessions($filters: TrpgFilters) {
   trpgSessions(filters: $filters) {
     items {
       ...SessionFields
-      ...BookingFields
+      ...BookingStatusFields
     }
     hasMore
   }

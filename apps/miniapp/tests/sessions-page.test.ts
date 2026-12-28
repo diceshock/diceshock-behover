@@ -1,0 +1,323 @@
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ActivesDocument,
+  SessionsDocument,
+} from "../src/graphql/__generated__/operations";
+import { expireSession, saveToken } from "../src/services/client";
+
+type RequestOptions = {
+  data: { query?: string; variables?: Record<string, unknown> };
+  success: (result: { statusCode: number; data: unknown }) => void;
+  fail?: () => void;
+};
+
+const { wx, Page } = vi.hoisted(() => {
+  const wx = {
+    getStorageSync: vi.fn(),
+    setStorageSync: vi.fn(),
+    removeStorageSync: vi.fn(),
+    request: vi.fn(),
+    stopPullDownRefresh: vi.fn(),
+  };
+  const Page = vi.fn();
+  Object.assign(
+    globalThis,
+    { wx, Page },
+    {
+      __API_ORIGIN__: "https://example.test",
+      __STORE_MEDIA__: {},
+      __SESSION_STORAGE_KEY__: "diceshock-miniapp-session",
+    },
+  );
+  return { wx, Page };
+});
+
+type SessionSeed = {
+  id: string;
+  title: string;
+  booking?: { status: string } | null;
+};
+
+type FeedCard = {
+  id: string;
+  bookingText: string;
+  statusLabel: string;
+};
+
+type SessionsPage = {
+  data: {
+    sessions: Array<{ id: string; booking: { status: string } | null }>;
+    feed: Array<{ cards: FeedCard[] }>;
+    feedTotal: number;
+    error: string;
+    busy: boolean;
+  };
+  onLoad: (options: Record<string, string | undefined>) => void;
+  onShow: () => void;
+  onUnload: () => void;
+};
+
+const storage = new Map<string, string>();
+let sessionSeeds: SessionSeed[] = [];
+let autoRespond = true;
+let requestLog: RequestOptions[] = [];
+let template: Record<string, unknown> | undefined;
+
+function sessionRow(seed: SessionSeed) {
+  return {
+    id: seed.id,
+    title: seed.title,
+    description: "",
+    storeId: "store-1",
+    storeName: "光谷天地店",
+    address: null,
+    tableName: null,
+    hostName: "主持",
+    moduleName: "",
+    gameSystem: "COC",
+    status: "published",
+    startsAt: null,
+    deadline: null,
+    priorityUntil: null,
+    durationMinutes: 240,
+    sessionType: "test",
+    feeCents: 0,
+    minimum: 4,
+    capacity: 6,
+    remaining: 6,
+    confirmedCount: 0,
+    pendingCount: 0,
+    interestedCount: 2,
+    timeHint: "",
+    tags: [],
+    registrationOpen: true,
+    booking: seed.booking ?? null,
+  };
+}
+
+function respond(options: RequestOptions) {
+  if (options.data.query === SessionsDocument.toString()) {
+    options.success({
+      statusCode: 200,
+      data: {
+        data: {
+          trpgStores: [
+            {
+              id: "store-1",
+              name: "光谷天地店",
+              address: null,
+              upcoming: 0,
+            },
+          ],
+          trpgSessions: {
+            items: sessionSeeds.map(sessionRow),
+            hasMore: false,
+          },
+        },
+      },
+    });
+    return;
+  }
+  if (options.data.query === ActivesDocument.toString()) {
+    options.success({
+      statusCode: 200,
+      data: {
+        data: {
+          actives: {
+            items: [],
+            pageInfo: { hasMore: false, total: 0 },
+          },
+        },
+      },
+    });
+    return;
+  }
+  throw new Error("unexpected request");
+}
+
+async function loadSessionsPage(): Promise<SessionsPage> {
+  if (!template) {
+    await import("../src/pages/sessions/index");
+    template = Page.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+  }
+  const options = template as Record<string, unknown> & {
+    data: Record<string, unknown>;
+  };
+  const page = {
+    ...options,
+    data: structuredClone(options.data),
+    disposed: false,
+    setData(patch: Record<string, unknown>) {
+      Object.assign(this.data, patch);
+    },
+  };
+  for (const [key, value] of Object.entries(options)) {
+    if (typeof value === "function")
+      (page as Record<string, unknown>)[key] = value.bind(page);
+  }
+  return page as unknown as SessionsPage;
+}
+
+function cards(page: SessionsPage): FeedCard[] {
+  return page.data.feed.flatMap((group) => group.cards);
+}
+
+function cardFor(page: SessionsPage, id: string): FeedCard | undefined {
+  return cards(page).find((card) => card.id === id);
+}
+
+async function openAs(token: string | null) {
+  if (token) saveToken(token);
+  const page = await loadSessionsPage();
+  page.onLoad({});
+  page.onShow();
+  await vi.waitFor(() => expect(page.data.busy).toBe(false));
+  await vi.waitFor(() => expect(page.data.feedTotal).toBe(sessionSeeds.length));
+  return page;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  storage.clear();
+  requestLog = [];
+  autoRespond = true;
+  sessionSeeds = [];
+  wx.getStorageSync.mockImplementation((key: string) => storage.get(key) ?? "");
+  wx.setStorageSync.mockImplementation((key: string, value: string) =>
+    storage.set(key, value),
+  );
+  wx.removeStorageSync.mockImplementation((key: string) => storage.delete(key));
+  wx.request.mockImplementation((options: RequestOptions) => {
+    requestLog.push(options);
+    if (autoRespond) respond(options);
+  });
+});
+
+describe("home session cards show the current account's booking", () => {
+  it("the page template renders bookingText next to the public recruitment status", () => {
+    const wxml = readFileSync(
+      new URL("../src/pages/sessions/index.wxml", import.meta.url),
+      "utf8",
+    );
+    expect(wxml).toContain("item.bookingText");
+    expect(wxml).toContain("item.statusLabel");
+  });
+
+  it("shows interested, pending and confirmed labels without losing the public status", async () => {
+    sessionSeeds = [
+      {
+        id: "s-interested",
+        title: "意向团",
+        booking: { status: "interested" },
+      },
+      { id: "s-pending", title: "待审团", booking: { status: "pending" } },
+      { id: "s-confirmed", title: "确认团", booking: { status: "confirmed" } },
+    ];
+    const page = await openAs("token-A");
+    expect(cardFor(page, "s-interested")?.bookingText).toBe("已登记意向");
+    expect(cardFor(page, "s-pending")?.bookingText).toBe("待门店审核");
+    expect(cardFor(page, "s-confirmed")?.bookingText).toBe("报名已确认");
+    expect(cardFor(page, "s-interested")?.statusLabel).toBe("时间待定");
+    page.onUnload();
+  });
+
+  it("a guest sees no personal booking label", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: null },
+      { id: "s2", title: "公开团", booking: null },
+    ];
+    const page = await openAs(null);
+    expect(cards(page)).toHaveLength(2);
+    expect(cards(page).every((card) => card.bookingText === "")).toBe(true);
+    page.onUnload();
+  });
+
+  it("signing out clears old booking labels but keeps the public sessions", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+    expect(cardFor(page, "s1")?.bookingText).toBe("已登记意向");
+
+    expireSession();
+
+    expect(cardFor(page, "s1")).toMatchObject({
+      bookingText: "",
+      statusLabel: "时间待定",
+    });
+    expect(page.data.feedTotal).toBe(1);
+    page.onUnload();
+  });
+
+  it("switching accounts clears the old booking before the new response arrives", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+    expect(cardFor(page, "s1")?.bookingText).toBe("已登记意向");
+
+    saveToken("token-B");
+    autoRespond = false;
+    const before = requestLog.length;
+    page.onShow();
+
+    // The old account's label is gone synchronously; only the public card stays.
+    expect(cardFor(page, "s1")).toMatchObject({
+      bookingText: "",
+      statusLabel: "时间待定",
+    });
+    expect(requestLog.length).toBeGreaterThan(before);
+
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "confirmed" } },
+    ];
+    autoRespond = true;
+    for (const request of requestLog.slice(before)) respond(request);
+    await vi.waitFor(() =>
+      expect(cardFor(page, "s1")?.bookingText).toBe("报名已确认"),
+    );
+    expect(cards(page).some((card) => card.bookingText === "已登记意向")).toBe(
+      false,
+    );
+    page.onUnload();
+  });
+
+  it("a late response from the previous account is discarded and the new account is loaded", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+
+    // Start another load for account A, then switch accounts before it returns.
+    autoRespond = false;
+    const before = requestLog.length;
+    page.onShow();
+    saveToken("token-B");
+    page.onShow();
+    expect(cardFor(page, "s1")?.bookingText).toBe("");
+
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "pending" } },
+    ];
+    autoRespond = true;
+    // Resolve the pending A request with the old A payload (interested).
+    const oldRequests = requestLog.slice(before);
+    const staleSeed = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const previousSeeds = sessionSeeds;
+    sessionSeeds = staleSeed;
+    for (const request of oldRequests) respond(request);
+    sessionSeeds = previousSeeds;
+
+    // The stale response must be dropped, then the page reloads for account B.
+    await vi.waitFor(() =>
+      expect(cardFor(page, "s1")?.bookingText).toBe("待门店审核"),
+    );
+    expect(cards(page).some((card) => card.bookingText === "已登记意向")).toBe(
+      false,
+    );
+    page.onUnload();
+  });
+});

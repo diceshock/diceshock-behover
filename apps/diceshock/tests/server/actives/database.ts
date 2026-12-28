@@ -12,7 +12,7 @@ export function createActiveDatabase() {
     CREATE TABLE "user" (id TEXT PRIMARY KEY, name TEXT, email TEXT, emailVerified INTEGER, image TEXT, role TEXT NOT NULL DEFAULT 'customer', disabled INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE user_info (id TEXT PRIMARY KEY REFERENCES "user"(id), uid TEXT NOT NULL, nickname TEXT NOT NULL, phone TEXT, points INTEGER, create_at INTEGER, avatar_url TEXT, meta TEXT, preferred_store_id TEXT, preferred_locale TEXT, preferred_theme TEXT);
     CREATE TABLE account (userId TEXT REFERENCES "user"(id), type TEXT, provider TEXT NOT NULL, providerAccountId TEXT NOT NULL, PRIMARY KEY(provider, providerAccountId));
-    CREATE TABLE stores (id TEXT PRIMARY KEY, code TEXT UNIQUE, name TEXT NOT NULL, address TEXT, is_active INTEGER, created_at INTEGER);
+    CREATE TABLE stores (id TEXT PRIMARY KEY, code TEXT UNIQUE, name TEXT NOT NULL, address TEXT, is_active INTEGER, inventory_mode TEXT NOT NULL DEFAULT 'shared' CHECK (inventory_mode IN ('shared','managed')), created_at INTEGER);
     CREATE TABLE board_games_table (id TEXT PRIMARY KEY, sch_name TEXT, eng_name TEXT, gstone_id INTEGER, gstone_rating REAL, category TEXT, mode TEXT, player_num TEXT, best_player_num TEXT, content BLOB, removeDate INTEGER);
     CREATE TABLE actives (
       id TEXT PRIMARY KEY,
@@ -132,8 +132,8 @@ export function createActiveDatabase() {
     INSERT INTO "user"(id,name,role) VALUES ('admin','Admin','admin'),('staff','Staff','staff'),('alice','Alice','customer'),('bob','Bob','customer'),('carol','Carol','customer'),('dave','Dave','customer'),('outsider','Outsider','customer');
     INSERT INTO user_info(id,uid,nickname,phone,points) SELECT id,id,name,'13800000000',0 FROM "user";
     INSERT INTO account(userId,type,provider,providerAccountId) VALUES ('alice','oauth','wechat-miniapp:test','openid-alice');
-    INSERT INTO stores(id,code,name,is_active) VALUES ('s1','s1','Store One',1);
-    INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num) VALUES ('g1','Test Game','Test Game EN','[2,3,4]','[3]'),('g2','Other Game','Other Game EN','[2,4]','[4]');
+    INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES ('s1','s1','Store One',1,'managed');
+    INSERT INTO board_games_table(id,sch_name,eng_name,player_num,best_player_num,removeDate) VALUES ('g1','Test Game','Test Game EN','[2,3,4]','[3]',0),('g2','Other Game','Other Game EN','[2,4]','[4]',0);
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('inv1','s1','g1',2,'available');
   `);
 

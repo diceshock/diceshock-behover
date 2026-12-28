@@ -93,6 +93,7 @@
             <view class="session-name">{{item.title}}</view>
             <view class="session-line">{{item.timeLabel}} · {{item.branchLabel}}</view>
             <view class="session-line is-muted">{{item.gameSystem}} · {{item.typeLabel}}</view>
+            <view wx:if="{{item.bookingText}}" class="session-booking">我的报名：{{item.bookingText}}</view>
             <view class="session-foot">
               <view class="seat-meter"><view class="seat-meter-fill" style="width: {{item.seatPercent}}%"></view></view>
               <text class="session-seats">{{item.seatLabel}}</text>

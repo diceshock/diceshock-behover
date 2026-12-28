@@ -98,3 +98,62 @@ it("0080 resolves the store by code so preview store ids are used when they diff
   ]);
   db.close();
 });
+
+it("0080 skips candidate codes that another table already uses instead of duplicating them", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  applyMigration(db, migration0079);
+  db.exec(`
+    INSERT INTO tables(id,name,type,scope,status,capacity,code,store_id)
+    SELECT 'existing-trpg','别人已建的包间','fixed','trpg','active',6,'TRPG22',id FROM stores WHERE code='gg'
+  `);
+
+  applyMigration(db, migration0080);
+
+  expect(
+    db.prepare("SELECT code, count(*) AS n FROM tables GROUP BY code HAVING count(*)>1").all(),
+  ).toEqual([]);
+  expect(roomRows(db)).toHaveLength(7);
+  expect(
+    db.prepare("SELECT id,code FROM tables WHERE code='TRPG22'").all().map((r) => ({ ...r })),
+  ).toEqual([{ id: "existing-trpg", code: "TRPG22" }]);
+  expect(
+    db
+      .prepare(
+        "SELECT s.code AS storeCode, count(*) AS n FROM tables t JOIN stores s ON s.id=t.store_id WHERE t.scope='trpg' GROUP BY s.code ORDER BY s.code",
+      )
+      .all()
+      .map((row) => ({ ...row })),
+  ).toEqual([
+    { storeCode: "gg", n: 4 },
+    { storeCode: "jdk", n: 3 },
+  ]);
+  db.close();
+});
+
+it("0080 keeps a real same-name room with another id and tops up only the remaining rooms", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  applyMigration(db, migration0079);
+  db.exec(`
+    INSERT INTO tables(id,name,type,scope,status,capacity,code,store_id)
+    SELECT 'real-room-1','跑团包间 1','fixed','trpg','active',6,'REAL01',id FROM stores WHERE code='gg'
+  `);
+
+  applyMigration(db, migration0080);
+
+  const ggRooms = db
+    .prepare(
+      "SELECT t.id,t.name,t.code FROM tables t JOIN stores s ON s.id=t.store_id WHERE s.code='gg' AND t.scope='trpg' ORDER BY t.name",
+    )
+    .all()
+    .map((row) => ({ ...row }));
+  expect(ggRooms).toEqual([
+    { id: "real-room-1", name: "跑团包间 1", code: "REAL01" },
+    { id: "trpg-table-gg-2", name: "跑团包间 2", code: "TRPG22" },
+    { id: "trpg-table-gg-3", name: "跑团包间 3", code: "TRPG23" },
+    { id: "trpg-table-gg-4", name: "跑团包间 4", code: "TRPG24" },
+  ]);
+  expect(roomRows(db)).toHaveLength(7);
+  db.close();
+});

@@ -17,7 +17,7 @@ import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
-import { storeHasInventory } from "./inventory";
+import { storeInventoryMode } from "./inventory";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -715,11 +715,12 @@ export const usersResolvers = {
         ? (input.numOfPlayers ?? undefined)
         : undefined;
 
-      // A store without any inventory rows has not been configured for the
-      // per-store inventory yet: keep using the shared web library instead of
-      // showing an empty library for newly seeded stores.
+      // Shared-mode stores keep using the web board-game library. Managed
+      // stores filter by their own stock list even when it is empty (out of
+      // stock), so deleting the last row never re-opens the shared library.
       const storeId =
-        input.storeId && (await storeHasInventory(tdb, input.storeId))
+        input.storeId &&
+        (await storeInventoryMode(tdb, input.storeId)) === "managed"
           ? input.storeId
           : undefined;
 
