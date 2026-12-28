@@ -12,7 +12,7 @@ import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
-import { gameStockAtStore } from "./inventory";
+import { gameStockAtStore, storeHasInventory } from "./inventory";
 import { notifyUserSafe } from "./notifications";
 
 const PLAYER_ACTIVE_LIMIT = 3;
@@ -292,7 +292,10 @@ async function validateActiveState(
         state.storeId,
         state.boardGameId,
       );
-      if (stock <= 0)
+      // A store that has never had any inventory configured still uses the
+      // shared web board-game library; only stores with inventory rows are
+      // checked against per-store stock.
+      if (stock <= 0 && (await storeHasInventory(tdb, state.storeId)))
         throw validationError("boardGameId", "这家门店目前没有这款桌游的库存");
     }
   }

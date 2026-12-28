@@ -1,5 +1,10 @@
 import type { SessionFieldsFragment } from "../graphql/__generated__/operations";
-import { localTime, type SessionView, sessionView } from "./session";
+import {
+  localTime,
+  type SessionRow,
+  type SessionView,
+  sessionView,
+} from "./session";
 
 export type BoardStatusKind = "open" | "hot" | "done" | "closed" | "tbd";
 
@@ -40,7 +45,7 @@ function recruitmentStatus(row: SessionFieldsFragment): {
   return { label: "招募中", kind: "open" };
 }
 
-export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
+export function recruitmentBoard(rows: SessionRow[]): BoardGroup[] {
   const groups = new Map<string, BoardGroup>();
   for (const row of rows) {
     const s = sessionView(row);

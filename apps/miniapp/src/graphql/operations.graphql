@@ -21,6 +21,7 @@ fragment SessionFields on TrpgSession {
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -53,6 +54,7 @@ query Sessions($filters: TrpgFilters) {
   trpgSessions(filters: $filters) {
     items {
       ...SessionFields
+      ...BookingFields
     }
     hasMore
   }

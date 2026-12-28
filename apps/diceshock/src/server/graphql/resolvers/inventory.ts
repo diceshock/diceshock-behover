@@ -173,6 +173,21 @@ export const inventoryResolvers: ResolverMap = {
   },
 };
 
+/**
+ * Whether a store has any per-store inventory row at all. Stores seeded before
+ * the inventory import keep using the global (web) board-game library.
+ */
+export async function storeHasInventory(
+  tdb: ReturnType<typeof dbFactory>,
+  storeId: string,
+): Promise<boolean> {
+  const row = await tdb.query.storeInventoryTable.findFirst({
+    where: (i, { eq }) => eq(i.store_id, storeId),
+    columns: { id: true },
+  });
+  return !!row;
+}
+
 /** Exposed for createActive: is this game stocked at the store? */
 export async function gameStockAtStore(
   tdb: ReturnType<typeof dbFactory>,

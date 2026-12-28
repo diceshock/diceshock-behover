@@ -91,6 +91,11 @@ export function TrpgWorkbench() {
         header: t("trpg.pendingCount"),
         size: 100,
       },
+      {
+        accessorKey: "interestedCount",
+        header: t("trpg.interestedCount"),
+        size: 100,
+      },
     ],
     [t],
   );

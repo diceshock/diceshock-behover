@@ -17,6 +17,7 @@ import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
+import { storeHasInventory } from "./inventory";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -714,11 +715,19 @@ export const usersResolvers = {
         ? (input.numOfPlayers ?? undefined)
         : undefined;
 
-      const stockRows = input.storeId
+      // A store without any inventory rows has not been configured for the
+      // per-store inventory yet: keep using the shared web library instead of
+      // showing an empty library for newly seeded stores.
+      const storeId =
+        input.storeId && (await storeHasInventory(tdb, input.storeId))
+          ? input.storeId
+          : undefined;
+
+      const stockRows = storeId
         ? await tdb.query.storeInventoryTable.findMany({
             where: (i, { eq, and, gte }) =>
               and(
-                eq(i.store_id, input.storeId as string),
+                eq(i.store_id, storeId),
                 eq(i.status, "available"),
                 gte(i.quantity, 1),
               ),
@@ -731,7 +740,7 @@ export const usersResolvers = {
           stockMap.set(row.board_game_id, row.quantity ?? 0);
       }
       const stockedIds = [...stockMap.keys()];
-      if (input.storeId && stockedIds.length === 0) return [];
+      if (storeId && stockedIds.length === 0) return [];
 
       const games = await tdb.query.boardGamesTable.findMany({
         where: (game, { like, or, and, eq }) =>
@@ -767,11 +776,11 @@ export const usersResolvers = {
             bestPlayerNum === undefined
               ? undefined
               : like(game.best_player_num, `%${bestPlayerNum}%`),
-            input.storeId
+            storeId
               ? drizzle.sql`EXISTS (
                   SELECT 1 FROM store_inventory si
                   WHERE si.board_game_id = ${game.id}
-                    AND si.store_id = ${input.storeId}
+                    AND si.store_id = ${storeId}
                     AND si.status = 'available'
                     AND si.quantity > 0
                 )`
@@ -796,7 +805,7 @@ export const usersResolvers = {
           : null,
         content: g.content ? JSON.stringify(g.content) : null,
         coverUrl: boardGameCoverUrl(g.content),
-        stock: input.storeId ? (stockMap.get(g.id) ?? null) : null,
+        stock: storeId ? (stockMap.get(g.id) ?? null) : null,
         stocks: [],
         removeDate: g.removeDate ? toIsoString(g.removeDate) : null,
       }));

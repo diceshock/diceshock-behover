@@ -72,6 +72,7 @@ describe("session detail session invalidation", () => {
       remaining: 5,
       confirmedCount: 1,
       pendingCount: 0,
+      interestedCount: 2,
       timeHint: "",
       tags: [],
       registrationOpen: true,

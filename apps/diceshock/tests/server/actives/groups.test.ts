@@ -435,6 +435,59 @@ describe("player-organized actives", () => {
     ).rejects.toThrow("没有这款桌游的库存");
   });
 
+  it("16b | a store with no inventory rows falls back to the shared board-game library", async () => {
+    fixture.sqlite.exec(
+      "INSERT INTO stores(id,code,name,is_active) VALUES ('s2','s2','Store Two',1);\nUPDATE board_games_table SET removeDate=0;",
+    );
+    const games = (await ownedBoardGames(
+      null,
+      { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(games.map((game) => game.id).sort()).toEqual(["g1", "g2"]);
+    expect(games.every((game) => game.stock === null)).toBe(true);
+
+    const active = (await create(
+      null,
+      {
+        input: boardInput({
+          title: "shared library group",
+          storeId: "s2",
+          boardGameId: "g2",
+        }),
+      },
+      context(),
+    )) as Record<string, unknown>;
+    expect(active.id).toBeTruthy();
+
+    // Once the store has inventory rows, per-store stock filtering applies.
+    fixture.sqlite.exec(
+      "INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('inv-s2','s2','g1',1,'available');",
+    );
+    expect(
+      (
+        (await ownedBoardGames(
+          null,
+          { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+          context(),
+        )) as Array<Record<string, unknown>>
+      ).map((game) => game.id),
+    ).toEqual(["g1"]);
+    await expect(
+      create(
+        null,
+        {
+          input: boardInput({
+            title: "now needs stock",
+            storeId: "s2",
+            boardGameId: "g2",
+          }),
+        },
+        context(),
+      ),
+    ).rejects.toThrow("没有这款桌游的库存");
+  });
+
   it("17 | validates calendar dates, time windows and the 90-day limit", async () => {
     await expect(createBoard({ date: "2026-02-30" })).rejects.toThrow(
       "日期无效",

@@ -103,9 +103,9 @@ export type UpdateActiveInput = {
   title?: string | null | undefined;
 };
 
-export type SessionFieldsFragment = { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
+export type SessionFieldsFragment = { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
 
-export type ManagedSessionFieldsFragment = { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
+export type ManagedSessionFieldsFragment = { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean };
 
 export type BookingFieldsFragment = { booking: { id: string, status: string, reason: string | null } | null };
 
@@ -114,7 +114,7 @@ export type SessionsQueryVariables = Exact<{
 }>;
 
 
-export type SessionsQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean }> } };
+export type SessionsQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number }>, trpgSessions: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
 
 export type StoresQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -126,7 +126,7 @@ export type SessionQueryVariables = Exact<{
 }>;
 
 
-export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }, trpgParticipants: Array<{ id: string, nickname: string, avatarUrl: string | null }> };
+export type SessionQuery = { trpgSession: { id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }, trpgParticipants: Array<{ id: string, nickname: string, avatarUrl: string | null }> };
 
 export type ProfileQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -146,7 +146,7 @@ export type RecordsQueryVariables = Exact<{
 }>;
 
 
-export type RecordsQuery = { trpgMyRecords: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
+export type RecordsQuery = { trpgMyRecords: { hasMore: boolean, items: Array<{ id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean, booking: { id: string, status: string, reason: string | null } | null }> } };
 
 export type BoardGameFieldsFragment = { id: string, schName: string | null, engName: string | null, playerNum: string | null, bestPlayerNum: string | null, coverUrl: string | null, gstoneRating: number | null, stock: number | null };
 
@@ -278,14 +278,14 @@ export type WorkbenchQueryVariables = Exact<{
 }>;
 
 
-export type WorkbenchQuery = { trpgProfile: { canManage: boolean, canHost: boolean }, trpgStores: Array<{ id: string, name: string, canReview: boolean }>, trpgSessions: { hasMore: boolean, items: Array<{ tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean }> } };
+export type WorkbenchQuery = { trpgProfile: { canManage: boolean, canHost: boolean }, trpgStores: Array<{ id: string, name: string, canReview: boolean }>, trpgSessions: { hasMore: boolean, items: Array<{ tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean }> } };
 
 export type ManagedSessionQueryVariables = Exact<{
   id: string | number;
 }>;
 
 
-export type ManagedSessionQuery = { trpgManagedSession: { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean } };
+export type ManagedSessionQuery = { trpgManagedSession: { tableId: string | null, revision: number | null, reason: string | null, canReview: boolean, canEdit: boolean, id: string, title: string, description: string, storeId: string | null, storeName: string, address: string | null, tableName: string | null, hostName: string, moduleName: string, gameSystem: string, status: string, startsAt: string | null, deadline: string | null, priorityUntil: string | null, durationMinutes: number, sessionType: string, feeCents: number, minimum: number, capacity: number, remaining: number, confirmedCount: number, pendingCount: number, interestedCount: number, timeHint: string, tags: Array<string>, registrationOpen: boolean } };
 
 export type HostStoresQueryVariables = Exact<{ [key: string]: never; }>;
 
@@ -425,6 +425,7 @@ export const SessionFieldsFragmentDoc = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -462,6 +463,7 @@ export const ManagedSessionFieldsFragmentDoc = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -544,6 +546,7 @@ export const SessionsDocument = new TypedDocumentString(`
   trpgSessions(filters: $filters) {
     items {
       ...SessionFields
+      ...BookingFields
     }
     hasMore
   }
@@ -571,9 +574,17 @@ export const SessionsDocument = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
+}
+fragment BookingFields on TrpgSession {
+  booking {
+    id
+    status
+    reason
+  }
 }`) as unknown as TypedDocumentString<SessionsQuery, SessionsQueryVariables>;
 export const StoresDocument = new TypedDocumentString(`
     query Stores {
@@ -620,6 +631,7 @@ export const SessionDocument = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -685,6 +697,7 @@ export const RecordsDocument = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -997,6 +1010,7 @@ export const WorkbenchDocument = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -1038,6 +1052,7 @@ export const ManagedSessionDocument = new TypedDocumentString(`
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
