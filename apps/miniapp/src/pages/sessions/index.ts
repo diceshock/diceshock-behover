@@ -226,9 +226,9 @@ definePage({
           ? [...d.actives, ...activeValue.actives.items]
           : activeValue.actives.items
         : (d.actives as ActivesQuery["actives"]["items"]);
-      if (activeValue)
-        this.activesOffset =
-          (append ? this.activesOffset : 0) + activeValue.actives.items.length;
+      const nextActivesOffset = activeValue
+        ? (append ? this.activesOffset : 0) + activeValue.actives.items.length
+        : this.activesOffset;
       // 规则下拉：从已加载场次里去重，按名称排序（"全部规则" 固定第一项）
       const ruleLabels = ["全部规则"];
       for (const s of sessions) {
@@ -261,6 +261,9 @@ definePage({
         return;
       }
       if (phase === "unavailable") throw new Error(SESSION_UNAVAILABLE_MESSAGE);
+      // Only commit the pagination position after every session/storage check
+      // passed, so a discarded response never advances activesOffset.
+      this.activesOffset = nextActivesOffset;
       this.setData({
         sessions,
         actives,

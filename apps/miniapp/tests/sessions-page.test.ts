@@ -48,11 +48,15 @@ type FeedCard = {
 type SessionsPage = {
   data: {
     sessions: Array<{ id: string; booking: { status: string } | null }>;
+    actives: Array<{ id: string }>;
     feed: Array<{ cards: FeedCard[] }>;
     feedTotal: number;
+    activesHasMore: boolean;
     error: string;
     busy: boolean;
   };
+  activesOffset: number;
+  load: (append: boolean, retry?: number) => Promise<void>;
   onLoad: (options: Record<string, string | undefined>) => void;
   onShow: () => void;
   onUnload: () => void;
@@ -60,6 +64,8 @@ type SessionsPage = {
 
 const storage = new Map<string, string>();
 let sessionSeeds: SessionSeed[] = [];
+let activeSeeds: string[] = [];
+let activeHasMore = false;
 let autoRespond = true;
 let requestLog: RequestOptions[] = [];
 let template: Record<string, unknown> | undefined;
@@ -96,6 +102,26 @@ function sessionRow(seed: SessionSeed) {
   };
 }
 
+function activeRow(id: string) {
+  return {
+    id,
+    title: `约局 ${id}`,
+    kind: "board",
+    format: null,
+    date: "2026-12-30",
+    time: "19:00",
+    maxPlayers: 4,
+    content: null,
+    isGame: true,
+    storeId: "store-1",
+    creatorId: "p1",
+    boardGame: null,
+    isOfficial: false,
+    publicCreator: { id: "p1", nickname: "主持", avatarUrl: null },
+    registrations: [],
+  };
+}
+
 function respond(options: RequestOptions) {
   if (options.data.query === SessionsDocument.toString()) {
     options.success({
@@ -125,8 +151,8 @@ function respond(options: RequestOptions) {
       data: {
         data: {
           actives: {
-            items: [],
-            pageInfo: { hasMore: false, total: 0 },
+            items: activeSeeds.map(activeRow),
+            pageInfo: { hasMore: activeHasMore, total: activeSeeds.length },
           },
         },
       },
@@ -173,7 +199,9 @@ async function openAs(token: string | null) {
   page.onLoad({});
   page.onShow();
   await vi.waitFor(() => expect(page.data.busy).toBe(false));
-  await vi.waitFor(() => expect(page.data.feedTotal).toBe(sessionSeeds.length));
+  await vi.waitFor(() =>
+    expect(page.data.feedTotal).toBe(sessionSeeds.length + activeSeeds.length),
+  );
   return page;
 }
 
@@ -183,6 +211,8 @@ beforeEach(() => {
   requestLog = [];
   autoRespond = true;
   sessionSeeds = [];
+  activeSeeds = [];
+  activeHasMore = false;
   wx.getStorageSync.mockImplementation((key: string) => storage.get(key) ?? "");
   wx.setStorageSync.mockImplementation((key: string, value: string) =>
     storage.set(key, value),
@@ -388,6 +418,88 @@ describe("home session cards show the current account's booking", () => {
     await vi.waitFor(() => expect(page.data.busy).toBe(false));
 
     expect(requestLog.length).toBe(before + 4);
+    page.onUnload();
+  });
+});
+
+describe("home pagination offset commits only with the displayed page", () => {
+  function activeIds(prefix: string, from: number, count: number): string[] {
+    return Array.from(
+      { length: count },
+      (_, index) => `${prefix}-${from + index}`,
+    );
+  }
+
+  it("keeps activesOffset unchanged when storage becomes unavailable before commit, then retries the same page", async () => {
+    activeSeeds = activeIds("a", 0, 30);
+    activeHasMore = true;
+    const page = await openAs("token-A");
+    expect(page.activesOffset).toBe(30);
+    expect(page.data.actives).toHaveLength(30);
+
+    autoRespond = false;
+    activeSeeds = activeIds("a", 30, 30);
+    const pending = page.load(true);
+    const requests = requestLog.slice(-2);
+    expect(requests).toHaveLength(2);
+    for (const request of requests) respond(request);
+    // Responses are parsed; the awaiting load has not resumed yet.
+    const originalGet = wx.getStorageSync.getMockImplementation();
+    wx.getStorageSync.mockImplementation(() => {
+      throw new Error("storage down");
+    });
+
+    await pending;
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(page.activesOffset).toBe(30);
+    expect(page.data.actives).toHaveLength(30);
+    expect(page.data.feedTotal).toBe(30);
+
+    if (originalGet) wx.getStorageSync.mockImplementation(originalGet);
+    autoRespond = true;
+    await page.load(true);
+    expect(page.activesOffset).toBe(60);
+    expect(page.data.actives).toHaveLength(60);
+    expect(page.data.feedTotal).toBe(60);
+    expect(page.data.actives[30]?.id).toBe("a-30");
+    expect(page.data.actives[0]?.id).toBe("a-0");
+    page.onUnload();
+  });
+
+  it("does not advance activesOffset for a response discarded after the account changed", async () => {
+    activeSeeds = activeIds("b", 0, 30);
+    activeHasMore = true;
+    const page = await openAs("token-A");
+    expect(page.activesOffset).toBe(30);
+
+    autoRespond = false;
+    activeSeeds = activeIds("b", 30, 30);
+    // Retry is already at the limit, so the stale result is simply discarded.
+    const pending = page.load(true, 1);
+    const requests = requestLog.slice(-2);
+    for (const request of requests) respond(request);
+    saveToken("token-B");
+    await pending;
+
+    expect(page.activesOffset).toBe(30);
+    expect(page.data.actives).toHaveLength(30);
+    expect(page.data.feedTotal).toBe(30);
+    expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("advances activesOffset exactly once after a successful paginated load", async () => {
+    activeSeeds = activeIds("c", 0, 30);
+    activeHasMore = true;
+    const page = await openAs("token-A");
+    expect(page.activesOffset).toBe(30);
+
+    activeSeeds = activeIds("c", 30, 30);
+    await page.load(true);
+
+    expect(page.activesOffset).toBe(60);
+    expect(page.data.actives).toHaveLength(60);
+    expect(page.data.feedTotal).toBe(60);
     page.onUnload();
   });
 });

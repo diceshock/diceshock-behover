@@ -126,7 +126,7 @@ export const inventoryResolvers: ResolverMap = {
           ctx.env.DB.prepare(
             `UPDATE store_inventory
                 SET store_id = ?, board_game_id = ?, quantity = ?, status = ?, notes = ?
-              WHERE id = ?`,
+              WHERE id = ? AND store_id = ?`,
           ).bind(
             input.storeId,
             input.boardGameId,
@@ -134,15 +134,19 @@ export const inventoryResolvers: ResolverMap = {
             input.status,
             input.notes ?? null,
             input.id,
+            existing.store_id,
           ),
-          // Only switch stores when the edited row still exists. The source
-          // store of a cross-store move stays managed as well.
+          // Only switch stores when the guarded UPDATE above actually changed
+          // the row (changes() is the previous statement's affected count).
+          // A stale edit whose source store already moved must not touch the
+          // old source (it may have been explicitly restored to shared) or the
+          // target. The source store of a successful move stays managed too.
           ctx.env.DB.prepare(
             `UPDATE stores
                 SET inventory_mode = 'managed'
               WHERE id IN (?, ?)
-                AND EXISTS (SELECT 1 FROM store_inventory WHERE id = ?)`,
-          ).bind(input.storeId, existing.store_id ?? input.storeId, input.id),
+                AND changes() > 0`,
+          ).bind(input.storeId, existing.store_id ?? input.storeId),
         ];
       } else {
         statements = [
@@ -169,8 +173,18 @@ export const inventoryResolvers: ResolverMap = {
         ];
       }
       const results = await ctx.env.DB.batch(statements);
-      if (!Number(results[0]?.meta.changes ?? 0))
+      if (!Number(results[0]?.meta.changes ?? 0)) {
+        if (input.id) {
+          const current = await tdb.query.storeInventoryTable.findFirst({
+            where: (i, { eq }) => eq(i.id, input.id as string),
+            columns: { id: true },
+          });
+          if (current)
+            throw validationError("storeId", "库存记录已变化，请刷新后重试");
+          throw notFound("库存记录不存在");
+        }
         throw notFound("库存记录保存失败");
+      }
       const row = await tdb.query.storeInventoryTable.findFirst({
         where: (i, { and, eq }) =>
           and(
@@ -220,15 +234,26 @@ export const inventoryResolvers: ResolverMap = {
         .bind(input.storeId)
         .run();
       if (!Number(result.meta.changes ?? 0)) {
-        const existing = await tdb.query.storeInventoryTable.findFirst({
-          where: (i, { eq }) => eq(i.store_id, input.storeId),
-          columns: { id: true },
-        });
+        const [storeNow, existing] = await Promise.all([
+          tdb.query.storesTable.findFirst({
+            where: (s, { eq }) => eq(s.id, input.storeId),
+            columns: { inventory_mode: true },
+          }),
+          tdb.query.storeInventoryTable.findFirst({
+            where: (i, { eq }) => eq(i.store_id, input.storeId),
+            columns: { id: true },
+          }),
+        ]);
+        if (!storeNow) throw validationError("storeId", "门店不存在");
         if (existing)
           throw validationError(
             "mode",
             "请先清空该门店的库存记录，再恢复共享桌游库",
           );
+        // Empty inventory alone is not proof of success: the store may still
+        // be managed because its last row was deleted after our UPDATE missed.
+        if (storeNow.inventory_mode !== "shared")
+          throw validationError("mode", "门店库存模式已变化，请重试");
         // The store is already shared with no stock rows: idempotent success.
       }
       return { success: true };

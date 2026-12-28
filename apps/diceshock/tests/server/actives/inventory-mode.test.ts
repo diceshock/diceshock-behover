@@ -394,3 +394,108 @@ it("atomic shared restore refuses when an inventory row appears before its UPDAT
   expect(inventoryRowCount("s2")).toBe(1);
   expect(sharedStoresWithInventory()).toEqual([]);
 });
+
+it("rejects a stale cross-store edit and does not re-enable shared mode on the old source store", async () => {
+  addStore("s3");
+  addStore("s4");
+  const [movedId] = await inventoryIds("s1");
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let interleaved = false;
+  d1.batch = async (statements) => {
+    if (!interleaved) {
+      interleaved = true;
+      // Admin B moves the same row s1 -> s3 and restores the now-empty s1
+      // to shared, after admin A already read existing.store_id = s1.
+      fixture.sqlite.exec(`
+        UPDATE store_inventory SET store_id='s3' WHERE id='${movedId}';
+        UPDATE stores SET inventory_mode='managed' WHERE id='s3';
+        UPDATE stores SET inventory_mode='shared' WHERE id='s1';
+      `);
+    }
+    return originalBatch(statements);
+  };
+
+  await expect(
+    upsertInventory(
+      null,
+      {
+        input: {
+          id: movedId,
+          storeId: "s4",
+          boardGameId: "g1",
+          quantity: 9,
+          status: "available",
+        },
+      },
+      staffContext(),
+    ),
+  ).rejects.toThrow("库存记录已变化，请刷新后重试");
+  d1.batch = originalBatch;
+
+  expect(await storeMode("s1")).toBe("shared");
+  expect(await storeMode("s3")).toBe("managed");
+  expect(await storeMode("s4")).toBe("shared");
+  expect(inventoryRowCount("s4")).toBe(0);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT store_id,quantity FROM store_inventory WHERE id=?")
+      .get(movedId),
+  ).toEqual({ store_id: "s3", quantity: 2 });
+  expect(sharedStoresWithInventory()).toEqual([]);
+});
+
+it("does not report shared success when the last inventory row disappears after the conditional UPDATE missed", async () => {
+  addStore("s2");
+  await addInventory("s2", "g1");
+  type PreparedLike = {
+    bind: (...args: unknown[]) => { run: () => Promise<unknown> };
+  };
+  const d1 = fixture.d1 as unknown as {
+    prepare: (query: string) => PreparedLike;
+  };
+  const originalPrepare = d1.prepare.bind(d1);
+  let intercepted = false;
+  d1.prepare = (query: string) => {
+    const statement = originalPrepare(query);
+    if (intercepted || !query.includes("inventory_mode = 'shared'"))
+      return statement;
+    intercepted = true;
+    return {
+      bind: (...args: unknown[]) => {
+        const bound = statement.bind(...args);
+        return {
+          run: async () => {
+            // The guarded UPDATE misses because inventory still exists; then
+            // another request deletes the final row before we re-read.
+            const result = await bound.run();
+            fixture.sqlite
+              .prepare("DELETE FROM store_inventory WHERE store_id='s2'")
+              .run();
+            return result;
+          },
+        };
+      },
+    };
+  };
+
+  await expect(
+    setInventoryMode(
+      null,
+      { storeId: "s2", mode: "shared" },
+      staffContext(),
+    ),
+  ).rejects.toThrow("门店库存模式已变化，请重试");
+  d1.prepare = originalPrepare;
+
+  expect(await storeMode("s2")).toBe("managed");
+  expect(inventoryRowCount("s2")).toBe(0);
+  await setInventoryMode(
+    null,
+    { storeId: "s2", mode: "shared" },
+    staffContext(),
+  );
+  expect(await storeMode("s2")).toBe("shared");
+});
