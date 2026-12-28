@@ -31,6 +31,8 @@
 
 **如果某个测试环境曾执行旧 PR #4/#5 的同名迁移，不能把新文件当作已升级完成。** Wrangler 会按迁移名记录状态。请先确认该环境的数据保留要求，在隔离测试数据库重建验证，或者另行编写有数据映射的向前迁移；本分支不自动删除或猜测迁移已有数据。未对远程 D1 执行任何迁移。
 
+`0079_repair_actives_and_seed_stores.sql` 修复 2026-12-28 在线上盘到的两处漂移：生产 D1 的 `d1_migrations` 已登记 0044，但 `actives` 没有 `is_system_recommended` 列；`stores` 表为空，导致小程序「发起约局」的门店选择只有“不指定门店”。SQLite 没有 `ADD COLUMN IF NOT EXISTS`，因此该迁移按 0060 的方式重建 `actives` 及引用它的 `active_registrations`，并把 `is_system_recommended` 恢复为默认 0（执行时生产 `actives` 为空；其他已存在该列的环境也会被重置为 0）。同时用 `INSERT OR IGNORE` 播种 `store_001` 光谷天地店（code `gg`）与 `store_002` 街道口店（code `jdk`），已存在相同 code 的环境保持不变。`drizzle-post-baseline/` 中有同名镜像。
+
 通过既有部署流程先在隔离 D1 应用迁移并配置 Worker 微信 secrets，再部署对应 Worker。管理员从主持人管理页面搜索会员并授予两店通用主持身份；授予与撤销主持身份均保留各门店已有的店员审核权限。既有场次不会自动取消，撤销权限时需要检查后续排期。
 
 ## 后台运营入口
