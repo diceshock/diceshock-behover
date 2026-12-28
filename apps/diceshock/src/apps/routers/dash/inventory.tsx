@@ -35,7 +35,7 @@ function InventoryPage() {
   const [searchGames, { data: gameResults }] =
     useDashBoardGamesSearchLazyQuery();
   const [upsert] = useUpsertStoreInventoryMutation({
-    refetchQueries: ["DashStoreInventory"],
+    refetchQueries: ["DashStoreInventory", "DashStores"],
   });
   const [remove] = useRemoveStoreInventoryMutation({
     refetchQueries: ["DashStoreInventory"],

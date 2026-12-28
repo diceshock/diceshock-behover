@@ -271,3 +271,126 @@ it("removed shared-library board games cannot create or edit an active", async (
     ),
   ).rejects.toThrow("这款桌游已下架");
 });
+
+function inventoryRowCount(storeId: string): number {
+  return (
+    fixture.sqlite
+      .prepare("SELECT count(*) AS n FROM store_inventory WHERE store_id=?")
+      .get(storeId) as { n: number }
+  ).n;
+}
+
+function sharedStoresWithInventory(): string[] {
+  return (
+    fixture.sqlite
+      .prepare(
+        "SELECT id FROM stores s WHERE inventory_mode='shared' AND EXISTS (SELECT 1 FROM store_inventory i WHERE i.store_id=s.id) ORDER BY id",
+      )
+      .all() as { id: string }[]
+  ).map((row) => row.id);
+}
+
+it("rolls back the inventory insert when switching the store to managed fails mid-batch", async () => {
+  addStore("s2");
+  fixture.sqlite.exec(
+    "CREATE TRIGGER fail_store_mode BEFORE UPDATE OF inventory_mode ON stores WHEN NEW.inventory_mode='managed' BEGIN SELECT RAISE(ABORT,'forced mode failure'); END",
+  );
+
+  await expect(addInventory("s2", "g1")).rejects.toThrow(
+    "forced mode failure",
+  );
+
+  expect(await storeMode("s2")).toBe("shared");
+  expect(inventoryRowCount("s2")).toBe(0);
+  expect(sharedStoresWithInventory()).toEqual([]);
+
+  fixture.sqlite.exec("DROP TRIGGER fail_store_mode");
+  await addInventory("s2", "g1");
+  expect(await storeMode("s2")).toBe("managed");
+  expect(inventoryRowCount("s2")).toBe(1);
+});
+
+it("switches both stores to managed when moving an inventory row across stores", async () => {
+  addStore("s2");
+  const [movedId] = await inventoryIds("s1");
+  await upsertInventory(
+    null,
+    {
+      input: {
+        id: movedId,
+        storeId: "s2",
+        boardGameId: "g1",
+        quantity: 3,
+        status: "available",
+      },
+    },
+    staffContext(),
+  );
+
+  expect(await storeMode("s1")).toBe("managed");
+  expect(await storeMode("s2")).toBe("managed");
+  expect(await listGameIds("s1")).toEqual([]);
+  expect(await listGameIds("s2")).toEqual(["g1"]);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT store_id,quantity FROM store_inventory WHERE id=?")
+      .get(movedId),
+  ).toEqual({ store_id: "s2", quantity: 3 });
+  expect(sharedStoresWithInventory()).toEqual([]);
+});
+
+it("does not switch a store to managed when the edited inventory id does not exist", async () => {
+  addStore("s3");
+  await expect(
+    upsertInventory(
+      null,
+      {
+        input: {
+          id: "missing-inventory",
+          storeId: "s3",
+          boardGameId: "g1",
+          quantity: 1,
+          status: "available",
+        },
+      },
+      staffContext(),
+    ),
+  ).rejects.toThrow("库存记录不存在");
+  expect(await storeMode("s3")).toBe("shared");
+  expect(inventoryRowCount("s3")).toBe(0);
+});
+
+it("atomic shared restore refuses when an inventory row appears before its UPDATE runs", async () => {
+  addStore("s2", "managed");
+  const d1 = fixture.d1 as unknown as {
+    prepare: (query: string) => unknown;
+  };
+  const originalPrepare = d1.prepare.bind(d1);
+  let injected = false;
+  d1.prepare = (query: string) => {
+    if (!injected && query.includes("inventory_mode = 'shared'")) {
+      injected = true;
+      // Simulate a first stock write winning the race just before the
+      // conditional UPDATE executes (it would also set managed in its batch).
+      fixture.sqlite
+        .prepare(
+          "INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('race-inv','s2','g1',1,'available')",
+        )
+        .run();
+    }
+    return originalPrepare(query);
+  };
+
+  await expect(
+    setInventoryMode(
+      null,
+      { storeId: "s2", mode: "shared" },
+      staffContext(),
+    ),
+  ).rejects.toThrow("请先清空该门店的库存记录");
+  d1.prepare = originalPrepare;
+
+  expect(await storeMode("s2")).toBe("managed");
+  expect(inventoryRowCount("s2")).toBe(1);
+  expect(sharedStoresWithInventory()).toEqual([]);
+});

@@ -338,12 +338,11 @@ export async function playerRecords(
     .orderBy(desc(sessions.createdAt), asc(sessions.id))
     .limit(PAGE_SIZE + 1)
     .offset(offset);
-  const items = await Promise.all(
-    rows.slice(0, PAGE_SIZE).map(async (row) => ({
-      ...present(row),
-      booking: await personalBooking(db, row.id, userId),
-    })),
-  );
+  // Do not preload booking per record here: that was a 30-query N+1 and the
+  // TrpgSession.booking resolver already batches for the current request user.
+  // This also keeps trpgMemberHistory's booking scoped to the requesting admin
+  // (ctx.userId), never to the member whose history is being viewed.
+  const items = rows.slice(0, PAGE_SIZE).map((row) => present(row));
   return { items, hasMore: rows.length > PAGE_SIZE };
 }
 export type PersonalBooking = {

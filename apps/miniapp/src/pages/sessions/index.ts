@@ -7,6 +7,8 @@ import {
 } from "../../graphql/__generated__/operations";
 import {
   graphql,
+  onSessionChanged,
+  SESSION_UNAVAILABLE_MESSAGE,
   sessionSnapshotState,
   snapshotSession,
 } from "../../services/client";
@@ -30,6 +32,20 @@ type Branch = {
 
 type DateTabKey = "" | "today" | "tomorrow" | "weekend";
 type KindKey = "" | "trpg" | "board" | "mahjong";
+
+/** At most one automatic retry after a response was discarded as stale. */
+const STALE_RELOAD_LIMIT = 1;
+
+type SessionSnapshot = ReturnType<typeof snapshotSession>;
+type SessionPhase = "current" | "changed" | "unavailable";
+
+function sessionPhase(snapshot: SessionSnapshot): SessionPhase {
+  const state = sessionSnapshotState(snapshot);
+  if (state === "changed") return "changed";
+  if (state === "unavailable" || snapshot.status === "unavailable")
+    return "unavailable";
+  return "current";
+}
 
 definePage({
   data: {
@@ -71,6 +87,21 @@ definePage({
   },
   activesOffset: 0,
   feedSessionVersion: -1,
+  sessionChangedStop: null as (() => void) | null,
+  onLoad() {
+    this.sessionChangedStop?.();
+    // clearToken() (normal logout) and saveToken() (account switch) notify
+    // this immediately, even without an HTTP 401 and before the next onShow.
+    this.sessionChangedStop = onSessionChanged(() => {
+      if (this.disposed) return;
+      this.feedSessionVersion = -1;
+      this.clearFeedBookings();
+    });
+  },
+  onUnload() {
+    this.sessionChangedStop?.();
+    this.sessionChangedStop = null;
+  },
   onShow() {
     const snapshot = snapshotSession();
     if (
@@ -132,7 +163,7 @@ definePage({
       feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
     });
   },
-  load(append: boolean): Promise<void> {
+  load(append: boolean, retry = 0): Promise<void> {
     let stale = false;
     const task = this.run(async () => {
       const sessionSnapshot = snapshotSession();
@@ -176,14 +207,14 @@ definePage({
         activeResult.status === "fulfilled" ? activeResult.value : null;
       // 跑团或桌游任一侧失败都不该打挂整个首页；两边都失败才算错误。
       if (!sessionValue && !activeValue) {
-        if (
-          sessionEpoch !== this.sessionEpoch ||
-          sessionSnapshotState(sessionSnapshot) !== "current"
-        ) {
+        const phase = sessionPhase(sessionSnapshot);
+        if (sessionEpoch !== this.sessionEpoch || phase === "changed") {
           // Both requests were rejected because the account changed in flight.
           stale = true;
           return;
         }
+        if (phase === "unavailable")
+          throw new Error(SESSION_UNAVAILABLE_MESSAGE);
         throw new Error("加载失败，请稍后重试");
       }
       const sessions = [
@@ -223,14 +254,13 @@ definePage({
               : ""),
         cover: storeMedia[s.id]?.cover || "",
       }));
-      if (
-        this.disposed ||
-        sessionEpoch !== this.sessionEpoch ||
-        sessionSnapshotState(sessionSnapshot) !== "current"
-      ) {
-        stale = !this.disposed;
+      if (this.disposed) return;
+      const phase = sessionPhase(sessionSnapshot);
+      if (sessionEpoch !== this.sessionEpoch || phase === "changed") {
+        stale = true;
         return;
       }
+      if (phase === "unavailable") throw new Error(SESSION_UNAVAILABLE_MESSAGE);
       this.setData({
         sessions,
         actives,
@@ -251,8 +281,10 @@ definePage({
     });
     return task.then(async () => {
       // The session changed while a request was in flight (its result was
-      // discarded). Retry once for the new account after run() releases busy.
-      if (stale && !this.disposed) await this.load(false);
+      // discarded). Retry once for the new account after run() releases busy;
+      // a bounded retry avoids an endless loop if the identity keeps changing.
+      if (stale && !this.disposed && retry < STALE_RELOAD_LIMIT)
+        await this.load(false, retry + 1);
     });
   },
   refresh() {

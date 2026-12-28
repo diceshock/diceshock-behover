@@ -4,7 +4,7 @@ import {
   ActivesDocument,
   SessionsDocument,
 } from "../src/graphql/__generated__/operations";
-import { expireSession, saveToken } from "../src/services/client";
+import { clearToken, expireSession, saveToken } from "../src/services/client";
 
 type RequestOptions = {
   data: { query?: string; variables?: Record<string, unknown> };
@@ -318,6 +318,76 @@ describe("home session cards show the current account's booking", () => {
     expect(cards(page).some((card) => card.bookingText === "已登记意向")).toBe(
       false,
     );
+    page.onUnload();
+  });
+
+  it("normal logout through clearToken clears the old booking immediately and reloads as a guest", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+    expect(cardFor(page, "s1")?.bookingText).toBe("已登记意向");
+
+    clearToken();
+
+    expect(cardFor(page, "s1")).toMatchObject({
+      bookingText: "",
+      statusLabel: "时间待定",
+    });
+    expect(page.data.feedTotal).toBe(1);
+
+    sessionSeeds = [{ id: "s1", title: "测试团", booking: null }];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(cardFor(page, "s1")?.bookingText).toBe("");
+    expect(page.data.feedTotal).toBe(1);
+    page.onUnload();
+  });
+
+  it("treats temporarily unreadable storage as unavailable rather than as an account change", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+    const originalGet = wx.getStorageSync.getMockImplementation();
+    wx.getStorageSync.mockImplementation(() => {
+      throw new Error("storage down");
+    });
+
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toContain("登录状态暂时无法读取");
+    expect(cardFor(page, "s1")?.bookingText).toBe("已登记意向");
+    expect(page.data.feedTotal).toBe(1);
+
+    if (originalGet) wx.getStorageSync.mockImplementation(originalGet);
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+    expect(page.data.error).toBe("");
+    page.onUnload();
+  });
+
+  it("limits automatic stale reloads to one even when the session keeps changing", async () => {
+    sessionSeeds = [
+      { id: "s1", title: "测试团", booking: { status: "interested" } },
+    ];
+    const page = await openAs("token-A");
+    const before = requestLog.length;
+
+    autoRespond = false;
+    page.onShow();
+    expect(requestLog.length).toBe(before + 2);
+
+    saveToken("token-B");
+    for (const request of requestLog.slice(before)) respond(request);
+    await vi.waitFor(() => expect(requestLog.length).toBe(before + 4));
+
+    saveToken("token-C");
+    for (const request of requestLog.slice(before + 2)) respond(request);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await vi.waitFor(() => expect(page.data.busy).toBe(false));
+
+    expect(requestLog.length).toBe(before + 4);
     page.onUnload();
   });
 });

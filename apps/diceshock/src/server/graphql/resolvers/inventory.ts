@@ -2,7 +2,6 @@ import dbFactory, {
   type boardGamesTable,
   drizzle,
   storeInventoryTable,
-  storesTable,
 } from "@lib/db";
 import { z } from "zod/v4";
 import type { GQLContext } from "../context";
@@ -113,54 +112,73 @@ export const inventoryResolvers: ResolverMap = {
       if (!store) throw validationError("storeId", "门店不存在");
       if (!game) throw validationError("boardGameId", "桌游不存在");
 
-      let row: InventoryRow | undefined;
+      // Every stock write and the target store's switch to managed run in one
+      // D1 batch (a single transaction), so a failed mode update can never
+      // leave inventory rows behind in a shared-mode store.
+      let statements: D1PreparedStatement[];
       if (input.id) {
         const existing = await tdb.query.storeInventoryTable.findFirst({
           where: (i, { eq }) => eq(i.id, input.id as string),
-          columns: { id: true },
+          columns: { id: true, store_id: true },
         });
         if (!existing) throw notFound("库存记录不存在");
-        [row] = await tdb
-          .update(storeInventoryTable)
-          .set({
-            store_id: input.storeId,
-            board_game_id: input.boardGameId,
-            quantity: input.quantity,
-            status: input.status,
-            notes: input.notes ?? null,
-          })
-          .where(drizzle.eq(storeInventoryTable.id, input.id))
-          .returning();
+        statements = [
+          ctx.env.DB.prepare(
+            `UPDATE store_inventory
+                SET store_id = ?, board_game_id = ?, quantity = ?, status = ?, notes = ?
+              WHERE id = ?`,
+          ).bind(
+            input.storeId,
+            input.boardGameId,
+            input.quantity,
+            input.status,
+            input.notes ?? null,
+            input.id,
+          ),
+          // Only switch stores when the edited row still exists. The source
+          // store of a cross-store move stays managed as well.
+          ctx.env.DB.prepare(
+            `UPDATE stores
+                SET inventory_mode = 'managed'
+              WHERE id IN (?, ?)
+                AND EXISTS (SELECT 1 FROM store_inventory WHERE id = ?)`,
+          ).bind(input.storeId, existing.store_id ?? input.storeId, input.id),
+        ];
       } else {
-        [row] = await tdb
-          .insert(storeInventoryTable)
-          .values({
-            store_id: input.storeId,
-            board_game_id: input.boardGameId,
-            quantity: input.quantity,
-            status: input.status,
-            notes: input.notes ?? null,
-          })
-          .onConflictDoUpdate({
-            target: [
-              storeInventoryTable.store_id,
-              storeInventoryTable.board_game_id,
-            ],
-            set: {
-              quantity: input.quantity,
-              status: input.status,
-              notes: input.notes ?? null,
-            },
-          })
-          .returning();
+        statements = [
+          ctx.env.DB.prepare(
+            `INSERT INTO store_inventory
+               (id, store_id, board_game_id, quantity, status, notes, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(store_id, board_game_id) DO UPDATE SET
+               quantity = excluded.quantity,
+               status = excluded.status,
+               notes = excluded.notes`,
+          ).bind(
+            crypto.randomUUID(),
+            input.storeId,
+            input.boardGameId,
+            input.quantity,
+            input.status,
+            input.notes ?? null,
+            Date.now(),
+          ),
+          ctx.env.DB.prepare(
+            "UPDATE stores SET inventory_mode = 'managed' WHERE id = ?",
+          ).bind(input.storeId),
+        ];
       }
+      const results = await ctx.env.DB.batch(statements);
+      if (!Number(results[0]?.meta.changes ?? 0))
+        throw notFound("库存记录保存失败");
+      const row = await tdb.query.storeInventoryTable.findFirst({
+        where: (i, { and, eq }) =>
+          and(
+            eq(i.store_id, input.storeId),
+            eq(i.board_game_id, input.boardGameId),
+          ),
+      });
       if (!row) throw notFound("库存记录保存失败");
-      // The first inventory entry switches the store from the shared library
-      // to a managed stock list. Deleting the last row must NOT switch back.
-      await tdb
-        .update(storesTable)
-        .set({ inventory_mode: "managed" })
-        .where(drizzle.eq(storesTable.id, input.storeId));
       const freshGame = await tdb.query.boardGamesTable.findFirst({
         where: (g, { eq }) => eq(g.id, input.boardGameId),
       });
@@ -180,7 +198,28 @@ export const inventoryResolvers: ResolverMap = {
         columns: { id: true },
       });
       if (!store) throw validationError("storeId", "门店不存在");
-      if (input.mode === "shared") {
+      if (input.mode === "managed") {
+        await ctx.env.DB.prepare(
+          "UPDATE stores SET inventory_mode = 'managed' WHERE id = ?",
+        )
+          .bind(input.storeId)
+          .run();
+        return { success: true };
+      }
+      // Atomic guard: a concurrent first inventory insert either wins (the
+      // NOT EXISTS check fails and we report) or happens after this UPDATE
+      // (which itself switches the store back to managed).
+      const result = await ctx.env.DB.prepare(
+        `UPDATE stores
+            SET inventory_mode = 'shared'
+          WHERE id = ?
+            AND NOT EXISTS (
+              SELECT 1 FROM store_inventory WHERE store_id = stores.id
+            )`,
+      )
+        .bind(input.storeId)
+        .run();
+      if (!Number(result.meta.changes ?? 0)) {
         const existing = await tdb.query.storeInventoryTable.findFirst({
           where: (i, { eq }) => eq(i.store_id, input.storeId),
           columns: { id: true },
@@ -190,11 +229,8 @@ export const inventoryResolvers: ResolverMap = {
             "mode",
             "请先清空该门店的库存记录，再恢复共享桌游库",
           );
+        // The store is already shared with no stock rows: idempotent success.
       }
-      await tdb
-        .update(storesTable)
-        .set({ inventory_mode: input.mode })
-        .where(drizzle.eq(storesTable.id, input.storeId));
       return { success: true };
     },
     async removeStoreInventory(

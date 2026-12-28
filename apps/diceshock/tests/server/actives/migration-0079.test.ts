@@ -37,8 +37,10 @@ function seedActivesFixture(db: DatabaseSync) {
     INSERT INTO actives(id,creator_id,title,date,time,max_players,is_game,is_system_recommended,create_at,update_at,game_kind)
       VALUES
         ('rec-1','${SYSTEM_USER_ID}','[推荐] 周五聚会局','2026-12-30','19:00',4,1,1,1,1,'board'),
+        ('rec-renamed','${SYSTEM_USER_ID}','周五桌游夜（改过名）','2026-12-30','19:00',4,1,1,1,1,'board'),
         ('norm-1','u1','普通约局','2026-12-30','19:00',4,1,0,1,1,'board'),
-        ('norm-2','${SYSTEM_USER_ID}','管理员的普通局','2026-12-30','19:00',4,1,0,1,1,'board');
+        ('norm-2','${SYSTEM_USER_ID}','管理员的普通局','2026-12-30','19:00',4,1,0,1,1,'board'),
+        ('lookalike','${SYSTEM_USER_ID}','[推荐] 周末','2026-12-30','19:00',4,1,0,1,1,'board');
     INSERT INTO active_registrations(id,active_id,user_id,is_watching,create_at)
       VALUES ('reg-1','rec-1','u2',0,1),('reg-2','norm-1','u2',0,1);
     INSERT INTO preference_push_log(id,user_id,active_id,push_type,push_date,sent_at)
@@ -56,17 +58,20 @@ function storeRows(db: DatabaseSync) {
     .map((row) => ({ ...row }));
 }
 
-function assertActivesRestored(db: DatabaseSync) {
+function assertActivesRestored(
+  db: DatabaseSync,
+  flags: Record<string, number>,
+) {
   expect(
     db
       .prepare("SELECT id,is_system_recommended FROM actives ORDER BY id")
       .all()
       .map((row) => ({ ...row })),
-  ).toEqual([
-    { id: "norm-1", is_system_recommended: 0 },
-    { id: "norm-2", is_system_recommended: 0 },
-    { id: "rec-1", is_system_recommended: 1 },
-  ]);
+  ).toEqual(
+    Object.entries(flags)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([id, flag]) => ({ id, is_system_recommended: flag })),
+  );
   expect(
     db
       .prepare("SELECT id,active_id FROM preference_push_log ORDER BY id")
@@ -110,7 +115,33 @@ it("0079 is mirrored in post-baseline for acceptance snapshots", () => {
   expect(mirrored).toBe(migration);
 });
 
-it("0079 restores actives, recommendation flags, registrations and push links on a production-like drifted schema, and can be re-applied", () => {
+it("0079 keeps the original is_system_recommended value for renamed recommendations and manager look-alike titles when the column exists", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  seedActivesFixture(db);
+  expect(columns(db, "actives")).toContain("is_system_recommended");
+
+  applyMigration(db);
+
+  assertActivesRestored(db, {
+    "rec-1": 1,
+    "rec-renamed": 1,
+    "norm-1": 0,
+    "norm-2": 0,
+    lookalike: 0,
+  });
+  applyMigration(db);
+  assertActivesRestored(db, {
+    "rec-1": 1,
+    "rec-renamed": 1,
+    "norm-1": 0,
+    "norm-2": 0,
+    lookalike: 0,
+  });
+  db.close();
+});
+
+it("0079 falls back to the cron rule only when the original column is missing, and can be re-applied", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
   db.exec(baseline);
@@ -122,17 +153,32 @@ it("0079 restores actives, recommendation flags, registrations and push links on
 
   applyMigration(db);
 
-  assertActivesRestored(db);
+  // Column-missing fallback: creator+title rule decides. A renamed
+  // recommendation loses its flag and the look-alike title is flagged;
+  // environments that still have the column (test above) preserve both.
+  assertActivesRestored(db, {
+    "rec-1": 1,
+    "rec-renamed": 0,
+    "norm-1": 0,
+    "norm-2": 0,
+    lookalike: 1,
+  });
   expect(storeRows(db)).toEqual([
     { id: "store_001", code: "gg", name: "光谷天地店" },
     { id: "store_002", code: "jdk", name: "街道口店" },
   ]);
   // A second run must not lose the restored state or duplicate rows.
   applyMigration(db);
-  assertActivesRestored(db);
+  assertActivesRestored(db, {
+    "rec-1": 1,
+    "rec-renamed": 0,
+    "norm-1": 0,
+    "norm-2": 0,
+    lookalike: 1,
+  });
   expect(storeRows(db)).toHaveLength(2);
   expect(db.prepare("SELECT count(*) AS n FROM actives").get()).toEqual({
-    n: 3,
+    n: 5,
   });
   db.close();
 });

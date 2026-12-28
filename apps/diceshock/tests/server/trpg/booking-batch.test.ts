@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { executeGraphQL, type GraphQLContext } from "@/server/apis/wechat/graphql";
-import { SessionsDocument } from "../../../../miniapp/src/graphql/__generated__/operations";
+import {
+  RecordsDocument,
+  SessionsDocument,
+} from "../../../../miniapp/src/graphql/__generated__/operations";
 import { createDatabase } from "./database";
 
 let f: ReturnType<typeof createDatabase>;
@@ -140,4 +143,92 @@ it("still rejects a disabled account when the booking field is batched", async (
 
   expect(result.errors?.length).toBeGreaterThan(0);
   expect(result.errors?.join(" ")).toContain("请重新登录");
+});
+
+type RecordsData = {
+  trpgMyRecords: {
+    items: Array<{ id: string; booking: { status: string } | null }>;
+  };
+};
+
+async function listRecords(userId: string | null) {
+  return executeGraphQL(
+    RecordsDocument.toString(),
+    { archive: false, offset: 0 },
+    ctx(userId),
+  );
+}
+
+it("a full page of 30 my-records avoids the per-record booking N+1", async () => {
+  for (let i = 0; i < 30; i += 1) addSession(`record-${i}`);
+  const statuses = ["confirmed", "pending", "interested"];
+  for (let i = 0; i < 30; i += 1) {
+    addBooking(`record-book-${i}`, `record-${i}`, "p1", statuses[i % 3], i);
+  }
+  const readCount = countPrepares();
+
+  const result = await listRecords("p1");
+
+  expect(result.errors).toBeUndefined();
+  const items = (result.data as RecordsData).trpgMyRecords.items;
+  expect(items).toHaveLength(30);
+  for (let i = 0; i < 30; i += 1) {
+    expect(
+      items.find((row) => row.id === `record-${i}`)?.booking?.status,
+    ).toBe(statuses[i % 3]);
+  }
+  // Before this change playerRecords made 30 extra personalBooking queries
+  // and the booking resolver added another batched query on top.
+  expect(readCount()).toBeLessThan(15);
+});
+
+it("my-records keeps active registrations ahead of withdrawn rows and stays per-user", async () => {
+  addSession("r1");
+  addSession("r2");
+  addBooking("r1-withdrawn", "r1", "p1", "withdrawn", 2000);
+  addBooking("r1-interested", "r1", "p1", "interested", 1000);
+  addBooking("r2-confirmed", "r2", "p2", "confirmed", 1000);
+
+  const p1 = await listRecords("p1");
+  const p2 = await listRecords("p2");
+  expect(p1.errors).toBeUndefined();
+  expect(p2.errors).toBeUndefined();
+  expect(
+    (p1.data as RecordsData).trpgMyRecords.items.map((row) => ({
+      id: row.id,
+      status: row.booking?.status ?? null,
+    })),
+  ).toEqual([{ id: "r1", status: "interested" }]);
+  expect(
+    (p2.data as RecordsData).trpgMyRecords.items.map((row) => ({
+      id: row.id,
+      status: row.booking?.status ?? null,
+    })),
+  ).toEqual([{ id: "r2", status: "confirmed" }]);
+});
+
+it("member history keeps the booking field scoped to the requesting admin, not the viewed member", async () => {
+  addSession("history-1");
+  f.sqlite.exec("UPDATE trpg_sessions SET status='completed' WHERE id='history-1'");
+  addBooking("history-book", "history-1", "p1", "confirmed", 1000);
+
+  const result = await executeGraphQL(
+    `query History { trpgMemberHistory(userId: "p1", offset: 0) { items { id booking { status } } hasMore } }`,
+    {},
+    ctx("admin"),
+  );
+
+  expect(result.errors).toBeUndefined();
+  const items = (
+    result.data as {
+      trpgMemberHistory: {
+        items: Array<{ id: string; booking: { status: string } | null }>;
+      };
+    }
+  ).trpgMemberHistory.items;
+  expect(items).toHaveLength(1);
+  expect(items[0]?.id).toBe("history-1");
+  // p1 has a confirmed registration, but the admin is the requesting user and
+  // has no booking for this session, so the field must stay null.
+  expect(items[0]?.booking).toBeNull();
 });

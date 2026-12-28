@@ -157,3 +157,74 @@ it("0080 keeps a real same-name room with another id and tops up only the remain
   expect(roomRows(db)).toHaveLength(7);
   db.close();
 });
+
+it("0080 aborts on an inactive, low-capacity or non-fixed existing TRPG room without adding rooms", () => {
+  const cases = [
+    { label: "inactive", type: "fixed", status: "inactive", capacity: 6 },
+    { label: "low capacity", type: "fixed", status: "active", capacity: 4 },
+    { label: "wrong type", type: "solo", status: "active", capacity: 6 },
+  ];
+  for (const room of cases) {
+    const db = new DatabaseSync(":memory:");
+    db.exec(baseline);
+    applyMigration(db, migration0079);
+    db.exec(`
+      INSERT INTO tables(id,name,type,scope,status,capacity,code,store_id)
+      SELECT 'odd-room','异常包间','${room.type}','trpg','${room.status}',${room.capacity},'ODD001',id FROM stores WHERE code='gg'
+    `);
+
+    expect(() => applyMigration(db, migration0080), room.label).toThrow(
+      /existing_trpg_rooms_must_be_fixed_active_capacity_at_least_6/,
+    );
+    expect(
+      db
+        .prepare(
+          "SELECT count(*) AS n FROM tables t JOIN stores s ON s.id=t.store_id WHERE s.code='gg' AND t.scope='trpg'",
+        )
+        .get(),
+      room.label,
+    ).toEqual({ n: 1 });
+    expect(
+      db
+        .prepare("SELECT count(*) AS n FROM tables WHERE id LIKE 'trpg-table-%'")
+        .get(),
+    ).toEqual({ n: 0 });
+
+    // Fixing the real room makes the migration succeed and top up to 4/3.
+    db.exec(
+      "UPDATE tables SET type='fixed',status='active',capacity=6 WHERE id='odd-room'",
+    );
+    applyMigration(db, migration0080);
+    expect(roomRows(db)).toHaveLength(7);
+    db.close();
+  }
+});
+
+it("0080 aborts when a store already has more rooms than the confirmed count", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  applyMigration(db, migration0079);
+  for (let i = 1; i <= 5; i += 1) {
+    db.exec(`
+      INSERT INTO tables(id,name,type,scope,status,capacity,code,store_id)
+      SELECT 'extra-${i}','额外包间 ${i}','fixed','trpg','active',6,'EXT0${i}',id FROM stores WHERE code='gg'
+    `);
+  }
+
+  expect(() => applyMigration(db, migration0080)).toThrow(
+    /existing_trpg_rooms_exceed_confirmed_count/,
+  );
+  expect(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM tables t JOIN stores s ON s.id=t.store_id WHERE s.code='gg' AND t.scope='trpg'",
+      )
+      .get(),
+  ).toEqual({ n: 5 });
+  expect(
+    db
+      .prepare("SELECT count(*) AS n FROM tables WHERE id LIKE 'trpg-table-%'")
+      .get(),
+  ).toEqual({ n: 0 });
+  db.close();
+});

@@ -114,6 +114,7 @@ export const saveToken = (value: string) => {
   sessionMarkerValue = "";
   sessionVersion += 1;
   loginAttemptSeq += 1;
+  notifySessionChanged();
 };
 
 function invalidateStoredToken() {
@@ -140,6 +141,7 @@ function invalidateStoredToken() {
   sessionMarkerToken = "";
   sessionMarkerValue = "";
   sessionVersion += 1;
+  notifySessionChanged();
 }
 
 export const clearToken = () => {
@@ -177,6 +179,31 @@ export function currentSessionMarker(): string {
 
 type SessionExpiredListener = () => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
+type SessionChangedListener = () => void;
+const sessionChangedListeners = new Set<SessionChangedListener>();
+
+/**
+ * Subscribe to any session identity change: explicit logout (clearToken),
+ * login/account switch (saveToken) and expiry. Pages that keep personal data
+ * in memory use this to drop it immediately, while the authoritative
+ * onSessionExpired listeners keep their "please sign in again" messaging.
+ */
+export function onSessionChanged(listener: SessionChangedListener) {
+  sessionChangedListeners.add(listener);
+  return () => {
+    sessionChangedListeners.delete(listener);
+  };
+}
+
+function notifySessionChanged() {
+  for (const listener of [...sessionChangedListeners]) {
+    try {
+      listener();
+    } catch {
+      // One page's cleanup must not prevent other pages from clearing state.
+    }
+  }
+}
 
 /** Subscribe to an authoritative HTTP 401/GraphQL UNAUTHORIZED invalidation. */
 export function onSessionExpired(listener: SessionExpiredListener) {

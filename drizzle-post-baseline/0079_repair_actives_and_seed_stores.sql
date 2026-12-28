@@ -6,15 +6,18 @@
 --    SQLite has no ADD COLUMN IF NOT EXISTS, so rebuild `actives` together with
 --    the table that references it (the same strategy as 0060).
 --
---    Two pieces of state are affected by the rebuild and restored below:
+--    Two pieces of state are affected by the rebuild:
 --    * `preference_push_log.active_id` has ON DELETE SET NULL, so DROP TABLE
 --      `actives` would null every existing push link. They are backed up in
 --      `push_active_0079` before the drop and restored afterwards.
---    * Rows that were system recommendations lose their flag with the old
---      table. Only the recommendation cron ever sets that flag: it always uses
---      creator_id = SYSTEM_USER_ID and titles starting with "[推荐] 周". Those
---      rows are restored to 1. The production `actives` table is empty today,
---      so this is a best-effort restoration for other environments.
+--    * `is_system_recommended` is copied from the old table when that column
+--      exists. The copy reads from `SELECT actives.*, <fallback> AS
+--      is_system_recommended`: SQLite resolves the duplicate name to the
+--      original `actives.*` column (the alias is suffixed `:1` internally) so
+--      edited titles and manager-created look-alike titles keep their exact
+--      original value. Only when the column is missing (production drift) does
+--      the fallback value apply: the recommendation cron's creator_id/title
+--      heuristic. Production `actives` is empty today.
 --
 --    The 0044 tables are re-created with IF NOT EXISTS first, so a partially
 --    applied 0044 also has the push log structure this migration depends on.
@@ -93,10 +96,27 @@ INSERT INTO `actives_new` (
 	`update_at`, `game_kind`, `format`, `hidden_at`, `hidden_reason`
 )
 SELECT
-	`id`, `creator_id`, `title`, `board_game_id`, `store_id`, `date`, `time`,
-	`max_players`, `content`, `is_game`, 0, `create_at`, `update_at`,
-	`game_kind`, `format`, `hidden_at`, `hidden_reason`
-FROM `actives`;
+	`source_actives`.`id`, `source_actives`.`creator_id`, `source_actives`.`title`,
+	`source_actives`.`board_game_id`, `source_actives`.`store_id`, `source_actives`.`date`,
+	`source_actives`.`time`, `source_actives`.`max_players`, `source_actives`.`content`,
+	`source_actives`.`is_game`, `source_actives`.`is_system_recommended`,
+	`source_actives`.`create_at`, `source_actives`.`update_at`, `source_actives`.`game_kind`,
+	`source_actives`.`format`, `source_actives`.`hidden_at`, `source_actives`.`hidden_reason`
+FROM (
+	-- If the old table already has is_system_recommended, actives.* expands it
+	-- first and SQLite resolves the unqualified name to that original column
+	-- (the CASE copy is suffixed ":1" internally and ignored). When the column is
+	-- missing (production drift), the CASE value is the only column with that
+	-- name and is used as a best-effort rule for the recommendation cron rows.
+	SELECT
+		`actives`.*,
+		CASE
+			WHEN `creator_id` = '00000000-0000-4000-a000-000000000001'
+				AND `title` LIKE '[推荐] 周%' THEN 1
+			ELSE 0
+		END AS `is_system_recommended`
+	FROM `actives`
+) AS `source_actives`;
 --> statement-breakpoint
 CREATE TABLE `active_registrations_new` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -126,11 +146,6 @@ CREATE INDEX `idx_actives_date_time` ON `actives` (`date`, `time`, `id`);
 CREATE INDEX `idx_active_registrations_user` ON `active_registrations` (`user_id`);
 CREATE UNIQUE INDEX `uq_active_registrations_active_user`
 	ON `active_registrations` (`active_id`, `user_id`);
---> statement-breakpoint
-UPDATE `actives`
-SET `is_system_recommended` = 1
-WHERE `creator_id` = '00000000-0000-4000-a000-000000000001'
-	AND `title` LIKE '[推荐] 周%';
 --> statement-breakpoint
 UPDATE `preference_push_log`
 SET `active_id` = (
