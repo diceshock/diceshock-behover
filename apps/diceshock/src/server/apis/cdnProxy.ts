@@ -4,6 +4,15 @@ import { boardGameSourceCoverUrl } from "../utils/boardGameCover";
 
 const GSTONE_MIRROR_KEY = /^gstone-images\/([1-9]\d{0,9})\.jpg$/;
 const MAX_GSTONE_COVER_BYTES = 10 * 1024 * 1024;
+const ACTIVE_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
+  FROM board_games_table
+  WHERE gstone_id = ? AND removeDate = 0
+  LIMIT 1`;
+const HISTORICAL_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
+  FROM board_games_table
+  WHERE gstone_id = ? AND removeDate > 0
+  ORDER BY removeDate DESC
+  LIMIT 1`;
 
 function assetHeaders(contentType: string): Headers {
   const headers = new Headers();
@@ -13,35 +22,79 @@ function assetHeaders(contentType: string): Headers {
   return headers;
 }
 
+async function readLimitedBytes(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+): Promise<ArrayBuffer | null> {
+  if (!body) return null;
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  const buffer = new ArrayBuffer(total);
+  const bytes = new Uint8Array(buffer);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return buffer;
+}
+
+async function coverContent(
+  c: Context<HonoCtxEnv>,
+  sql: string,
+  gstoneId: number,
+): Promise<unknown> {
+  const row = await c.env.DB.prepare(sql)
+    .bind(gstoneId)
+    .first<{ content?: unknown }>();
+  // CAST(content AS TEXT) returns the JSON text from the original blob.
+  if (typeof row?.content !== "string" || !row.content) return null;
+  try {
+    return JSON.parse(row.content);
+  } catch {
+    return null;
+  }
+}
+
 async function cacheMissingGstoneCover(
   c: Context<HonoCtxEnv>,
   key: string,
   gstoneId: number,
 ): Promise<Response | null> {
-  // content is stored as a JSON blob; cast so the raw D1 query returns text.
-  const row = await c.env.DB.prepare(
-    `SELECT CAST(content AS TEXT) AS content FROM board_games_table
-     WHERE gstone_id = ? AND removeDate = 0
-     LIMIT 1`,
-  )
-    .bind(gstoneId)
-    .first<{ content?: unknown }>();
-  if (!row?.content) return null;
-
-  let content: unknown = row.content;
-  if (typeof content === "string") {
-    try {
-      content = JSON.parse(content);
-    } catch {
-      return null;
-    }
-  }
-  const sourceUrl = boardGameSourceCoverUrl(content);
+  // Prefer the current row, but keep historical activities/details working
+  // when their older, removed board-game row has no R2 mirror yet.
+  const sourceUrl =
+    boardGameSourceCoverUrl(
+      await coverContent(c, ACTIVE_COVER_CONTENT_SQL, gstoneId),
+    ) ??
+    boardGameSourceCoverUrl(
+      await coverContent(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
+    );
   if (!sourceUrl) return null;
 
   let upstream: Response;
   try {
-    upstream = await fetch(sourceUrl);
+    upstream = await fetch(sourceUrl, { redirect: "error" });
   } catch {
     return null;
   }
@@ -50,9 +103,16 @@ async function cacheMissingGstoneCover(
     upstream.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
   if (!contentType.startsWith("image/")) return null;
 
-  const bytes = await upstream.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_GSTONE_COVER_BYTES)
+  const contentLength = Number(upstream.headers.get("content-length"));
+  if (
+    Number.isFinite(contentLength) &&
+    contentLength > MAX_GSTONE_COVER_BYTES
+  ) {
+    if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
+  }
+  const bytes = await readLimitedBytes(upstream.body, MAX_GSTONE_COVER_BYTES);
+  if (!bytes) return null;
   try {
     await c.env.R2.put(key, bytes, { httpMetadata: { contentType } });
   } catch {

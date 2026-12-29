@@ -250,3 +250,64 @@ it("0078 accepts report mail without losing existing rows or constraints", () =>
   ).toEqual({ name: "trpg_mail_created" });
   db.close();
 });
+
+it("0079 adds the gstone cover lookup index and mirrors it for acceptance", () => {
+  const baseline = normalizeNewlines(
+    readFileSync(
+      new URL("../../../../../deploy/acceptance-baseline.sql", import.meta.url),
+      "utf8",
+    ),
+  );
+  const mainMigration = normalizeNewlines(
+    readFileSync(
+      new URL(
+        "../../../../../drizzle/0079_board_games_gstone_index.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const postBaselineMigration = normalizeNewlines(
+    readFileSync(
+      new URL(
+        "../../../../../drizzle-post-baseline/0079_board_games_gstone_index.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  expect(postBaselineMigration).toBe(mainMigration);
+
+  const db = new DatabaseSync(":memory:");
+  db.exec(baseline);
+  db.exec(postBaselineMigration);
+  const indexColumns = db
+    .prepare(
+      "SELECT name FROM pragma_index_info('idx_board_games_gstone_id_remove_date') ORDER BY seqno",
+    )
+    .all()
+    .map((row) => row.name);
+  expect(indexColumns).toEqual(["gstone_id", "removeDate"]);
+
+  const activePlan = db
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT CAST(content AS TEXT) AS content FROM board_games_table WHERE gstone_id = ? AND removeDate = 0 LIMIT 1",
+    )
+    .all(645)
+    .map((row) => row.detail)
+    .join(" ");
+  expect(activePlan).toContain(
+    "USING INDEX idx_board_games_gstone_id_remove_date",
+  );
+  const historicalPlan = db
+    .prepare(
+      "EXPLAIN QUERY PLAN SELECT CAST(content AS TEXT) AS content FROM board_games_table WHERE gstone_id = ? AND removeDate > 0 ORDER BY removeDate DESC LIMIT 1",
+    )
+    .all(645)
+    .map((row) => row.detail)
+    .join(" ");
+  expect(historicalPlan).toContain(
+    "USING INDEX idx_board_games_gstone_id_remove_date",
+  );
+  db.close();
+});

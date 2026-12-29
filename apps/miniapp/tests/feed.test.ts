@@ -6,6 +6,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type ActiveItem, buildFeed, dateTabFilters } from "../src/utils/feed";
 
+vi.hoisted(() => {
+  Object.assign(globalThis, {
+    __API_ORIGIN__: "https://example.test",
+    __STORE_MEDIA__: {},
+    __SESSION_STORAGE_KEY__: "diceshock-miniapp-session",
+  });
+});
+
 afterEach(() => vi.useRealTimers());
 
 function freeze(date: string) {
@@ -114,5 +122,17 @@ describe("active card seats", () => {
     const card = feedCard(activeItem({ maxPlayers: 2 }));
     expect(card?.seatLabel).toBe("已满");
     expect(card?.statusLabel).toBe("已满");
+  });
+
+  it("9 | resolves a relative board-game cover URL against the API origin", () => {
+    const card = feedCard(
+      activeItem({
+        boardGame: {
+          schName: "卡坦岛",
+          coverUrl: "/cdn/gstone-images/645.jpg",
+        },
+      }),
+    );
+    expect(card?.cover).toBe("https://example.test/cdn/gstone-images/645.jpg");
   });
 });

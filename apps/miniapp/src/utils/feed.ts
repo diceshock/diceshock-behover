@@ -1,4 +1,5 @@
 import type { ActivesQuery } from "../graphql/__generated__/operations";
+import { mediaUrl } from "../services/client";
 import type { BoardCard } from "./board";
 
 export type FeedStatusKind = "open" | "hot" | "done" | "closed" | "tbd";
@@ -135,7 +136,7 @@ function activeCard(
     statusLabel: expired ? "已结束" : full ? "已满" : "招募中",
     statusKind,
     systemShort: isMahjong ? "日麻" : gameName ? gameName.slice(0, 2) : "桌游",
-    cover: active.boardGame?.coverUrl ?? "",
+    cover: mediaUrl(active.boardGame?.coverUrl),
   };
 }
 

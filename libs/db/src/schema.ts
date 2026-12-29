@@ -5,23 +5,31 @@ import * as sqlite from "drizzle-orm/sqlite-core";
 
 const createId = () => crypto.randomUUID();
 
-export const boardGamesTable = sqlite.sqliteTable("board_games_table", {
-  id: sqlite.text().$defaultFn(createId).primaryKey(),
-  sch_name: sqlite.text(),
-  eng_name: sqlite.text(),
-  gstone_id: sqlite.int(),
-  gstone_rating: sqlite.real(),
-  category: sqlite
-    .text({ mode: "json" })
-    .$type<BoardGame.BoardGameCol["category"]>(),
-  mode: sqlite.text({ mode: "json" }).$type<BoardGame.BoardGameCol["mode"]>(),
-  player_num: sqlite.text({ mode: "json" }).$type<number[]>(),
-  best_player_num: sqlite.text({ mode: "json" }).$type<number[]>(),
-  content: sqlite.blob({ mode: "json" }).$type<BoardGame.BoardGameCol>(),
-  removeDate: sqlite
-    .integer({ mode: "timestamp_ms" })
-    .$default(() => new Date(0)),
-});
+export const boardGamesTable = sqlite.sqliteTable(
+  "board_games_table",
+  {
+    id: sqlite.text().$defaultFn(createId).primaryKey(),
+    sch_name: sqlite.text(),
+    eng_name: sqlite.text(),
+    gstone_id: sqlite.int(),
+    gstone_rating: sqlite.real(),
+    category: sqlite
+      .text({ mode: "json" })
+      .$type<BoardGame.BoardGameCol["category"]>(),
+    mode: sqlite.text({ mode: "json" }).$type<BoardGame.BoardGameCol["mode"]>(),
+    player_num: sqlite.text({ mode: "json" }).$type<number[]>(),
+    best_player_num: sqlite.text({ mode: "json" }).$type<number[]>(),
+    content: sqlite.blob({ mode: "json" }).$type<BoardGame.BoardGameCol>(),
+    removeDate: sqlite
+      .integer({ mode: "timestamp_ms" })
+      .$default(() => new Date(0)),
+  },
+  (table) => [
+    sqlite
+      .index("idx_board_games_gstone_id_remove_date")
+      .on(table.gstone_id, table.removeDate),
+  ],
+);
 
 export const storesTable = sqlite.sqliteTable("stores", {
   id: sqlite.text().$defaultFn(createId).primaryKey(),
