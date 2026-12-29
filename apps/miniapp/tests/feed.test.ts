@@ -166,6 +166,9 @@ describe("active card seats", () => {
       "https://example.test/cdn/gstone-images/645.jpg",
     );
     expect(clearFeedCover(cleared, "a1")).toBe(cleared);
+    expect(clearFeedCover(feed, "a1", "https://example.test/other.jpg")).toBe(
+      feed,
+    );
   });
 
   it("11 | keeps a failure keyed to its URL so a new cover version can retry", () => {

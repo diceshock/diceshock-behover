@@ -64,7 +64,9 @@ type ActivePage = {
   onShow: () => void;
   onUnload: () => void;
   chooseGame: () => void;
-  onGameCoverError: () => void;
+  onGameCoverError: (e: {
+    currentTarget: { dataset: { gameId?: string; cover?: string } };
+  }) => void;
   setData: (patch: Record<string, unknown>) => void;
   field: (e: {
     detail: { value: string };
@@ -1602,13 +1604,47 @@ describe("pending board game selection ownership", () => {
 
 it("clears the board-game cover after an image error without clearing the game", async () => {
   const active = await loadActivePage();
+  const cover = "https://example.test/cdn/gstone-images/645.jpg";
   active.setData({
+    boardGameId: "game-1",
     boardGameName: "卡坦岛",
-    boardGameCover: "https://example.test/cdn/gstone-images/645.jpg",
+    boardGameCover: cover,
   });
 
-  active.onGameCoverError();
+  active.onGameCoverError({
+    currentTarget: { dataset: { gameId: "game-1", cover } },
+  });
 
   expect(active.data.boardGameName).toBe("卡坦岛");
   expect(active.data.boardGameCover).toBe("");
+});
+
+it("ignores a stale image error after the selected game changes", async () => {
+  const active = await loadActivePage();
+  const newCover = "https://example.test/cdn/gstone-images/646.jpg";
+  active.setData({
+    boardGameId: "game-2",
+    boardGameName: "璀璨宝石",
+    boardGameCover: newCover,
+  });
+
+  active.onGameCoverError({
+    currentTarget: {
+      dataset: {
+        gameId: "game-1",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
+  active.onGameCoverError({
+    currentTarget: {
+      dataset: {
+        gameId: "game-2",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
+
+  expect(active.data.boardGameName).toBe("璀璨宝石");
+  expect(active.data.boardGameCover).toBe(newCover);
 });

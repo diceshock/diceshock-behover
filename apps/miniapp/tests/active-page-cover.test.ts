@@ -17,6 +17,12 @@ const { Page } = vi.hoisted(() => {
   return { Page };
 });
 
+type CoverErrorEvent = {
+  currentTarget: {
+    dataset: { gameId?: string; cover?: string };
+  };
+};
+
 type ActiveBoardGame = {
   id: string;
   schName: string;
@@ -31,7 +37,7 @@ type ActiveView = {
 
 type ActivePageOptions = {
   data: Record<string, unknown>;
-  onGameCoverError?: (this: ActivePage) => void;
+  onGameCoverError?: (this: ActivePage, e: CoverErrorEvent) => void;
 };
 
 type ActivePage = {
@@ -39,7 +45,15 @@ type ActivePage = {
   setData: (patch: Record<string, unknown>) => void;
 };
 
-it("clears the active detail cover after an image error while keeping the game link", async () => {
+function gameActive(id: string, name: string, coverUrl: string): ActiveView {
+  return {
+    id,
+    title: "测试桌游局",
+    boardGame: { id, schName: name, coverUrl },
+  };
+}
+
+async function loadTemplate() {
   await import("../src/pages/active/index");
   let template: ActivePageOptions | undefined;
   for (const call of Page.mock.calls) {
@@ -53,35 +67,78 @@ it("clears the active detail cover after an image error while keeping the game l
       break;
     }
   }
-  if (!template) {
+  const onGameCoverError = template?.onGameCoverError;
+  if (!template || !onGameCoverError) {
     throw new Error("active page template missing");
   }
-  const onGameCoverError = template.onGameCoverError;
-  if (!onGameCoverError) {
-    throw new Error("active page template missing");
-  }
+  return { template, onGameCoverError };
+}
 
-  const page: ActivePage = {
+function createPage(
+  template: ActivePageOptions,
+  active: ActiveView = gameActive(
+    "game-1",
+    "卡坦岛",
+    "https://example.test/cdn/gstone-images/645.jpg",
+  ),
+): ActivePage {
+  return {
     data: {
       ...structuredClone(template.data),
-      active: {
-        id: "active-1",
-        title: "测试桌游局",
-        boardGame: {
-          id: "game-1",
-          schName: "卡坦岛",
-          coverUrl: "https://example.test/cdn/gstone-images/645.jpg",
-        },
-      },
+      active: structuredClone(active),
     },
-    setData(patch) {
+    setData(this: ActivePage, patch: Record<string, unknown>) {
       Object.assign(this.data, patch);
     },
-  };
+  } as unknown as ActivePage;
+}
 
-  onGameCoverError.call(page);
+it("clears the active detail cover after an image error while keeping the game link", async () => {
+  const { template, onGameCoverError } = await loadTemplate();
+  const page = createPage(template);
+  const cover = "https://example.test/cdn/gstone-images/645.jpg";
+
+  onGameCoverError.call(page, {
+    currentTarget: { dataset: { gameId: "game-1", cover } },
+  });
 
   expect(page.data.active?.boardGame.coverUrl).toBe("");
   expect(page.data.active?.boardGame.schName).toBe("卡坦岛");
   expect(page.data.active?.title).toBe("测试桌游局");
+});
+
+it("ignores a stale game or cover error on the active detail page", async () => {
+  const { template, onGameCoverError } = await loadTemplate();
+  const currentCover = "https://example.test/cdn/gstone-images/646.jpg";
+  const page = createPage(
+    template,
+    gameActive("game-2", "璀璨宝石", currentCover),
+  );
+
+  onGameCoverError.call(page, {
+    currentTarget: {
+      dataset: {
+        gameId: "game-1",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
+  onGameCoverError.call(page, {
+    currentTarget: {
+      dataset: {
+        gameId: "game-2",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
+
+  expect(page.data.active?.boardGame.coverUrl).toBe(currentCover);
+  expect(page.data.active?.boardGame.schName).toBe("璀璨宝石");
+
+  onGameCoverError.call(page, {
+    currentTarget: {
+      dataset: { gameId: "game-2", cover: currentCover },
+    },
+  });
+  expect(page.data.active?.boardGame.coverUrl).toBe("");
 });

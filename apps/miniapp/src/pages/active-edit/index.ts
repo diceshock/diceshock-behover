@@ -486,8 +486,22 @@ definePage({
     if (!this.canEditDraft()) return;
     this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
-  onGameCoverError() {
-    if (this.data.boardGameCover) this.setData({ boardGameCover: "" });
+  onGameCoverError(
+    e: WechatMiniprogram.TouchEvent<
+      object,
+      object,
+      { gameId?: string; cover?: string }
+    >,
+  ) {
+    const { gameId, cover } = e.currentTarget.dataset;
+    if (
+      !gameId ||
+      !cover ||
+      this.data.boardGameId !== gameId ||
+      this.data.boardGameCover !== cover
+    )
+      return;
+    this.setData({ boardGameCover: "" });
   },
   async loadStores() {
     const requestId = ++this.storesRequestSeq;

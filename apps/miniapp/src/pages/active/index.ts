@@ -118,9 +118,22 @@ definePage({
       url: `/pages/game/index?id=${encodeURIComponent(gameId)}`,
     });
   },
-  onGameCoverError() {
+  onGameCoverError(
+    e: WechatMiniprogram.TouchEvent<
+      object,
+      object,
+      { gameId?: string; cover?: string }
+    >,
+  ) {
+    const { gameId, cover } = e.currentTarget.dataset;
     const active = this.data.active;
-    if (!active?.boardGame) return;
+    if (
+      !gameId ||
+      !cover ||
+      active?.boardGame?.id !== gameId ||
+      active.boardGame.coverUrl !== cover
+    )
+      return;
     this.setData({
       active: {
         ...active,

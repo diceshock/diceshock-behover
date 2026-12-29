@@ -4,6 +4,11 @@ import {
   completeAlphaPng,
   completeAlphaWebp,
   completeImageBytes,
+  completePalettePng,
+  incompleteHeaderOnlyWebps,
+  incompleteJpegNoHuffman,
+  incompleteJpegNoQuantization,
+  incompletePalettePng,
 } from "../fixtures/bitmapImages";
 
 function bufferOf(bytes: number[]): ArrayBuffer {
@@ -46,6 +51,24 @@ describe("detectCompleteBitmapType", () => {
     expect(detectCompleteBitmapType(bufferOf(completeAlphaWebp))).toBe(
       "image/webp",
     );
+    expect(detectCompleteBitmapType(bufferOf(completePalettePng))).toBe(
+      "image/png",
+    );
+  });
+
+  it("rejects JPEGs without quantization or Huffman tables", () => {
+    expect(detectCompleteBitmapType(bufferOf(incompleteJpegNoQuantization))).toBeNull();
+    expect(detectCompleteBitmapType(bufferOf(incompleteJpegNoHuffman))).toBeNull();
+  });
+
+  it("rejects indexed PNGs without a palette", () => {
+    expect(detectCompleteBitmapType(bufferOf(incompletePalettePng))).toBeNull();
+  });
+
+  it("rejects WebP chunks whose image headers have no compressed data", () => {
+    for (const webp of Object.values(incompleteHeaderOnlyWebps)) {
+      expect(detectCompleteBitmapType(bufferOf(webp))).toBeNull();
+    }
   });
 
   it("rejects a PNG whose chunk CRC is corrupt", () => {

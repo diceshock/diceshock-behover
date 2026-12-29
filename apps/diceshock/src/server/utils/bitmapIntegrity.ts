@@ -74,11 +74,54 @@ function isJpegFrameMarker(marker: number): boolean {
   );
 }
 
+function hasQuantizationTables(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): boolean {
+  let offset = start;
+  let tables = 0;
+  while (offset < end) {
+    const info = bytes[offset];
+    const precision = info >> 4;
+    const identifier = info & 0x0f;
+    if (precision > 1 || identifier > 3) return false;
+    offset += 1 + (precision === 0 ? 64 : 128);
+    if (offset > end) return false;
+    tables += 1;
+  }
+  return tables > 0 && offset === end;
+}
+
+function hasHuffmanTables(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): boolean {
+  let offset = start;
+  let tables = 0;
+  while (offset < end) {
+    if (offset + 17 > end) return false;
+    const info = bytes[offset];
+    if (info >> 4 > 1 || (info & 0x0f) > 3) return false;
+    let symbols = 0;
+    for (let codeLength = 1; codeLength <= 16; codeLength += 1) {
+      symbols += bytes[offset + codeLength];
+    }
+    offset += 17 + symbols;
+    if (offset > end) return false;
+    tables += 1;
+  }
+  return tables > 0 && offset === end;
+}
+
 function isCompleteJpeg(bytes: Uint8Array): boolean {
   if (!hasJpegSignature(bytes)) return false;
   let offset = 2;
   let hasFrame = false;
   let hasScan = false;
+  let hasQuantization = false;
+  let hasEntropyCoding = false;
 
   while (offset < bytes.length) {
     if (bytes[offset] !== 0xff) return false;
@@ -96,6 +139,21 @@ function isCompleteJpeg(bytes: Uint8Array): boolean {
     if (segmentLength < 2 || offset + segmentLength > bytes.length)
       return false;
 
+    if (marker === 0xdb) {
+      if (!hasQuantizationTables(bytes, offset + 2, offset + segmentLength))
+        return false;
+      hasQuantization = true;
+    }
+    if (marker === 0xc4) {
+      if (!hasHuffmanTables(bytes, offset + 2, offset + segmentLength))
+        return false;
+      hasEntropyCoding = true;
+    }
+    if (marker === 0xcc) {
+      if (segmentLength < 4 || ((segmentLength - 2) & 1) !== 0) return false;
+      hasEntropyCoding = true;
+    }
+
     if (isJpegFrameMarker(marker)) {
       if (segmentLength < 8) return false;
       const height = readU16BE(bytes, offset + 3);
@@ -107,7 +165,7 @@ function isCompleteJpeg(bytes: Uint8Array): boolean {
     }
 
     if (marker === 0xda) {
-      if (!hasFrame) return false;
+      if (!hasFrame || !hasQuantization || !hasEntropyCoding) return false;
       const components = bytes[offset + 2];
       if (!components || segmentLength !== 6 + components * 2) return false;
       hasScan = true;
@@ -158,6 +216,8 @@ function isCompletePng(bytes: Uint8Array): boolean {
   let hasHeader = false;
   let hasImageData = false;
   let hasEnd = false;
+  let usesPalette = false;
+  let hasPalette = false;
 
   while (offset + 12 <= bytes.length) {
     const dataLength = readU32BE(bytes, offset);
@@ -187,9 +247,20 @@ function isCompletePng(bytes: Uint8Array): boolean {
       if (colorType !== 3 && colorType !== 0 && bitDepth < 8) return false;
       if (compression !== 0 || filter !== 0) return false;
       if (interlace !== 0 && interlace !== 1) return false;
+      if (colorType === 3) usesPalette = true;
       hasHeader = true;
     } else if (offset === PNG_SIGNATURE.length) {
       return false;
+    } else if (type === "PLTE") {
+      if (
+        hasPalette ||
+        hasImageData ||
+        dataLength === 0 ||
+        dataLength % 3 !== 0 ||
+        dataLength > 3 * 256
+      )
+        return false;
+      hasPalette = true;
     } else if (type === "IDAT") {
       if (dataLength > 0) hasImageData = true;
     } else if (type === "IEND") {
@@ -200,7 +271,66 @@ function isCompletePng(bytes: Uint8Array): boolean {
     offset = dataEnd + 4;
   }
 
-  return hasHeader && hasImageData && hasEnd;
+  return hasHeader && hasImageData && hasEnd && (!usesPalette || hasPalette);
+}
+
+function isCompleteVp8ImageData(
+  bytes: Uint8Array,
+  start: number,
+  length: number,
+): boolean {
+  if (length <= 10) return false;
+  const tag = bytes[start] | (bytes[start + 1] << 8) | (bytes[start + 2] << 16);
+  if (tag & 1) return false;
+  const firstPartition = tag >>> 5;
+  if (firstPartition <= 0 || 10 + firstPartition >= length) return false;
+  if (
+    bytes[start + 3] !== 0x9d ||
+    bytes[start + 4] !== 0x01 ||
+    bytes[start + 5] !== 0x2a
+  )
+    return false;
+  const width = bytes[start + 6] | ((bytes[start + 7] & 0x3f) << 8);
+  const height = bytes[start + 8] | ((bytes[start + 9] & 0x3f) << 8);
+  return width > 0 && height > 0;
+}
+
+function isCompleteVp8lImageData(
+  bytes: Uint8Array,
+  start: number,
+  length: number,
+): boolean {
+  if (length <= 5 || bytes[start] !== 0x2f) return false;
+  const bits = readU32LE(bytes, start + 1);
+  const width = (bits & 0x3fff) + 1;
+  const height = ((bits >>> 14) & 0x3fff) + 1;
+  return width > 0 && height > 0 && bits >>> 29 === 0;
+}
+
+function hasNestedWebpImageData(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+): boolean {
+  let offset = start;
+  let hasImage = false;
+  while (offset + 8 <= end) {
+    const chunkType = ascii(bytes, offset, offset + 4);
+    const chunkLength = readU32LE(bytes, offset + 4);
+    const dataStart = offset + 8;
+    const paddedEnd = dataStart + chunkLength + (chunkLength & 1);
+    if (paddedEnd > end) return false;
+    if (chunkLength & 1 && bytes[dataStart + chunkLength] !== 0) return false;
+    if (chunkType === "VP8 ") {
+      if (!isCompleteVp8ImageData(bytes, dataStart, chunkLength)) return false;
+      hasImage = true;
+    } else if (chunkType === "VP8L") {
+      if (!isCompleteVp8lImageData(bytes, dataStart, chunkLength)) return false;
+      hasImage = true;
+    }
+    offset = paddedEnd;
+  }
+  return hasImage && offset === end;
 }
 
 function isCompleteWebp(bytes: Uint8Array): boolean {
@@ -223,29 +353,19 @@ function isCompleteWebp(bytes: Uint8Array): boolean {
     if (chunkLength & 1 && bytes[dataStart + chunkLength] !== 0) return false;
 
     if (chunkType === "VP8 ") {
-      if (
-        chunkLength < 10 ||
-        bytes[dataStart + 3] !== 0x9d ||
-        bytes[dataStart + 4] !== 0x01 ||
-        bytes[dataStart + 5] !== 0x2a
-      )
-        return false;
-      const width = bytes[dataStart + 6] | ((bytes[dataStart + 7] & 0x3f) << 8);
-      const height =
-        bytes[dataStart + 8] | ((bytes[dataStart + 9] & 0x3f) << 8);
-      if (!width || !height) return false;
+      if (!isCompleteVp8ImageData(bytes, dataStart, chunkLength)) return false;
       hasImage = true;
     } else if (chunkType === "VP8L") {
-      if (chunkLength < 5 || bytes[dataStart] !== 0x2f) return false;
-      const bits = readU32LE(bytes, dataStart + 1);
-      const width = (bits & 0x3fff) + 1;
-      const height = ((bits >>> 14) & 0x3fff) + 1;
-      if (!width || !height || bits >>> 29 !== 0) return false;
+      if (!isCompleteVp8lImageData(bytes, dataStart, chunkLength)) return false;
       hasImage = true;
     } else if (chunkType === "VP8X") {
       if (chunkLength !== 10) return false;
     } else if (chunkType === "ANMF") {
       if (chunkLength < 16) return false;
+      if (
+        !hasNestedWebpImageData(bytes, dataStart + 16, dataStart + chunkLength)
+      )
+        return false;
       hasImage = true;
     }
     offset = paddedEnd;

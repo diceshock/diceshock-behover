@@ -115,16 +115,21 @@ definePage({
     });
   },
   onFeedCoverError(
-    e: WechatMiniprogram.TouchEvent<object, object, { id?: string }>,
+    e: WechatMiniprogram.TouchEvent<
+      object,
+      object,
+      { id?: string; cover?: string }
+    >,
   ) {
     const id = e.currentTarget.dataset.id ?? "";
-    if (!id) return;
+    const cover = e.currentTarget.dataset.cover ?? "";
+    if (!id || !cover) return;
     const failed = this.data.feed
       .flatMap((group) => group.cards)
-      .find((card) => card.id === id && card.cover);
-    if (!failed?.cover) return;
-    this.feedCoverFailures.add(feedCoverFailureKey(id, failed.cover));
-    const feed = clearFeedCover(this.data.feed, id);
+      .find((card) => card.id === id && card.cover === cover);
+    if (!failed) return;
+    this.feedCoverFailures.add(feedCoverFailureKey(id, cover));
+    const feed = clearFeedCover(this.data.feed, id, cover);
     if (feed !== this.data.feed) this.setData({ feed });
   },
   load(append: boolean) {

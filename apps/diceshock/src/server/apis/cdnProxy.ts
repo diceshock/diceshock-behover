@@ -149,6 +149,7 @@ async function currentCoverSourceSafe(
 }
 
 type SourceImage = { bytes: ArrayBuffer; contentType: string };
+type StoredAsset = Awaited<ReturnType<HonoCtxEnv["Bindings"]["R2"]["get"]>>;
 
 function normalizeContentType(value: string | null | undefined): string {
   return value?.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -243,17 +244,27 @@ async function putAndServe(
   image: SourceImage,
   version: string,
   cacheable: boolean,
+  existing: StoredAsset,
 ): Promise<Response> {
+  let committed = false;
   try {
-    await c.env.R2.put(storageKey, image.bytes, {
+    const onlyIf = new Headers();
+    if (existing) {
+      onlyIf.set("If-Match", existing.httpEtag);
+    } else {
+      onlyIf.set("If-None-Match", "*");
+    }
+    const stored = await c.env.R2.put(storageKey, image.bytes, {
       httpMetadata: { contentType: image.contentType },
       customMetadata: { coverVersion: version },
+      onlyIf,
     });
+    committed = stored !== null;
   } catch {
     // Serve the fetched cover even if this cache fill cannot be persisted.
   }
   return new Response(image.bytes, {
-    headers: assetHeaders(image.contentType, cacheable),
+    headers: assetHeaders(image.contentType, cacheable && committed),
   });
 }
 
@@ -267,7 +278,7 @@ function requestedCoverVersion(c: Context<HonoCtxEnv>): string | null {
 }
 
 function serveStoredAsset(
-  obj: Awaited<ReturnType<HonoCtxEnv["Bindings"]["R2"]["get"]>>,
+  obj: StoredAsset,
   contentType: string,
   cacheable: boolean,
 ): Response | null {
@@ -311,7 +322,7 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
       if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
         const image = await fetchSourceImage(sourceUrl);
         if (image) {
-          return putAndServe(c, storageKey, image, requestedVersion, true);
+          return putAndServe(c, storageKey, image, requestedVersion, true, obj);
         }
       }
     }
@@ -342,6 +353,7 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
         image,
         version,
         !requestedVersion || requestedVersion === version,
+        null,
       );
     }
   }

@@ -49,7 +49,7 @@ type SessionsPage = {
   setData: (patch: Record<string, unknown>) => void;
   load: (append: boolean) => Promise<void>;
   onFeedCoverError: (e: {
-    currentTarget: { dataset: { id?: string } };
+    currentTarget: { dataset: { id?: string; cover?: string } };
   }) => void;
 };
 
@@ -174,7 +174,14 @@ it("keeps a failed home cover hidden while appending pages, then retries on refr
     "https://example.test/cdn/gstone-images/645.jpg",
   );
 
-  page.onFeedCoverError({ currentTarget: { dataset: { id: "a1" } } });
+  page.onFeedCoverError({
+    currentTarget: {
+      dataset: {
+        id: "a1",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
   expect(card(page, "a1")?.cover).toBe("");
   expect(page.feedCoverFailures.size).toBe(1);
 
@@ -195,7 +202,14 @@ it("keeps a failed home cover hidden while appending pages, then retries on refr
 it("allows a changed cover URL to render after a version update", async () => {
   const page = instantiate();
   await page.load(false);
-  page.onFeedCoverError({ currentTarget: { dataset: { id: "a1" } } });
+  page.onFeedCoverError({
+    currentTarget: {
+      dataset: {
+        id: "a1",
+        cover: "https://example.test/cdn/gstone-images/645.jpg",
+      },
+    },
+  });
 
   page.data.actives = [activeItem("a1", "/cdn/gstone-images/645.jpg?v=2")];
   const rebuild = template.rebuildFeed as (this: SessionsPage) => void;
@@ -204,4 +218,24 @@ it("allows a changed cover URL to render after a version update", async () => {
   expect(card(page, "a1")?.cover).toBe(
     "https://example.test/cdn/gstone-images/645.jpg?v=2",
   );
+});
+
+it("ignores a late error from the previous cover URL after a refresh", async () => {
+  const page = instantiate();
+  await page.load(false);
+  const oldCover = "https://example.test/cdn/gstone-images/645.jpg";
+
+  activePages.set(0, [activeItem("a1", "/cdn/gstone-images/645.jpg?v=2")]);
+  await page.load(false);
+  const newCover = "https://example.test/cdn/gstone-images/645.jpg?v=2";
+  expect(card(page, "a1")?.cover).toBe(newCover);
+
+  page.onFeedCoverError({
+    currentTarget: {
+      dataset: { id: "a1", cover: oldCover },
+    },
+  });
+
+  expect(card(page, "a1")?.cover).toBe(newCover);
+  expect(page.feedCoverFailures.size).toBe(0);
 });
