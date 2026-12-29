@@ -122,19 +122,35 @@ async function coverRows(
   return result.results ?? [];
 }
 
-function sourceFromCoverRows(rows: CoverFields[]): string | null {
+function coverSourcesFromRows(rows: CoverFields[]): string[] {
+  const sources: string[] = [];
   for (const row of rows) {
     if (typeof row.content !== "string" || !row.content) continue;
     try {
       // Parse each legacy row independently so one malformed JSON value cannot
       // fail the whole fallback chain (and hides older usable covers).
       const source = boardGameSourceCoverUrl(JSON.parse(row.content));
-      if (source) return source;
+      if (source) sources.push(source);
     } catch {
       // Ignore this row and keep looking for a usable cover.
     }
   }
-  return null;
+  return sources;
+}
+
+function sourceFromCoverRows(rows: CoverFields[]): string | null {
+  return coverSourcesFromRows(rows)[0] ?? null;
+}
+
+function sourceForVersionFromRows(
+  rows: CoverFields[],
+  version: string,
+): string | null {
+  return (
+    coverSourcesFromRows(rows).find(
+      (source) => boardGameCoverVersion(source) === version,
+    ) ?? null
+  );
 }
 
 async function currentCoverSource(
@@ -160,6 +176,21 @@ async function currentCoverSourceSafe(
     return await currentCoverSource(c, gstoneId);
   } catch {
     // Existing R2 mirrors must remain available when D1 is unavailable.
+    return null;
+  }
+}
+
+async function historicalCoverSourceSafe(
+  c: Context<HonoCtxEnv>,
+  gstoneId: number,
+  version: string,
+): Promise<string | null> {
+  try {
+    return sourceForVersionFromRows(
+      await coverRows(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
+      version,
+    );
+  } catch {
     return null;
   }
 }
@@ -207,6 +238,7 @@ function normalizeContentType(value: string | null | undefined): string {
 async function loadSourceImage(
   sourceUrl: string,
   signal: AbortSignal,
+  onDecodeStart?: () => void,
 ): Promise<SourceImage | null> {
   let upstream: Response;
   try {
@@ -265,44 +297,113 @@ async function loadSourceImage(
   )
     return null;
   if (signal.aborted) return null;
+  onDecodeStart?.();
   const detectedType = await detectDecodableBitmapType(bytes);
   if (!detectedType || detectedType !== contentType || signal.aborted)
     return null;
   return { bytes, contentType: detectedType };
 }
 
-async function fetchSourceImage(
+type FetchedCover =
+  | { kind: "image"; image: SourceImage; release: () => void }
+  | { kind: "stored"; response: Response };
+
+async function fillCoverFromSource(
+  c: Context<HonoCtxEnv>,
   sourceUrl: string,
-): Promise<SourceImage | null> {
+  targetKey: string,
+  expectedVersion: string,
+  cacheable: boolean,
+): Promise<FetchedCover | null> {
   const controller = new AbortController();
   const timeout = setTimeout(
     () => controller.abort(),
     GSTONE_COVER_FETCH_TIMEOUT_MS,
   );
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    releaseSourceLoad();
+  };
+  let phase: "loading" | "decoding" | "done" = "loading";
+  let handedOff = false;
+  let cleanupAbort = () => {};
   try {
     const acquired = await acquireSourceLoad(controller.signal);
     if (!acquired) return null;
     if (controller.signal.aborted) {
-      releaseSourceLoad();
+      release();
       return null;
     }
-    const task = loadSourceImage(sourceUrl, controller.signal);
-    void task.finally(releaseSourceLoad).catch(() => {});
-    return await Promise.race([
-      task,
-      new Promise<null>((resolve) => {
-        if (controller.signal.aborted) {
-          resolve(null);
-          return;
+    let resolveAbort: (value: null) => void = () => {};
+    const aborted = new Promise<null>((resolve) => {
+      resolveAbort = resolve;
+    });
+    const onAbort = () => {
+      if (!handedOff && phase === "loading") release();
+      resolveAbort(null);
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    cleanupAbort = () =>
+      controller.signal.removeEventListener("abort", onAbort);
+    try {
+      const existing = await Promise.race([
+        c.env.R2.get(targetKey).catch(() => null),
+        aborted,
+      ]);
+      if (controller.signal.aborted) {
+        if (existing?.body) await existing.body.cancel().catch(() => {});
+        return null;
+      }
+      if (existing) {
+        if (existing.customMetadata?.coverVersion === expectedVersion) {
+          const response = await serveMirrorAsset(
+            existing,
+            targetKey,
+            cacheable,
+          );
+          if (response) {
+            release();
+            return { kind: "stored", response };
+          }
+        } else if (existing.body) {
+          await existing.body.cancel().catch(() => {});
         }
-        controller.signal.addEventListener("abort", () => resolve(null), {
-          once: true,
-        });
-      }),
-    ]);
+      }
+    } catch {
+      // Rechecking the target is an optimization; a transient read failure
+      // falls through to the source fetch while still holding the slot.
+    }
+    if (controller.signal.aborted) {
+      release();
+      return null;
+    }
+    const task = loadSourceImage(sourceUrl, controller.signal, () => {
+      phase = "decoding";
+    });
+    const settled = task.then(
+      (image) => {
+        if (!image || controller.signal.aborted) {
+          release();
+          return null;
+        }
+        phase = "done";
+        handedOff = true;
+        return image;
+      },
+      () => {
+        release();
+        return null;
+      },
+    );
+    const result = await Promise.race([settled, aborted]);
+    if (!result) return null;
+    return { kind: "image", image: result, release };
   } finally {
     clearTimeout(timeout);
     controller.abort();
+    cleanupAbort();
   }
 }
 
@@ -312,6 +413,7 @@ async function putAndServe(
   image: SourceImage,
   version: string,
   cacheable: boolean,
+  release: () => void,
 ): Promise<Response> {
   let committed = false;
   try {
@@ -323,10 +425,38 @@ async function putAndServe(
     committed = stored !== null;
   } catch {
     // Serve the fetched cover even if this cache fill cannot be persisted.
+  } finally {
+    release();
   }
   return new Response(image.bytes, {
     headers: assetHeaders(image.contentType, cacheable && committed),
   });
+}
+
+async function fillCoverResponse(
+  c: Context<HonoCtxEnv>,
+  sourceUrl: string,
+  targetKey: string,
+  version: string,
+  cacheable: boolean,
+): Promise<Response | null> {
+  const fetched = await fillCoverFromSource(
+    c,
+    sourceUrl,
+    targetKey,
+    version,
+    cacheable,
+  );
+  if (!fetched) return null;
+  if (fetched.kind === "stored") return fetched.response;
+  return putAndServe(
+    c,
+    targetKey,
+    fetched.image,
+    version,
+    cacheable,
+    fetched.release,
+  );
 }
 
 function requestedCoverVersion(c: Context<HonoCtxEnv>): string | null {
@@ -469,19 +599,19 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
     const objectVersion = obj.customMetadata?.coverVersion;
     if (requestedVersion && objectVersion !== requestedVersion) {
       const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
+      let attemptedSource: string | null = null;
       if (sourceUrl) {
         const currentVersion = boardGameCoverVersion(sourceUrl);
         if (currentVersion === requestedVersion) {
-          const image = await fetchSourceImage(sourceUrl);
-          if (image) {
-            return putAndServe(
-              c,
-              coverVersionStorageKey(c, gstoneId, requestedVersion),
-              image,
-              requestedVersion,
-              true,
-            );
-          }
+          attemptedSource = sourceUrl;
+          const response = await fillCoverResponse(
+            c,
+            sourceUrl,
+            coverVersionStorageKey(c, gstoneId, requestedVersion),
+            requestedVersion,
+            true,
+          );
+          if (response) return response;
         } else {
           const currentMirror = await serveCurrentVersionedMirror(
             c,
@@ -490,6 +620,21 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
           );
           if (currentMirror) return currentMirror;
         }
+      }
+      const historicalUrl = await historicalCoverSourceSafe(
+        c,
+        gstoneId,
+        requestedVersion,
+      );
+      if (historicalUrl && historicalUrl !== attemptedSource) {
+        const response = await fillCoverResponse(
+          c,
+          historicalUrl,
+          coverVersionStorageKey(c, gstoneId, requestedVersion),
+          requestedVersion,
+          true,
+        );
+        if (response) return response;
       }
       const recentMirror = await serveRecentVersionedMirror(c, gstoneId);
       if (recentMirror) return recentMirror;
@@ -504,6 +649,8 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   }
 
   const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
+  let currentAttempted = false;
+  let historicalAttempted = false;
   if (sourceUrl) {
     const version = boardGameCoverVersion(sourceUrl);
     if (!requestedVersion || requestedVersion !== version) {
@@ -514,18 +661,52 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
       );
       if (currentMirror) return currentMirror;
     }
-    const image = await fetchSourceImage(sourceUrl);
-    if (image) {
-      const targetKey = requestedVersion
-        ? coverVersionStorageKey(c, gstoneId, version)
-        : storageKey;
-      return putAndServe(
+    if (requestedVersion && requestedVersion !== version) {
+      const historicalUrl = await historicalCoverSourceSafe(
         c,
-        targetKey,
-        image,
-        version,
-        !requestedVersion || requestedVersion === version,
+        gstoneId,
+        requestedVersion,
       );
+      if (historicalUrl && historicalUrl !== sourceUrl) {
+        historicalAttempted = true;
+        const response = await fillCoverResponse(
+          c,
+          historicalUrl,
+          coverVersionStorageKey(c, gstoneId, requestedVersion),
+          requestedVersion,
+          true,
+        );
+        if (response) return response;
+      }
+    }
+    currentAttempted = true;
+    const targetKey = requestedVersion
+      ? coverVersionStorageKey(c, gstoneId, version)
+      : storageKey;
+    const response = await fillCoverResponse(
+      c,
+      sourceUrl,
+      targetKey,
+      version,
+      !requestedVersion || requestedVersion === version,
+    );
+    if (response) return response;
+  }
+  if (requestedVersion && !historicalAttempted) {
+    const historicalUrl = await historicalCoverSourceSafe(
+      c,
+      gstoneId,
+      requestedVersion,
+    );
+    if (historicalUrl && (!currentAttempted || historicalUrl !== sourceUrl)) {
+      const response = await fillCoverResponse(
+        c,
+        historicalUrl,
+        coverVersionStorageKey(c, gstoneId, requestedVersion),
+        requestedVersion,
+        true,
+      );
+      if (response) return response;
     }
   }
   const recentMirror = await serveRecentVersionedMirror(c, gstoneId);
