@@ -64,6 +64,10 @@ function coverVersionStorageKey(
   );
 }
 
+function coverVersionPrefix(c: Context<HonoCtxEnv>, gstoneId: number): string {
+  return coverStorageKey(c, `${VERSIONED_COVER_KEY_PREFIX}/${gstoneId}/`);
+}
+
 async function readLimitedBytes(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
@@ -319,6 +323,54 @@ async function serveMirrorAsset(
   return serveStoredAsset(obj, contentType, cacheable);
 }
 
+async function serveCurrentVersionedMirror(
+  c: Context<HonoCtxEnv>,
+  gstoneId: number,
+  version: string,
+): Promise<Response | null> {
+  const key = coverVersionStorageKey(c, gstoneId, version);
+  const obj = await c.env.R2.get(key);
+  if (!obj) return null;
+  if (obj.customMetadata?.coverVersion !== version) {
+    if (obj.body) await obj.body.cancel().catch(() => {});
+    return null;
+  }
+  return serveMirrorAsset(obj, key, false);
+}
+
+async function serveRecentVersionedMirror(
+  c: Context<HonoCtxEnv>,
+  gstoneId: number,
+): Promise<Response | null> {
+  try {
+    const listed = await c.env.R2.list({
+      prefix: coverVersionPrefix(c, gstoneId),
+      limit: 1000,
+    });
+    const candidates = [...listed.objects].sort((left, right) => {
+      const leftTime =
+        left.uploaded instanceof Date ? left.uploaded.getTime() : 0;
+      const rightTime =
+        right.uploaded instanceof Date ? right.uploaded.getTime() : 0;
+      return rightTime - leftTime;
+    });
+    for (const candidate of candidates) {
+      const obj = await c.env.R2.get(candidate.key);
+      if (!obj) continue;
+      const version = obj.customMetadata?.coverVersion;
+      if (!version || !BOARD_GAME_COVER_VERSION_PATTERN.test(version)) {
+        if (obj.body) await obj.body.cancel().catch(() => {});
+        continue;
+      }
+      const response = await serveMirrorAsset(obj, candidate.key, false);
+      if (response) return response;
+    }
+  } catch {
+    // A failed fallback lookup must not hide an existing base mirror.
+  }
+  return null;
+}
+
 /**
  * Serve R2 assets through the Worker at /cdn/* so Chinese users
  * can reach them via the Caddy proxy (same-origin, no CORS needed).
@@ -364,16 +416,26 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
     const objectVersion = obj.customMetadata?.coverVersion;
     if (requestedVersion && objectVersion !== requestedVersion) {
       const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
-      if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
-        const image = await fetchSourceImage(sourceUrl);
-        if (image) {
-          return putAndServe(
+      if (sourceUrl) {
+        const currentVersion = boardGameCoverVersion(sourceUrl);
+        if (currentVersion === requestedVersion) {
+          const image = await fetchSourceImage(sourceUrl);
+          if (image) {
+            return putAndServe(
+              c,
+              coverVersionStorageKey(c, gstoneId, requestedVersion),
+              image,
+              requestedVersion,
+              true,
+            );
+          }
+        } else {
+          const currentMirror = await serveCurrentVersionedMirror(
             c,
-            coverVersionStorageKey(c, gstoneId, requestedVersion),
-            image,
-            requestedVersion,
-            true,
+            gstoneId,
+            currentVersion,
           );
+          if (currentMirror) return currentMirror;
         }
       }
     }
@@ -388,9 +450,17 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
 
   const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
   if (sourceUrl) {
+    const version = boardGameCoverVersion(sourceUrl);
+    if (!requestedVersion || requestedVersion !== version) {
+      const currentMirror = await serveCurrentVersionedMirror(
+        c,
+        gstoneId,
+        version,
+      );
+      if (currentMirror) return currentMirror;
+    }
     const image = await fetchSourceImage(sourceUrl);
     if (image) {
-      const version = boardGameCoverVersion(sourceUrl);
       const targetKey = requestedVersion
         ? coverVersionStorageKey(c, gstoneId, version)
         : storageKey;
@@ -403,6 +473,8 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
       );
     }
   }
+  const recentMirror = await serveRecentVersionedMirror(c, gstoneId);
+  if (recentMirror) return recentMirror;
   return c.text("Not found", 404);
 }
 

@@ -3,7 +3,10 @@ import { Animation, Image, ImageType } from "imagescript";
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_BIT_DEPTHS = new Set([1, 2, 4, 8, 16]);
 const PNG_COLOR_TYPES = new Set([0, 2, 3, 4, 6]);
-const MAX_DECODABLE_PIXELS = 16_000_000;
+// Worst-case 16-bit RGBA PNG decoding holds roughly 12 bytes per pixel.
+// Keep one decode near 48 MiB and serialize decodes so concurrent cold
+// misses cannot multiply the Worker's peak memory.
+const MAX_DECODABLE_PIXELS = 4_000_000;
 const IMAGE_SCRIPT_FORMATS = {
   "image/jpeg": "jpeg",
   "image/png": "png",
@@ -11,6 +14,21 @@ const IMAGE_SCRIPT_FORMATS = {
 } as const;
 
 let crcTable: Uint32Array | null = null;
+let decodeTail: Promise<void> = Promise.resolve();
+
+async function runDecodeExclusive<T>(task: () => Promise<T>): Promise<T> {
+  const previous = decodeTail;
+  let release = () => {};
+  decodeTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
 
 function getCrcTable(): Uint32Array {
   if (crcTable) return crcTable;
@@ -412,12 +430,13 @@ export async function detectDecodableBitmapType(
   try {
     const bytes = new Uint8Array(source);
     const info = ImageType.info(bytes);
+    const frames = Math.max(1, info?.frameCount ?? 1);
     if (
       !info ||
       info.format !== IMAGE_SCRIPT_FORMATS[detected] ||
       !info.width ||
       !info.height ||
-      info.width * info.height > MAX_DECODABLE_PIXELS
+      info.width * info.height * frames > MAX_DECODABLE_PIXELS
     )
       return null;
     const options = {
@@ -425,11 +444,13 @@ export async function detectDecodableBitmapType(
       applyOrientation: false,
       applyColorProfile: false,
     };
-    if (info.frameCount > 1) {
-      await Animation.decode(bytes, options);
-    } else {
-      await Image.decode(bytes, options);
-    }
+    await runDecodeExclusive(async () => {
+      if (info.frameCount > 1) {
+        await Animation.decode(bytes, options);
+      } else {
+        await Image.decode(bytes, options);
+      }
+    });
     return detected;
   } catch {
     return null;

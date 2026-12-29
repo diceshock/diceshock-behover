@@ -15,6 +15,7 @@ import {
   incompleteOneByteIdatPng,
   incompletePalettePng,
   incompleteVp8lWithOneByte,
+  oversized16BitRgbaPng,
 } from "../fixtures/bitmapImages";
 
 function bufferOf(bytes: number[]): ArrayBuffer {
@@ -120,5 +121,11 @@ describe("detectCompleteBitmapType", () => {
       expect(detectCompleteBitmapType(buffer)).toBe(sample.structuralType);
       await expect(detectDecodableBitmapType(buffer)).resolves.toBeNull();
     }
+  });
+
+  it("rejects a 16-bit oversized image before decoding pixels", async () => {
+    const buffer = bufferOf(oversized16BitRgbaPng);
+    expect(detectCompleteBitmapType(buffer)).toBe("image/png");
+    await expect(detectDecodableBitmapType(buffer)).resolves.toBeNull();
   });
 });

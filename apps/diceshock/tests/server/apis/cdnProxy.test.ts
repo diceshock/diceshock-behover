@@ -16,6 +16,7 @@ import {
   incompleteOneByteIdatPng,
   incompletePalettePng,
   incompleteVp8lWithOneByte,
+  oversized16BitRgbaPng,
 } from "../fixtures/bitmapImages";
 
 const sourceCover =
@@ -34,6 +35,7 @@ const invalidBitmapSamples = [
   { contentType: "image/jpeg", bytes: incompleteJpegNoHuffman },
   { contentType: "image/png", bytes: incompleteOneByteIdatPng },
   { contentType: "image/png", bytes: incompletePalettePng },
+  { contentType: "image/png", bytes: oversized16BitRgbaPng },
   { contentType: "image/webp", bytes: incompleteVp8lWithOneByte },
   ...Object.values(incompleteHeaderOnlyWebps).map((bytes) => ({
     contentType: "image/webp",
@@ -79,6 +81,7 @@ function createContext(
     etag: "new-etag",
     httpEtag: '"new-etag"',
   });
+  const list = vi.fn().mockResolvedValue({ objects: [] });
   const text = vi.fn(
     (body: string, status: number) => new Response(body, { status }),
   );
@@ -97,7 +100,7 @@ function createContext(
     env: {
       AUTH_URL: authUrl,
       DB: { prepare },
-      R2: { get, put },
+      R2: { get, put, list },
     },
     text,
   };
@@ -108,6 +111,7 @@ function createContext(
     all,
     get,
     put,
+    list,
     text,
     baseKey,
     versionKey,
@@ -146,13 +150,14 @@ function createSqliteContext(
     etag: "new-etag",
     httpEtag: '"new-etag"',
   });
+  const list = vi.fn().mockResolvedValue({ objects: [] });
   const url = new URL("http://example.test/cdn/gstone-images/645.jpg");
   const context = {
     req: { path: "/cdn/gstone-images/645.jpg", url: url.toString() },
     env: {
       AUTH_URL: authUrl,
       DB: { prepare },
-      R2: { get, put },
+      R2: { get, put, list },
     },
     text: vi.fn(
       (body: string, status: number) => new Response(body, { status }),
@@ -164,6 +169,7 @@ function createSqliteContext(
     prepare,
     get,
     put,
+    list,
   };
 }
 
@@ -192,10 +198,16 @@ function storedObject(
   };
 }
 
-type FakeStoredCover = { bytes: number[]; version: string; etag: string };
+type FakeStoredCover = {
+  bytes: number[];
+  version: string;
+  etag: string;
+  uploaded?: Date;
+};
 
 function createConditionalR2(initial: Record<string, FakeStoredCover> = {}) {
   const stored = new Map(Object.entries(initial));
+  const baseTime = Date.now();
   let sequence = 0;
   const get = vi.fn(async (key: string) => {
     const item = stored.get(key);
@@ -230,13 +242,29 @@ function createConditionalR2(initial: Record<string, FakeStoredCover> = {}) {
         bytes: Array.from(new Uint8Array(body)),
         version: options.customMetadata?.coverVersion ?? "",
         etag,
+        uploaded: new Date(baseTime + sequence * 1000),
       });
       return { etag, httpEtag: `"${etag}"` };
+    },
+  );
+  const list = vi.fn(
+    async (options: { prefix?: string; limit?: number } = {}) => {
+      const prefix = options.prefix ?? "";
+      const objects = [...stored.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .slice(0, options.limit ?? 1000)
+        .map(([key, item]) => ({
+          key,
+          uploaded: item.uploaded ?? new Date(0),
+          etag: item.etag,
+        }));
+      return { objects };
     },
   );
   return {
     get,
     put,
+    list,
     current: (key: string) => stored.get(key),
     has: (key: string) => stored.has(key),
   };
@@ -672,6 +700,98 @@ describe("cdnProxy gstone cover mirror", () => {
       onlyIf?: Headers;
     };
     expect(oldPutOptions.onlyIf?.get("If-None-Match")).toBe("*");
+  });
+
+  it("reuses the current versioned mirror for a stale requested version", async () => {
+    const newerSource =
+      "https://oss.gstonegames.com/static/image/gameimgZh/202104/newer.jpg";
+    const newerVersion = boardGameCoverVersion(newerSource);
+    const newerKey = `gstone-images/versions/645/${newerVersion}.jpg`;
+    const r2 = createConditionalR2({
+      [newerKey]: {
+        bytes: [1],
+        version: newerVersion,
+        etag: "cached",
+        uploaded: new Date(),
+      },
+    });
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: newerSource }) },
+      "deadbeef",
+    );
+    mocks.get.mockImplementation(r2.get);
+    mocks.put.mockImplementation(r2.put);
+    mocks.list.mockImplementation(r2.list);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(new Uint8Array([1]).buffer);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the latest versioned mirror when a refresh fails, then retries", async () => {
+    const newerSource =
+      "https://oss.gstonegames.com/static/image/gameimgZh/202104/newer.jpg";
+    const newerVersion = boardGameCoverVersion(newerSource);
+    let currentSource = sourceCover;
+    let newerAvailable = false;
+    const fetchMock = vi.fn(async (sourceUrl: string) => {
+      if (sourceUrl === sourceCover) return imageResponse(jpegBytes);
+      if (sourceUrl === newerSource) {
+        return newerAvailable
+          ? imageResponse(pngBytes, "image/png")
+          : new Response("unavailable", { status: 503 });
+      }
+      throw new Error(`unexpected source ${sourceUrl}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const r2 = createConditionalR2();
+    const contextFor = (version: string) => {
+      const mocks = createContext(
+        { active: coverRow({ sch_cover_url: sourceCover }) },
+        version,
+      );
+      mocks.all.mockReset().mockImplementation(async () => ({
+        results: coverRows({ sch_cover_url: currentSource }),
+      }));
+      mocks.get.mockImplementation(r2.get);
+      mocks.put.mockImplementation(r2.put);
+      mocks.list.mockImplementation(r2.list);
+      return mocks;
+    };
+    const oldContext = contextFor(sourceVersion);
+    const newerContext = contextFor(newerVersion);
+    const oldKey = oldContext.versionKey;
+    const newerKey = newerContext.versionKey;
+    if (!oldKey || !newerKey) throw new Error("version key missing");
+
+    const first = await cdnProxy(oldContext.context);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toContain("max-age=31536000");
+    expect(r2.current(oldKey)?.version).toBe(sourceVersion);
+
+    currentSource = newerSource;
+    const failed = await cdnProxy(newerContext.context);
+    expect(failed.status).toBe(200);
+    expect(failed.headers.get("cache-control")).toBe("no-store");
+    expect(await failed.arrayBuffer()).toEqual(
+      new Uint8Array(jpegBytes).buffer,
+    );
+    expect(r2.current(newerKey)).toBeUndefined();
+    expect(r2.current(oldKey)?.version).toBe(sourceVersion);
+
+    newerAvailable = true;
+    const retry = await cdnProxy(newerContext.context);
+    expect(retry.status).toBe(200);
+    expect(retry.headers.get("cache-control")).toContain("max-age=31536000");
+    expect(await retry.arrayBuffer()).toEqual(new Uint8Array(pngBytes).buffer);
+    expect(r2.current(newerKey)?.version).toBe(newerVersion);
+    expect(r2.current(oldKey)?.version).toBe(sourceVersion);
   });
 
   it("falls back to the most recent historical row when no active row has a cover", async () => {

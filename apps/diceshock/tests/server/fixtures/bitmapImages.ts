@@ -117,6 +117,9 @@ export const completePalettePng = decode(
 export const incompleteOneByteIdatPng = decode(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAAUlEQVR4duaE5gAAAABJRU5ErkJggg==",
 );
+export const oversized16BitRgbaPng = decode(
+  "iVBORw0KGgoAAAANSUhEUgAAD6AAAA+gEAYAAAC+7z9BAAAAAUlEQVR4duaE5gAAAABJRU5ErkJggg==",
+);
 
 export const completeImageBytes = {
   "image/jpeg": completeJpeg,
