@@ -1,5 +1,6 @@
 const GSTONE_IMAGE_HOST = "oss.gstonegames.com";
 const GSTONE_MIRROR_PREFIX = "/cdn/gstone-images/";
+const PRODUCTION_CDN_HOST = "diceshock.com";
 
 type CoverContent = {
   sch_cover_url?: unknown;
@@ -49,6 +50,30 @@ export function boardGameCoverOrigin(value: unknown): string {
   }
 }
 
+function trustedCdnUrl(raw: string, origin: unknown): string | null {
+  const originBase = boardGameCoverOrigin(origin);
+  if (raw.startsWith("/cdn/")) {
+    try {
+      const url = new URL(raw, "https://cdn.invalid");
+      if (!url.pathname.startsWith("/cdn/")) return null;
+      return `${originBase}${url.pathname}${url.search}`;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || !url.pathname.startsWith("/cdn/"))
+      return null;
+    const trustedHosts = new Set([PRODUCTION_CDN_HOST]);
+    if (originBase) trustedHosts.add(new URL(originBase).host);
+    if (!trustedHosts.has(url.host)) return null;
+    return `${originBase || url.origin}${url.pathname}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The scraped gstone covers were mirrored to R2 under gstone-images/<id>.jpg.
  * Resolve them through our Worker's /cdn route so WeChat does not depend on
@@ -61,18 +86,26 @@ export function boardGameCoverUrl(
   gstoneId?: unknown,
   origin?: unknown,
 ): string | null {
+  const source = boardGameContentCoverUrl(content);
   if (
     typeof gstoneId === "number" &&
     Number.isSafeInteger(gstoneId) &&
     gstoneId > 0
   ) {
-    const source = boardGameContentCoverUrl(content);
+    if (source) {
+      const existingCdn = trustedCdnUrl(source, origin);
+      if (existingCdn) return existingCdn;
+    }
     const version = source ? boardGameCoverVersion(source) : "";
     const path = `${GSTONE_MIRROR_PREFIX}${gstoneId}.jpg${version ? `?v=${version}` : ""}`;
     const base = boardGameCoverOrigin(origin);
     return base ? `${base}${path}` : path;
   }
-  return boardGameContentCoverUrl(content);
+  if (source) {
+    const existingCdn = trustedCdnUrl(source, origin);
+    if (existingCdn) return existingCdn;
+  }
+  return source;
 }
 
 /**

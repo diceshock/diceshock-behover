@@ -77,6 +77,51 @@ describe("boardGameCoverUrl", () => {
     expect(boardGameCoverOrigin("http://localhost:8787")).toBe("");
   });
 
+  it("preserves existing trusted R2/CDN cover paths", () => {
+    const existing = "https://diceshock.com/cdn/covers/board.jpg?v=2";
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: existing },
+        645,
+        "https://diceshock.com",
+      ),
+    ).toBe(existing);
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: existing },
+        645,
+        "https://diceshock-behover-preview.hndppt.workers.dev",
+      ),
+    ).toBe(
+      "https://diceshock-behover-preview.hndppt.workers.dev/cdn/covers/board.jpg?v=2",
+    );
+    expect(boardGameCoverUrl({ sch_cover_url: existing }, 645)).toBe(existing);
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: "/cdn/covers/board.jpg?v=2" },
+        645,
+        "https://diceshock.com",
+      ),
+    ).toBe("https://diceshock.com/cdn/covers/board.jpg?v=2");
+    expect(
+      boardGameCoverUrl({ sch_cover_url: "/cdn/covers/board.jpg?v=2" }, 645),
+    ).toBe("/cdn/covers/board.jpg?v=2");
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: existing },
+        null,
+        "https://diceshock.com",
+      ),
+    ).toBe(existing);
+  });
+
+  it("does not preserve an untrusted CDN-looking host", () => {
+    const untrusted = "https://evil.test/cdn/covers/board.jpg";
+    expect(boardGameCoverUrl({ sch_cover_url: untrusted }, 645)).toBe(
+      `/cdn/gstone-images/645.jpg?v=${boardGameCoverVersion(untrusted)}`,
+    );
+  });
+
   it("changes the mirror version when the source URL changes", () => {
     expect(boardGameCoverVersion(schCover)).not.toBe(
       boardGameCoverVersion(`${schCover}?v=2`),
