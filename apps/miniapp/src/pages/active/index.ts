@@ -118,6 +118,16 @@ definePage({
       url: `/pages/game/index?id=${encodeURIComponent(gameId)}`,
     });
   },
+  onGameCoverError() {
+    const active = this.data.active;
+    if (!active?.boardGame) return;
+    this.setData({
+      active: {
+        ...active,
+        boardGame: { ...active.boardGame, coverUrl: "" },
+      },
+    });
+  },
   edit() {
     wx.navigateTo({
       url: `/pages/active-edit/index?id=${encodeURIComponent(this.activeId)}`,

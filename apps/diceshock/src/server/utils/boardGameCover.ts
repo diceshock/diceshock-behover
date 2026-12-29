@@ -6,6 +6,8 @@ type CoverContent = {
   eng_cover_url?: unknown;
 };
 
+export const BOARD_GAME_COVER_VERSION_PATTERN = /^[0-9a-f]{8}$/;
+
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
@@ -15,6 +17,16 @@ export function boardGameContentCoverUrl(content: unknown): string | null {
   if (!content || typeof content !== "object") return null;
   const col = content as CoverContent;
   return nonEmptyString(col.sch_cover_url) ?? nonEmptyString(col.eng_cover_url);
+}
+
+/** Stable cache version for a source cover URL; changes when the source changes. */
+export function boardGameCoverVersion(sourceUrl: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < sourceUrl.length; index += 1) {
+    hash ^= sourceUrl.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 /**
@@ -30,8 +42,11 @@ export function boardGameCoverUrl(
     typeof gstoneId === "number" &&
     Number.isSafeInteger(gstoneId) &&
     gstoneId > 0
-  )
-    return `${GSTONE_MIRROR_PREFIX}${gstoneId}.jpg`;
+  ) {
+    const source = boardGameContentCoverUrl(content);
+    const version = source ? boardGameCoverVersion(source) : "";
+    return `${GSTONE_MIRROR_PREFIX}${gstoneId}.jpg${version ? `?v=${version}` : ""}`;
+  }
   return boardGameContentCoverUrl(content);
 }
 

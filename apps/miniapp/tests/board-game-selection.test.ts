@@ -64,6 +64,8 @@ type ActivePage = {
   onShow: () => void;
   onUnload: () => void;
   chooseGame: () => void;
+  onGameCoverError: () => void;
+  setData: (patch: Record<string, unknown>) => void;
   field: (e: {
     detail: { value: string };
     currentTarget: { dataset: { key: string } };
@@ -1596,4 +1598,17 @@ describe("pending board game selection ownership", () => {
     await vi.waitFor(() => expect(boardNames(games)).toEqual(["refresh-0"]));
     games.onUnload();
   });
+});
+
+it("clears the board-game cover after an image error without clearing the game", async () => {
+  const active = await loadActivePage();
+  active.setData({
+    boardGameName: "卡坦岛",
+    boardGameCover: "https://example.test/cdn/gstone-images/645.jpg",
+  });
+
+  active.onGameCoverError();
+
+  expect(active.data.boardGameName).toBe("卡坦岛");
+  expect(active.data.boardGameCover).toBe("");
 });

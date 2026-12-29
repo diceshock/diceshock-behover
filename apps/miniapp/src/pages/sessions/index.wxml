@@ -82,7 +82,7 @@
         </view>
         <button wx:for="{{day.cards}}" wx:key="id" class="session-card" bindtap="openCard" data-id="{{item.id}}" data-kind="{{item.kind}}">
           <view class="session-cover {{item.cover ? '' : 'is-fallback'}}">
-            <image wx:if="{{item.cover}}" class="session-cover-img" src="{{item.cover}}" mode="aspectFill" lazy-load/>
+            <image wx:if="{{item.cover}}" class="session-cover-img" src="{{item.cover}}" mode="aspectFill" lazy-load data-id="{{item.id}}" binderror="onFeedCoverError"/>
             <text wx:else class="session-cover-mark">{{item.systemShort}}</text>
           </view>
           <view class="session-body">

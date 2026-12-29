@@ -17,7 +17,7 @@
     </view>
 
     <view wx:if="{{active.boardGame}}" class="panel game-link" bindtap="openGame" role="button" aria-label="查看桌游">
-      <image wx:if="{{active.boardGame.coverUrl}}" class="game-picked-cover" src="{{active.boardGame.coverUrl}}" mode="aspectFill"/>
+      <image wx:if="{{active.boardGame.coverUrl}}" class="game-picked-cover" src="{{active.boardGame.coverUrl}}" mode="aspectFill" binderror="onGameCoverError"/>
       <view class="game-picked-name">{{active.boardGame.schName}}</view>
       <text class="muted">桌游库 ›</text>
     </view>

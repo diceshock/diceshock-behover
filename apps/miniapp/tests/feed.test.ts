@@ -4,7 +4,12 @@
  * (P1-01), and the cards must count seats without watchers (P2-06).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ActiveItem, buildFeed, dateTabFilters } from "../src/utils/feed";
+import {
+  type ActiveItem,
+  buildFeed,
+  clearFeedCover,
+  dateTabFilters,
+} from "../src/utils/feed";
 
 vi.hoisted(() => {
   Object.assign(globalThis, {
@@ -134,5 +139,30 @@ describe("active card seats", () => {
       }),
     );
     expect(card?.cover).toBe("https://example.test/cdn/gstone-images/645.jpg");
+  });
+
+  it("10 | clears a failed cover immutably so the card can fall back", () => {
+    const feed = buildFeed({
+      sessionCards: [],
+      actives: [
+        activeItem({
+          boardGame: {
+            schName: "卡坦岛",
+            coverUrl: "/cdn/gstone-images/645.jpg",
+          },
+        }),
+      ],
+      storeNames: new Map([["s1", "光谷"]]),
+      branch: "",
+      dateTab: "",
+      kind: "board",
+    });
+    const cleared = clearFeedCover(feed, "a1");
+    expect(cleared).not.toBe(feed);
+    expect(cleared[0]?.cards[0]?.cover).toBe("");
+    expect(feed[0]?.cards[0]?.cover).toBe(
+      "https://example.test/cdn/gstone-images/645.jpg",
+    );
+    expect(clearFeedCover(cleared, "a1")).toBe(cleared);
   });
 });

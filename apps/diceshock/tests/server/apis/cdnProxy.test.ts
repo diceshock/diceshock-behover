@@ -1,10 +1,12 @@
 import type { Context } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdnProxy } from "@/server/apis/cdnProxy";
+import { boardGameCoverVersion } from "@/server/utils/boardGameCover";
 import type { HonoCtxEnv } from "@/shared/types";
 
 const sourceCover =
   "https://oss.gstonegames.com/static/image/gameimgZh/202104/c_2382709149161_77c61c62.jpg";
+const sourceVersion = boardGameCoverVersion(sourceCover);
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 
 type CoverRow = { content: string } | null;
@@ -15,6 +17,7 @@ function coverRow(content: unknown): CoverRow {
 
 function createContext(
   rows: { active?: CoverRow; historical?: CoverRow } = {},
+  version?: string,
 ) {
   const first = vi
     .fn()
@@ -27,8 +30,10 @@ function createContext(
   const text = vi.fn(
     (body: string, status: number) => new Response(body, { status }),
   );
+  const url = new URL("http://example.test/cdn/gstone-images/645.jpg");
+  if (version) url.searchParams.set("v", version);
   const context = {
-    req: { path: "/cdn/gstone-images/645.jpg" },
+    req: { path: "/cdn/gstone-images/645.jpg", url: url.toString() },
     env: {
       DB: { prepare },
       R2: { get, put },
@@ -46,6 +51,15 @@ function createContext(
   };
 }
 
+function streamOf(bytes: number[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(bytes));
+      controller.close();
+    },
+  });
+}
+
 function imageResponse(
   bytes: number[] = [1, 2, 3],
   headers: Record<string, string> = {},
@@ -58,18 +72,13 @@ function imageResponse(
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("cdnProxy gstone cover fallback", () => {
-  it("serves an existing R2 mirror without querying D1 or the source", async () => {
-    const mocks = createContext();
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new Uint8Array([9, 8]));
-        controller.close();
-      },
-    });
+describe("cdnProxy gstone cover mirror", () => {
+  it("serves a versioned R2 mirror without querying D1 or the source", async () => {
+    const mocks = createContext({}, sourceVersion);
     mocks.get.mockResolvedValueOnce({
-      body,
+      body: streamOf([9, 8]),
       httpMetadata: { contentType: "image/webp" },
+      customMetadata: { coverVersion: sourceVersion },
     });
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -87,10 +96,79 @@ describe("cdnProxy gstone cover fallback", () => {
     expect(mocks.put).not.toHaveBeenCalled();
   });
 
-  it("fetches an unmirrored active cover, stores it in R2 and returns the image", async () => {
-    const mocks = createContext({
-      active: coverRow({ sch_cover_url: sourceCover }),
+  it("keeps serving an existing legacy mirror for unversioned requests", async () => {
+    const mocks = createContext();
+    mocks.get.mockResolvedValueOnce({
+      body: streamOf([9, 8]),
+      httpMetadata: { contentType: "image/jpeg" },
     });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(await response.arrayBuffer()).toEqual(
+      new Uint8Array([9, 8]).buffer,
+    );
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a legacy mirror when the current source version is requested", async () => {
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      sourceVersion,
+    );
+    mocks.get.mockResolvedValueOnce({
+      body: streamOf([9]),
+      httpMetadata: { contentType: "image/jpeg" },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(imageResponse([4, 5, 6]));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(await response.arrayBuffer()).toEqual(
+      new Uint8Array([4, 5, 6]).buffer,
+    );
+    expect(fetchMock).toHaveBeenCalledWith(sourceCover, {
+      redirect: "manual",
+    });
+    expect(mocks.put).toHaveBeenCalledWith(
+      "gstone-images/645.jpg",
+      expect.any(ArrayBuffer),
+      {
+        httpMetadata: { contentType: "image/jpeg" },
+        customMetadata: { coverVersion: sourceVersion },
+      },
+    );
+  });
+
+  it("does not refresh a legacy mirror for a version that is not current", async () => {
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      "deadbeef",
+    );
+    mocks.get.mockResolvedValueOnce({
+      body: streamOf([9]),
+      httpMetadata: { contentType: "image/jpeg" },
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(await response.arrayBuffer()).toEqual(new Uint8Array([9]).buffer);
+    expect(mocks.prepare).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
+  it("fetches an unmirrored active cover, stores its version and returns the image", async () => {
+    const mocks = createContext({ active: coverRow({ sch_cover_url: sourceCover }) });
     const fetchMock = vi.fn().mockResolvedValue(imageResponse());
     vi.stubGlobal("fetch", fetchMock);
 
@@ -102,11 +180,16 @@ describe("cdnProxy gstone cover fallback", () => {
     expect(await response.arrayBuffer()).toEqual(
       new Uint8Array([1, 2, 3]).buffer,
     );
-    expect(fetchMock).toHaveBeenCalledWith(sourceCover, { redirect: "error" });
+    expect(fetchMock).toHaveBeenCalledWith(sourceCover, {
+      redirect: "manual",
+    });
     expect(mocks.put).toHaveBeenCalledWith(
       "gstone-images/645.jpg",
       expect.any(ArrayBuffer),
-      { httpMetadata: { contentType: "image/jpeg" } },
+      {
+        httpMetadata: { contentType: "image/jpeg" },
+        customMetadata: { coverVersion: sourceVersion },
+      },
     );
     expect(mocks.prepare).toHaveBeenCalledTimes(1);
   });
@@ -122,7 +205,9 @@ describe("cdnProxy gstone cover fallback", () => {
     const response = await cdnProxy(mocks.context);
 
     expect(response.status).toBe(200);
-    expect(fetchMock).toHaveBeenCalledWith(sourceCover, { redirect: "error" });
+    expect(fetchMock).toHaveBeenCalledWith(sourceCover, {
+      redirect: "manual",
+    });
     expect(mocks.prepare).toHaveBeenCalledTimes(2);
     expect(String(mocks.prepare.mock.calls[0]?.[0])).toContain("removeDate = 0");
     expect(String(mocks.prepare.mock.calls[1]?.[0])).toContain("removeDate > 0");
@@ -148,19 +233,36 @@ describe("cdnProxy gstone cover fallback", () => {
     expect(mocks.put).not.toHaveBeenCalled();
   });
 
-  it("does not follow redirects while fetching the source image", async () => {
+  it("refuses a 302 source redirect without following or caching it", async () => {
     const mocks = createContext({
       active: coverRow({ sch_cover_url: sourceCover }),
     });
-    const fetchMock = vi
-      .fn()
-      .mockRejectedValue(new TypeError("redirects are not allowed"));
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.test/cover.jpg" },
+      }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const response = await cdnProxy(mocks.context);
 
     expect(response.status).toBe(404);
-    expect(fetchMock).toHaveBeenCalledWith(sourceCover, { redirect: "error" });
+    expect(fetchMock).toHaveBeenCalledWith(sourceCover, {
+      redirect: "manual",
+    });
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when the source request fails", async () => {
+    const mocks = createContext({
+      active: coverRow({ sch_cover_url: sourceCover }),
+    });
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(404);
     expect(mocks.put).not.toHaveBeenCalled();
   });
 

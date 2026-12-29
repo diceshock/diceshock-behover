@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   boardGameContentCoverUrl,
   boardGameCoverUrl,
+  boardGameCoverVersion,
   boardGameSourceCoverUrl,
 } from "@/server/utils/boardGameCover";
 
@@ -17,13 +18,25 @@ describe("boardGameCoverUrl", () => {
         { sch_cover_url: schCover, eng_cover_url: engCover },
         645,
       ),
-    ).toBe("/cdn/gstone-images/645.jpg");
+    ).toBe(`/cdn/gstone-images/645.jpg?v=${boardGameCoverVersion(schCover)}`);
   });
 
   it("uses the mirror even when only an English cover exists", () => {
     expect(boardGameCoverUrl({ eng_cover_url: engCover }, 47852)).toBe(
-      "/cdn/gstone-images/47852.jpg",
+      `/cdn/gstone-images/47852.jpg?v=${boardGameCoverVersion(engCover)}`,
     );
+  });
+
+  it("returns an unversioned mirror path when the row has no source cover", () => {
+    expect(boardGameCoverUrl({}, 645)).toBe("/cdn/gstone-images/645.jpg");
+    expect(boardGameCoverUrl(null, 645)).toBe("/cdn/gstone-images/645.jpg");
+  });
+
+  it("changes the mirror version when the source URL changes", () => {
+    expect(boardGameCoverVersion(schCover)).not.toBe(
+      boardGameCoverVersion(`${schCover}?v=2`),
+    );
+    expect(boardGameCoverVersion(schCover)).toMatch(/^[0-9a-f]{8}$/);
   });
 
   it("falls back to the original content cover when there is no gstone id", () => {

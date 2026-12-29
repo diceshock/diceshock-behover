@@ -1,6 +1,10 @@
 import type { Context } from "hono";
 import type { HonoCtxEnv } from "@/shared/types";
-import { boardGameSourceCoverUrl } from "../utils/boardGameCover";
+import {
+  BOARD_GAME_COVER_VERSION_PATTERN,
+  boardGameCoverVersion,
+  boardGameSourceCoverUrl,
+} from "../utils/boardGameCover";
 
 const GSTONE_MIRROR_KEY = /^gstone-images\/([1-9]\d{0,9})\.jpg$/;
 const MAX_GSTONE_COVER_BYTES = 10 * 1024 * 1024;
@@ -76,26 +80,35 @@ async function coverContent(
   }
 }
 
-async function cacheMissingGstoneCover(
+async function currentCoverSource(
   c: Context<HonoCtxEnv>,
-  key: string,
   gstoneId: number,
-): Promise<Response | null> {
+): Promise<string | null> {
   // Prefer the current row, but keep historical activities/details working
   // when their older, removed board-game row has no R2 mirror yet.
-  const sourceUrl =
-    boardGameSourceCoverUrl(
-      await coverContent(c, ACTIVE_COVER_CONTENT_SQL, gstoneId),
-    ) ??
-    boardGameSourceCoverUrl(
-      await coverContent(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
-    );
-  if (!sourceUrl) return null;
+  const activeSource = boardGameSourceCoverUrl(
+    await coverContent(c, ACTIVE_COVER_CONTENT_SQL, gstoneId),
+  );
+  if (activeSource) return activeSource;
+  return boardGameSourceCoverUrl(
+    await coverContent(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
+  );
+}
 
+type SourceImage = { bytes: ArrayBuffer; contentType: string };
+
+async function fetchSourceImage(
+  sourceUrl: string,
+): Promise<SourceImage | null> {
   let upstream: Response;
   try {
-    upstream = await fetch(sourceUrl, { redirect: "error" });
+    // workerd only supports "follow" and "manual" for redirect mode.
+    upstream = await fetch(sourceUrl, { redirect: "manual" });
   } catch {
+    return null;
+  }
+  if (upstream.status >= 300 && upstream.status < 400) {
+    if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
   if (!upstream.ok) return null;
@@ -113,12 +126,35 @@ async function cacheMissingGstoneCover(
   }
   const bytes = await readLimitedBytes(upstream.body, MAX_GSTONE_COVER_BYTES);
   if (!bytes) return null;
+  return { bytes, contentType };
+}
+
+async function putAndServe(
+  c: Context<HonoCtxEnv>,
+  key: string,
+  image: SourceImage,
+  version: string,
+): Promise<Response> {
   try {
-    await c.env.R2.put(key, bytes, { httpMetadata: { contentType } });
+    await c.env.R2.put(key, image.bytes, {
+      httpMetadata: { contentType: image.contentType },
+      customMetadata: { coverVersion: version },
+    });
   } catch {
     // Serve the fetched cover even if this cache fill cannot be persisted.
   }
-  return new Response(bytes, { headers: assetHeaders(contentType) });
+  return new Response(image.bytes, {
+    headers: assetHeaders(image.contentType),
+  });
+}
+
+function requestedCoverVersion(c: Context<HonoCtxEnv>): string | null {
+  try {
+    const value = new URL(c.req.url).searchParams.get("v");
+    return value && BOARD_GAME_COVER_VERSION_PATTERN.test(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -130,23 +166,41 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   if (!key) return c.text("Not found", 404);
 
   const obj = await c.env.R2.get(key);
-  if (!obj) {
-    const mirror = GSTONE_MIRROR_KEY.exec(key);
-    if (mirror) {
-      const filled = await cacheMissingGstoneCover(c, key, Number(mirror[1]));
-      if (filled) return filled;
+  const mirror = GSTONE_MIRROR_KEY.exec(key);
+  if (obj) {
+    const requestedVersion = requestedCoverVersion(c);
+    if (
+      mirror &&
+      requestedVersion &&
+      obj.customMetadata?.coverVersion !== requestedVersion
+    ) {
+      const sourceUrl = await currentCoverSource(c, Number(mirror[1]));
+      if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
+        const image = await fetchSourceImage(sourceUrl);
+        if (image) {
+          return putAndServe(c, key, image, requestedVersion);
+        }
+      }
     }
-    return c.text("Not found", 404);
+
+    const contentType = obj.httpMetadata?.contentType || guessContentType(key);
+    const headers = assetHeaders(contentType);
+    if (obj.httpMetadata?.contentEncoding) {
+      headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
+    }
+    return new Response(obj.body, { headers });
   }
 
-  const ct = obj.httpMetadata?.contentType || guessContentType(key);
-  const headers = assetHeaders(ct);
-
-  if (obj.httpMetadata?.contentEncoding) {
-    headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
+  if (mirror) {
+    const sourceUrl = await currentCoverSource(c, Number(mirror[1]));
+    if (sourceUrl) {
+      const image = await fetchSourceImage(sourceUrl);
+      if (image) {
+        return putAndServe(c, key, image, boardGameCoverVersion(sourceUrl));
+      }
+    }
   }
-
-  return new Response(obj.body, { headers });
+  return c.text("Not found", 404);
 }
 
 function guessContentType(key: string): string {

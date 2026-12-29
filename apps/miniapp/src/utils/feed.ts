@@ -140,6 +140,20 @@ function activeCard(
   };
 }
 
+/** Drop a cover that failed to load so the card falls back to its text mark. */
+export function clearFeedCover(feed: FeedGroup[], id: string): FeedGroup[] {
+  let changed = false;
+  const next = feed.map((group) => ({
+    ...group,
+    cards: group.cards.map((card) => {
+      if (card.id !== id || !card.cover) return card;
+      changed = true;
+      return { ...card, cover: "" };
+    }),
+  }));
+  return changed ? next : feed;
+}
+
 /** Merge TRPG sessions and board-game actives into one date-grouped feed. */
 export function buildFeed(options: {
   sessionCards: BoardCard[];

@@ -37,7 +37,7 @@
     <view wx:if="{{kind === 'board'}}">
       <view class="label">桌游</view>
       <view wx:if="{{boardGameName}}" class="game-picked">
-        <image wx:if="{{boardGameCover}}" class="game-picked-cover" src="{{boardGameCover}}" mode="aspectFill"/>
+        <image wx:if="{{boardGameCover}}" class="game-picked-cover" src="{{boardGameCover}}" mode="aspectFill" binderror="onGameCoverError"/>
         <text class="game-picked-name">{{boardGameName}}</text>
         <view class="game-picked-actions">
           <button class="chip" bindtap="chooseGame" disabled="{{!draftEditable || busy || (!!editingId && !detailReady)}}">更换</button>

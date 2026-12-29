@@ -10,6 +10,7 @@ import { recruitmentBoard } from "../../utils/board";
 import {
   type ActiveItem,
   buildFeed,
+  clearFeedCover,
   dateTabFilters,
   type FeedGroup,
 } from "../../utils/feed";
@@ -103,6 +104,14 @@ definePage({
       feed,
       feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
     });
+  },
+  onFeedCoverError(
+    e: WechatMiniprogram.TouchEvent<object, object, { id?: string }>,
+  ) {
+    const id = e.currentTarget.dataset.id ?? "";
+    if (!id) return;
+    const feed = clearFeedCover(this.data.feed, id);
+    if (feed !== this.data.feed) this.setData({ feed });
   },
   load(append: boolean) {
     return this.run(async () => {

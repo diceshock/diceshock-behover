@@ -486,6 +486,9 @@ definePage({
     if (!this.canEditDraft()) return;
     this.setData({ boardGameId: "", boardGameName: "", boardGameCover: "" });
   },
+  onGameCoverError() {
+    if (this.data.boardGameCover) this.setData({ boardGameCover: "" });
+  },
   async loadStores() {
     const requestId = ++this.storesRequestSeq;
     const epoch = this.draftEpoch;
