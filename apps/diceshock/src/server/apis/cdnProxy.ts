@@ -8,6 +8,7 @@ import {
 
 const GSTONE_MIRROR_KEY = /^gstone-images\/([1-9]\d{0,9})\.jpg$/;
 const MAX_GSTONE_COVER_BYTES = 10 * 1024 * 1024;
+export const GSTONE_COVER_FETCH_TIMEOUT_MS = 5_000;
 const PRODUCTION_AUTH_ORIGIN = "https://diceshock.com";
 const PREVIEW_KEY_PREFIX = "preview/";
 const SOURCE_BITMAP_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -16,15 +17,22 @@ const SERVABLE_BITMAP_TYPES = new Set([
   "image/gif",
   "image/avif",
 ]);
-const ACTIVE_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
+const ACTIVE_COVER_CONTENT_SQL = `SELECT
+  json_extract(CAST(content AS TEXT), '$.sch_cover_url') AS sch_cover_url,
+  json_extract(CAST(content AS TEXT), '$.eng_cover_url') AS eng_cover_url
   FROM board_games_table
-  WHERE gstone_id = ? AND removeDate = 0
-  LIMIT 1`;
-const HISTORICAL_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
+  WHERE gstone_id = ? AND removeDate = 0`;
+const HISTORICAL_COVER_CONTENT_SQL = `SELECT
+  json_extract(CAST(content AS TEXT), '$.sch_cover_url') AS sch_cover_url,
+  json_extract(CAST(content AS TEXT), '$.eng_cover_url') AS eng_cover_url
   FROM board_games_table
   WHERE gstone_id = ? AND removeDate > 0
-  ORDER BY removeDate DESC
-  LIMIT 1`;
+  ORDER BY removeDate DESC`;
+
+type CoverFields = {
+  sch_cover_url?: unknown;
+  eng_cover_url?: unknown;
+};
 
 function assetHeaders(contentType: string, cacheable = true): Headers {
   const headers = new Headers();
@@ -76,14 +84,21 @@ function detectBitmapType(source: ArrayBuffer): string | null {
 async function readLimitedBytes(
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
+  signal: AbortSignal,
 ): Promise<ArrayBuffer | null> {
   if (!body) return null;
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
   try {
     while (true) {
+      if (signal.aborted) return null;
       const { done, value } = await reader.read();
+      if (signal.aborted) return null;
       if (done) break;
       if (!value?.byteLength) continue;
       total += value.byteLength;
@@ -97,6 +112,7 @@ async function readLimitedBytes(
     await reader.cancel().catch(() => {});
     return null;
   } finally {
+    signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
   if (total === 0) return null;
@@ -110,35 +126,38 @@ async function readLimitedBytes(
   return buffer;
 }
 
-async function coverContent(
+async function coverRows(
   c: Context<HonoCtxEnv>,
   sql: string,
   gstoneId: number,
-): Promise<unknown> {
-  const row = await c.env.DB.prepare(sql)
-    .bind(gstoneId)
-    .first<{ content?: unknown }>();
-  // CAST(content AS TEXT) returns the JSON text from the original blob.
-  if (typeof row?.content !== "string" || !row.content) return null;
-  try {
-    return JSON.parse(row.content);
-  } catch {
-    return null;
+): Promise<CoverFields[]> {
+  const result = await c.env.DB.prepare(sql).bind(gstoneId).all<CoverFields>();
+  return result.results ?? [];
+}
+
+function sourceFromCoverRows(rows: CoverFields[]): string | null {
+  for (const row of rows) {
+    const source = boardGameSourceCoverUrl({
+      sch_cover_url: row.sch_cover_url,
+      eng_cover_url: row.eng_cover_url,
+    });
+    if (source) return source;
   }
+  return null;
 }
 
 async function currentCoverSource(
   c: Context<HonoCtxEnv>,
   gstoneId: number,
 ): Promise<string | null> {
-  // Prefer the current row, but keep historical activities/details working
-  // when their older, removed board-game row has no R2 mirror yet.
-  const activeSource = boardGameSourceCoverUrl(
-    await coverContent(c, ACTIVE_COVER_CONTENT_SQL, gstoneId),
+  const activeSource = sourceFromCoverRows(
+    await coverRows(c, ACTIVE_COVER_CONTENT_SQL, gstoneId),
   );
   if (activeSource) return activeSource;
-  return boardGameSourceCoverUrl(
-    await coverContent(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
+  // Old sync batches can leave several historical rows; skip rows without a
+  // usable cover instead of only checking the most recent one.
+  return sourceFromCoverRows(
+    await coverRows(c, HISTORICAL_COVER_CONTENT_SQL, gstoneId),
   );
 }
 
@@ -156,21 +175,24 @@ async function currentCoverSourceSafe(
 
 type SourceImage = { bytes: ArrayBuffer; contentType: string };
 
-async function fetchSourceImage(
+async function loadSourceImage(
   sourceUrl: string,
+  signal: AbortSignal,
 ): Promise<SourceImage | null> {
   let upstream: Response;
   try {
     // workerd only supports "follow" and "manual" for redirect mode.
-    upstream = await fetch(sourceUrl, { redirect: "manual" });
+    upstream = await fetch(sourceUrl, { redirect: "manual", signal });
   } catch {
     return null;
   }
-  if (upstream.status >= 300 && upstream.status < 400) {
+  if (signal.aborted) {
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
-  if (!upstream.ok) {
+  // Accept only a complete 200 image; reject redirects, 206 partial responses,
+  // and error statuses before writing anything to the permanent mirror.
+  if (upstream.status !== 200) {
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
@@ -182,19 +204,58 @@ async function fetchSourceImage(
     return null;
   }
 
-  const contentLength = Number(upstream.headers.get("content-length"));
+  const lengthHeader = upstream.headers.get("content-length");
+  const contentLength = lengthHeader === null ? null : Number(lengthHeader);
   if (
+    contentLength !== null &&
     Number.isFinite(contentLength) &&
     contentLength > MAX_GSTONE_COVER_BYTES
   ) {
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
-  const bytes = await readLimitedBytes(upstream.body, MAX_GSTONE_COVER_BYTES);
-  if (!bytes) return null;
+  const bytes = await readLimitedBytes(
+    upstream.body,
+    MAX_GSTONE_COVER_BYTES,
+    signal,
+  );
+  if (!bytes || signal.aborted) return null;
+  if (
+    contentLength !== null &&
+    Number.isFinite(contentLength) &&
+    bytes.byteLength !== contentLength
+  )
+    return null;
   const detectedType = detectBitmapType(bytes);
   if (!detectedType || detectedType !== contentType) return null;
   return { bytes, contentType: detectedType };
+}
+
+async function fetchSourceImage(
+  sourceUrl: string,
+): Promise<SourceImage | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(),
+    GSTONE_COVER_FETCH_TIMEOUT_MS,
+  );
+  try {
+    return await Promise.race([
+      loadSourceImage(sourceUrl, controller.signal),
+      new Promise<null>((resolve) => {
+        if (controller.signal.aborted) {
+          resolve(null);
+          return;
+        }
+        controller.signal.addEventListener("abort", () => resolve(null), {
+          once: true,
+        });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
 }
 
 async function putAndServe(
@@ -226,6 +287,20 @@ function requestedCoverVersion(c: Context<HonoCtxEnv>): string | null {
   }
 }
 
+function serveStoredAsset(
+  obj: Awaited<ReturnType<HonoCtxEnv["Bindings"]["R2"]["get"]>>,
+  key: string,
+  cacheable: boolean,
+): Response | null {
+  if (!obj) return null;
+  const contentType = obj.httpMetadata?.contentType || guessContentType(key);
+  const headers = assetHeaders(contentType, cacheable);
+  if (obj.httpMetadata?.contentEncoding) {
+    headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
+  }
+  return new Response(obj.body, { headers });
+}
+
 /**
  * Serve R2 assets through the Worker at /cdn/* so Chinese users
  * can reach them via the Caddy proxy (same-origin, no CORS needed).
@@ -235,12 +310,21 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   if (!key) return c.text("Not found", 404);
 
   const mirror = GSTONE_MIRROR_KEY.exec(key);
+  if (!mirror) {
+    // Only gstone covers have preview/version logic. Avatars, uploads, fonts
+    // and all other R2 assets keep their original keys and immutable caching.
+    return (
+      serveStoredAsset(await c.env.R2.get(key), key, true) ??
+      c.text("Not found", 404)
+    );
+  }
+
   const requestedVersion = requestedCoverVersion(c);
   const storageKey = coverStorageKey(c, key);
   const obj = await c.env.R2.get(storageKey);
   if (obj) {
     const objectVersion = obj.customMetadata?.coverVersion;
-    if (mirror && requestedVersion && objectVersion !== requestedVersion) {
+    if (requestedVersion && objectVersion !== requestedVersion) {
       const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
       if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
         const image = await fetchSourceImage(sourceUrl);
@@ -251,34 +335,28 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
     }
 
     const contentType = obj.httpMetadata?.contentType || guessContentType(key);
-    if (mirror && !SERVABLE_BITMAP_TYPES.has(contentType)) {
+    if (!SERVABLE_BITMAP_TYPES.has(contentType)) {
       if (obj.body) await obj.body.cancel().catch(() => {});
       return c.text("Not found", 404);
     }
     const cacheable = requestedVersion
       ? objectVersion === requestedVersion
       : true;
-    const headers = assetHeaders(contentType, cacheable);
-    if (obj.httpMetadata?.contentEncoding) {
-      headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
-    }
-    return new Response(obj.body, { headers });
+    return serveStoredAsset(obj, key, cacheable) ?? c.text("Not found", 404);
   }
 
-  if (mirror) {
-    const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
-    if (sourceUrl) {
-      const image = await fetchSourceImage(sourceUrl);
-      if (image) {
-        const version = boardGameCoverVersion(sourceUrl);
-        return putAndServe(
-          c,
-          storageKey,
-          image,
-          version,
-          !requestedVersion || requestedVersion === version,
-        );
-      }
+  const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
+  if (sourceUrl) {
+    const image = await fetchSourceImage(sourceUrl);
+    if (image) {
+      const version = boardGameCoverVersion(sourceUrl);
+      return putAndServe(
+        c,
+        storageKey,
+        image,
+        version,
+        !requestedVersion || requestedVersion === version,
+      );
     }
   }
   return c.text("Not found", 404);
