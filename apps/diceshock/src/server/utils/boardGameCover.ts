@@ -38,14 +38,28 @@ export function boardGameCoverVersion(sourceUrl: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+/** Normalize the configured public origin used in GraphQL cover URLs. */
+export function boardGameCoverOrigin(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) return "";
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" ? url.origin : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * The scraped gstone covers were mirrored to R2 under gstone-images/<id>.jpg.
  * Resolve them through our Worker's /cdn route so WeChat does not depend on
- * gstone's OSS host being in the mini-program downloadFile allowlist.
+ * gstone's OSS host being in the mini-program downloadFile allowlist. Published
+ * mini-program versions pass coverUrl directly to <image>, so resolvers include
+ * the environment's public origin while newer clients can still resolve it.
  */
 export function boardGameCoverUrl(
   content: unknown,
   gstoneId?: unknown,
+  origin?: unknown,
 ): string | null {
   if (
     typeof gstoneId === "number" &&
@@ -54,7 +68,9 @@ export function boardGameCoverUrl(
   ) {
     const source = boardGameContentCoverUrl(content);
     const version = source ? boardGameCoverVersion(source) : "";
-    return `${GSTONE_MIRROR_PREFIX}${gstoneId}.jpg${version ? `?v=${version}` : ""}`;
+    const path = `${GSTONE_MIRROR_PREFIX}${gstoneId}.jpg${version ? `?v=${version}` : ""}`;
+    const base = boardGameCoverOrigin(origin);
+    return base ? `${base}${path}` : path;
   }
   return boardGameContentCoverUrl(content);
 }

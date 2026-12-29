@@ -7,7 +7,10 @@ import dbFactory, {
 import { z } from "zod/v4";
 import { hasRole } from "@/server/apis/wechat/graphql/permissions";
 import { assertPublicText, UGC_LIMITS } from "@/server/services/ugc";
-import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
+import {
+  boardGameCoverOrigin,
+  boardGameCoverUrl,
+} from "@/server/utils/boardGameCover";
 import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
@@ -329,6 +332,7 @@ function toGqlRegistration(
 
 function toGqlBoardGame(
   row: Record<string, unknown> | null | undefined,
+  origin: string,
 ): Record<string, unknown> | null {
   if (!row) return null;
   return {
@@ -344,7 +348,11 @@ function toGqlBoardGame(
       ? JSON.stringify(row.best_player_num)
       : null,
     content: row.content ? JSON.stringify(row.content) : null,
-    coverUrl: boardGameCoverUrl(row.content, row.gstone_id ?? row.gstoneId),
+    coverUrl: boardGameCoverUrl(
+      row.content,
+      row.gstone_id ?? row.gstoneId,
+      origin,
+    ),
     stock: null,
     stocks: [],
     removeDate: row.removeDate
@@ -353,12 +361,16 @@ function toGqlBoardGame(
   };
 }
 
-function toGqlActive(row: Record<string, unknown>): Record<string, unknown> {
+function toGqlActive(
+  row: Record<string, unknown>,
+  env: GQLContext["env"],
+): Record<string, unknown> {
   const registrations = row.registrations as
     | Record<string, unknown>[]
     | undefined;
   const boardGame = toGqlBoardGame(
     row.boardGame as Record<string, unknown> | null | undefined,
+    boardGameCoverOrigin(env.AUTH_URL),
   );
   const creatorRow = row.creator as Record<string, unknown> | null | undefined;
   const creatorInfo = creatorRow?.userInfo as
@@ -635,7 +647,7 @@ export const activesResolvers = {
         },
       });
 
-      return toGqlActive(active);
+      return toGqlActive(active, ctx.env);
     },
 
     async joinActive(
@@ -887,7 +899,7 @@ export const activesResolvers = {
       );
 
       const updated = await fetchActiveOrThrow(tdb, input.activeId);
-      return toGqlActive(updated);
+      return toGqlActive(updated, ctx.env);
     },
 
     async updateActive(
@@ -1047,7 +1059,7 @@ export const activesResolvers = {
       }
 
       const updated = await fetchActiveOrThrow(tdb, id);
-      return toGqlActive(updated);
+      return toGqlActive(updated, ctx.env);
     },
 
     async hideActive(
@@ -1099,7 +1111,7 @@ export const activesResolvers = {
           ),
         ),
       );
-      return toGqlActive(fresh);
+      return toGqlActive(fresh, ctx.env);
     },
     async restoreActive(
       _source: unknown,
@@ -1131,7 +1143,7 @@ export const activesResolvers = {
         },
         { activeId: input.id },
       );
-      return toGqlActive(fresh);
+      return toGqlActive(fresh, ctx.env);
     },
     async removeActive(
       _source: unknown,
@@ -1181,7 +1193,7 @@ export const activesResolvers = {
         throw notFound("约局不存在或已下架");
       }
 
-      return toGqlActive(active);
+      return toGqlActive(active, ctx.env);
     },
 
     async removeActiveRegistration(
@@ -1294,7 +1306,9 @@ export const activesResolvers = {
           }),
         );
 
-      return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+      return rows.map((r) =>
+        toGqlActive(r as Record<string, unknown>, ctx.env),
+      );
     },
   },
   Query: {
@@ -1376,7 +1390,7 @@ export const activesResolvers = {
       const items = rows.slice(0, limit);
       return {
         items: (items as Record<string, unknown>[]).map((row) =>
-          toGqlActive(row),
+          toGqlActive(row, ctx.env),
         ),
         pageInfo: {
           offset,
@@ -1396,7 +1410,7 @@ export const activesResolvers = {
       const tdb = dbFactory(ctx.env.DB);
       const row = await fetchActiveOrThrow(tdb, input.id);
       if (row.hidden_at) throw notFound("约局不存在或已下架");
-      return toGqlActive(row);
+      return toGqlActive(row, ctx.env);
     },
     // 我发起的局：未开始的在前，历史局在后，支持分页。
     async myActives(
@@ -1451,7 +1465,9 @@ export const activesResolvers = {
           },
         },
       });
-      return (rows as Record<string, unknown>[]).map((row) => toGqlActive(row));
+      return (rows as Record<string, unknown>[]).map((row) =>
+        toGqlActive(row, ctx.env),
+      );
     },
     async activeParticipants(
       _source: unknown,
@@ -1556,7 +1572,9 @@ export const activesResolvers = {
           },
         });
 
-        return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+        return rows.map((r) =>
+          toGqlActive(r as Record<string, unknown>, ctx.env),
+        );
       }
 
       // ── DB-level filtering (relational query API with dynamic where) ──
@@ -1663,7 +1681,9 @@ export const activesResolvers = {
         },
       });
 
-      return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+      return rows.map((r) =>
+        toGqlActive(r as Record<string, unknown>, ctx.env),
+      );
     },
 
     async managedActive(
@@ -1674,7 +1694,7 @@ export const activesResolvers = {
       requireStaff(ctx);
       const tdb = dbFactory(ctx.env.DB);
       const active = await fetchActiveOrThrow(tdb, args.id);
-      return toGqlActive(active);
+      return toGqlActive(active, ctx.env);
     },
   },
 };

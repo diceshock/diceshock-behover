@@ -4,7 +4,10 @@ import dbFactory, {
   storeInventoryTable,
 } from "@lib/db";
 import { z } from "zod/v4";
-import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
+import {
+  boardGameCoverOrigin,
+  boardGameCoverUrl,
+} from "@/server/utils/boardGameCover";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -14,7 +17,7 @@ import { zodToGraphQLError } from "../validate";
 type InventoryRow = typeof storeInventoryTable.$inferSelect;
 type GameRow = typeof boardGamesTable.$inferSelect;
 
-function toGame(game: GameRow | null | undefined) {
+function toGame(game: GameRow | null | undefined, origin: string) {
   if (!game) return null;
   return {
     id: game.id,
@@ -29,21 +32,25 @@ function toGame(game: GameRow | null | undefined) {
       ? JSON.stringify(game.best_player_num)
       : null,
     content: game.content ? JSON.stringify(game.content) : null,
-    coverUrl: boardGameCoverUrl(game.content, game.gstone_id),
+    coverUrl: boardGameCoverUrl(game.content, game.gstone_id, origin),
     stock: null,
     stocks: [],
     removeDate: game.removeDate ? game.removeDate.toISOString() : null,
   };
 }
 
-function toEntry(row: InventoryRow, game: GameRow | null | undefined) {
+function toEntry(
+  row: InventoryRow,
+  game: GameRow | null | undefined,
+  origin: string,
+) {
   return {
     id: row.id,
     storeId: row.store_id,
     quantity: row.quantity ?? 0,
     status: row.status ?? "available",
     notes: row.notes ?? null,
-    boardGame: toGame(game),
+    boardGame: toGame(game, origin),
   };
 }
 
@@ -72,7 +79,8 @@ export const inventoryResolvers: ResolverMap = {
         with: { boardGame: true },
         orderBy: (i, { desc }) => desc(i.created_at),
       });
-      return rows.map((row) => toEntry(row, row.boardGame));
+      const origin = boardGameCoverOrigin(ctx.env.AUTH_URL);
+      return rows.map((row) => toEntry(row, row.boardGame, origin));
     },
   },
   Mutation: {
@@ -143,7 +151,7 @@ export const inventoryResolvers: ResolverMap = {
       const freshGame = await tdb.query.boardGamesTable.findFirst({
         where: (g, { eq }) => eq(g.id, input.boardGameId),
       });
-      return toEntry(row, freshGame);
+      return toEntry(row, freshGame, boardGameCoverOrigin(ctx.env.AUTH_URL));
     },
     async removeStoreInventory(
       _source: unknown,

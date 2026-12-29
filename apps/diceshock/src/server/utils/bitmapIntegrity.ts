@@ -4,8 +4,8 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_BIT_DEPTHS = new Set([1, 2, 4, 8, 16]);
 const PNG_COLOR_TYPES = new Set([0, 2, 3, 4, 6]);
 // Worst-case 16-bit RGBA PNG decoding holds roughly 12 bytes per pixel.
-// Keep one decode near 48 MiB and serialize decodes so concurrent cold
-// misses cannot multiply the Worker's peak memory.
+// Keep one decode near 48 MiB; cdnProxy serializes source loads before
+// reading response bodies so concurrent misses cannot multiply that peak.
 const MAX_DECODABLE_PIXELS = 4_000_000;
 const IMAGE_SCRIPT_FORMATS = {
   "image/jpeg": "jpeg",
@@ -14,21 +14,6 @@ const IMAGE_SCRIPT_FORMATS = {
 } as const;
 
 let crcTable: Uint32Array | null = null;
-let decodeTail: Promise<void> = Promise.resolve();
-
-async function runDecodeExclusive<T>(task: () => Promise<T>): Promise<T> {
-  const previous = decodeTail;
-  let release = () => {};
-  decodeTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
-  try {
-    return await task();
-  } finally {
-    release();
-  }
-}
 
 function getCrcTable(): Uint32Array {
   if (crcTable) return crcTable;
@@ -444,13 +429,11 @@ export async function detectDecodableBitmapType(
       applyOrientation: false,
       applyColorProfile: false,
     };
-    await runDecodeExclusive(async () => {
-      if (info.frameCount > 1) {
-        await Animation.decode(bytes, options);
-      } else {
-        await Image.decode(bytes, options);
-      }
-    });
+    if (info.frameCount > 1) {
+      await Animation.decode(bytes, options);
+    } else {
+      await Image.decode(bytes, options);
+    }
     return detected;
   } catch {
     return null;

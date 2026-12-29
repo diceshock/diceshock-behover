@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boardGameContentCoverUrl,
+  boardGameCoverOrigin,
   boardGameCoverUrl,
   boardGameCoverVersion,
   boardGameSourceCoverUrl,
@@ -30,6 +31,50 @@ describe("boardGameCoverUrl", () => {
   it("returns an unversioned mirror path when the row has no source cover", () => {
     expect(boardGameCoverUrl({}, 645)).toBe("/cdn/gstone-images/645.jpg");
     expect(boardGameCoverUrl(null, 645)).toBe("/cdn/gstone-images/645.jpg");
+  });
+
+  it("returns absolute mirror URLs for the configured public origin", () => {
+    const version = boardGameCoverVersion(schCover);
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: schCover },
+        645,
+        "https://diceshock.com/console",
+      ),
+    ).toBe(`https://diceshock.com/cdn/gstone-images/645.jpg?v=${version}`);
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: schCover },
+        645,
+        "https://diceshock-behover-preview.hndppt.workers.dev/",
+      ),
+    ).toBe(
+      `https://diceshock-behover-preview.hndppt.workers.dev/cdn/gstone-images/645.jpg?v=${version}`,
+    );
+    expect(boardGameCoverUrl({ eng_cover_url: engCover }, null, "https://diceshock.com")).toBe(
+      engCover,
+    );
+  });
+
+  it("ignores non-https or malformed public origins", () => {
+    const relative = `/cdn/gstone-images/645.jpg?v=${boardGameCoverVersion(schCover)}`;
+    expect(
+      boardGameCoverUrl({ sch_cover_url: schCover }, 645, "http://diceshock.com"),
+    ).toBe(relative);
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: schCover },
+        645,
+        "javascript:alert(1)",
+      ),
+    ).toBe(relative);
+    expect(
+      boardGameCoverUrl({ sch_cover_url: schCover }, 645, "not a url"),
+    ).toBe(relative);
+    expect(boardGameCoverOrigin("https://diceshock.com/a/b")).toBe(
+      "https://diceshock.com",
+    );
+    expect(boardGameCoverOrigin("http://localhost:8787")).toBe("");
   });
 
   it("changes the mirror version when the source URL changes", () => {

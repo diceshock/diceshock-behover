@@ -143,6 +143,17 @@ describe("active card seats", () => {
     expect(card?.cover).toBe("https://example.test/cdn/gstone-images/645.jpg");
   });
 
+  it("9b | keeps an absolute GraphQL cover URL unchanged", () => {
+    const coverUrl =
+      "https://diceshock.com/cdn/gstone-images/645.jpg?v=12345678";
+    const card = feedCard(
+      activeItem({
+        boardGame: { schName: "卡坦岛", coverUrl },
+      }),
+    );
+    expect(card?.cover).toBe(coverUrl);
+  });
+
   it("10 | clears a failed cover immutably so the card can fall back", () => {
     const feed = buildFeed({
       sessionCards: [],

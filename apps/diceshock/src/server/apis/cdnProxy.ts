@@ -166,6 +166,39 @@ async function currentCoverSourceSafe(
 
 type SourceImage = { bytes: ArrayBuffer; contentType: string };
 type StoredAsset = Awaited<ReturnType<HonoCtxEnv["Bindings"]["R2"]["get"]>>;
+// Fetching, reading and decoding one cover at a time bounds buffered input and
+// decoded pixels per Worker isolate. Waiters leave the queue on timeout abort.
+const MAX_CONCURRENT_SOURCE_LOADS = 1;
+let activeSourceLoads = 0;
+const sourceLoadWaiters: Array<() => void> = [];
+
+function acquireSourceLoad(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (activeSourceLoads < MAX_CONCURRENT_SOURCE_LOADS) {
+    activeSourceLoads += 1;
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    let grant = () => {};
+    const onAbort = () => {
+      const index = sourceLoadWaiters.indexOf(grant);
+      if (index !== -1) sourceLoadWaiters.splice(index, 1);
+      resolve(false);
+    };
+    grant = () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    };
+    sourceLoadWaiters.push(grant);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function releaseSourceLoad(): void {
+  const next = sourceLoadWaiters.shift();
+  if (next) next();
+  else activeSourceLoads -= 1;
+}
 
 function normalizeContentType(value: string | null | undefined): string {
   return value?.split(";")[0]?.trim().toLowerCase() ?? "";
@@ -231,8 +264,10 @@ async function loadSourceImage(
     bytes.byteLength !== contentLength
   )
     return null;
+  if (signal.aborted) return null;
   const detectedType = await detectDecodableBitmapType(bytes);
-  if (!detectedType || detectedType !== contentType) return null;
+  if (!detectedType || detectedType !== contentType || signal.aborted)
+    return null;
   return { bytes, contentType: detectedType };
 }
 
@@ -245,8 +280,16 @@ async function fetchSourceImage(
     GSTONE_COVER_FETCH_TIMEOUT_MS,
   );
   try {
+    const acquired = await acquireSourceLoad(controller.signal);
+    if (!acquired) return null;
+    if (controller.signal.aborted) {
+      releaseSourceLoad();
+      return null;
+    }
+    const task = loadSourceImage(sourceUrl, controller.signal);
+    void task.finally(releaseSourceLoad).catch(() => {});
     return await Promise.race([
-      loadSourceImage(sourceUrl, controller.signal),
+      task,
       new Promise<null>((resolve) => {
         if (controller.signal.aborted) {
           resolve(null);
@@ -329,7 +372,12 @@ async function serveCurrentVersionedMirror(
   version: string,
 ): Promise<Response | null> {
   const key = coverVersionStorageKey(c, gstoneId, version);
-  const obj = await c.env.R2.get(key);
+  let obj: StoredAsset;
+  try {
+    obj = await c.env.R2.get(key);
+  } catch {
+    return null;
+  }
   if (!obj) return null;
   if (obj.customMetadata?.coverVersion !== version) {
     if (obj.body) await obj.body.cancel().catch(() => {});
@@ -399,7 +447,12 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
 
   if (requestedVersion) {
     const versionedKey = coverVersionStorageKey(c, gstoneId, requestedVersion);
-    const versioned = await c.env.R2.get(versionedKey);
+    let versioned: StoredAsset = null;
+    try {
+      versioned = await c.env.R2.get(versionedKey);
+    } catch {
+      // A failed optional version-cache read must still allow base fallback.
+    }
     if (versioned) {
       if (versioned.customMetadata?.coverVersion === requestedVersion) {
         return (
@@ -438,6 +491,8 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
           if (currentMirror) return currentMirror;
         }
       }
+      const recentMirror = await serveRecentVersionedMirror(c, gstoneId);
+      if (recentMirror) return recentMirror;
     }
 
     const cacheable = requestedVersion

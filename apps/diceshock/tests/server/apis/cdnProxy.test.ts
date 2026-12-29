@@ -562,19 +562,11 @@ describe("cdnProxy gstone cover mirror", () => {
       "https://oss.gstonegames.com/static/image/gameimgZh/202104/newer.jpg";
     const newerVersion = boardGameCoverVersion(newerSource);
     let currentSource = sourceCover;
-    const oldStarted = Promise.withResolvers<void>();
-    const releaseOld = Promise.withResolvers<void>();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (sourceUrl: string) => {
-        if (sourceUrl === sourceCover) {
-          oldStarted.resolve();
-          await releaseOld.promise;
+        if (sourceUrl === sourceCover || sourceUrl === newerSource)
           return imageResponse(jpegBytes);
-        }
-        if (sourceUrl === newerSource) {
-          return imageResponse(jpegBytes);
-        }
         throw new Error(`unexpected source ${sourceUrl}`);
       }),
     );
@@ -593,22 +585,40 @@ describe("cdnProxy gstone cover mirror", () => {
     };
     const oldContext = contextFor(sourceVersion);
     const newerContext = contextFor(newerVersion);
+    const oldPutStarted = Promise.withResolvers<void>();
+    const releaseOldPut = Promise.withResolvers<void>();
+    const newerKey = newerContext.versionKey;
+    const oldKey = oldContext.versionKey;
+    if (!newerKey || !oldKey) throw new Error("version key missing");
+    oldContext.put.mockImplementation(
+      async (
+        key: string,
+        body: ArrayBuffer,
+        options: {
+          onlyIf?: Headers;
+          customMetadata?: { coverVersion?: string };
+        },
+      ) => {
+        if (key === oldKey) {
+          oldPutStarted.resolve();
+          await releaseOldPut.promise;
+        }
+        return r2.put(key, body, options);
+      },
+    );
 
     const oldRequest = cdnProxy(oldContext.context);
-    await oldStarted.promise;
+    await oldPutStarted.promise;
     currentSource = newerSource;
     const newerResponse = await cdnProxy(newerContext.context);
     expect(newerResponse.status).toBe(200);
     expect(newerResponse.headers.get("cache-control")).toContain(
       "max-age=31536000",
     );
-    const newerKey = newerContext.versionKey;
-    const oldKey = oldContext.versionKey;
-    if (!newerKey || !oldKey) throw new Error("version key missing");
     expect(r2.current(newerKey)?.version).toBe(newerVersion);
     expect(r2.current(newerKey)?.bytes).toEqual(jpegBytes);
 
-    releaseOld.resolve();
+    releaseOldPut.resolve();
     const oldResponse = await oldRequest;
     expect(oldResponse.status).toBe(200);
     expect(oldResponse.headers.get("cache-control")).toContain(
@@ -631,19 +641,11 @@ describe("cdnProxy gstone cover mirror", () => {
       "https://oss.gstonegames.com/static/image/gameimgZh/202104/newer.jpg";
     const newerVersion = boardGameCoverVersion(newerSource);
     let currentSource = sourceCover;
-    const oldStarted = Promise.withResolvers<void>();
-    const releaseOld = Promise.withResolvers<void>();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (sourceUrl: string) => {
-        if (sourceUrl === sourceCover) {
-          oldStarted.resolve();
-          await releaseOld.promise;
+        if (sourceUrl === sourceCover || sourceUrl === newerSource)
           return imageResponse(jpegBytes);
-        }
-        if (sourceUrl === newerSource) {
-          return imageResponse(jpegBytes);
-        }
         throw new Error(`unexpected source ${sourceUrl}`);
       }),
     );
@@ -668,23 +670,41 @@ describe("cdnProxy gstone cover mirror", () => {
     };
     const oldContext = contextFor(sourceVersion);
     const newerContext = contextFor(newerVersion);
+    const oldPutStarted = Promise.withResolvers<void>();
+    const releaseOldPut = Promise.withResolvers<void>();
+    const newerKey = newerContext.versionKey;
+    const oldKey = oldContext.versionKey;
+    if (!newerKey || !oldKey) throw new Error("version key missing");
+    oldContext.put.mockImplementation(
+      async (
+        key: string,
+        body: ArrayBuffer,
+        options: {
+          onlyIf?: Headers;
+          customMetadata?: { coverVersion?: string };
+        },
+      ) => {
+        if (key === oldKey) {
+          oldPutStarted.resolve();
+          await releaseOldPut.promise;
+        }
+        return r2.put(key, body, options);
+      },
+    );
 
     const oldRequest = cdnProxy(oldContext.context);
-    await oldStarted.promise;
+    await oldPutStarted.promise;
     currentSource = newerSource;
     const newerResponse = await cdnProxy(newerContext.context);
     expect(newerResponse.status).toBe(200);
     expect(newerResponse.headers.get("cache-control")).toContain(
       "max-age=31536000",
     );
-    const newerKey = newerContext.versionKey;
-    const oldKey = oldContext.versionKey;
-    if (!newerKey || !oldKey) throw new Error("version key missing");
     expect(r2.current(newerKey)?.version).toBe(newerVersion);
     expect(r2.current(newerKey)?.bytes).toEqual(jpegBytes);
     expect(r2.current("gstone-images/645.jpg")?.version).toBe("legacy");
 
-    releaseOld.resolve();
+    releaseOldPut.resolve();
     const oldResponse = await oldRequest;
     expect(oldResponse.status).toBe(200);
     expect(oldResponse.headers.get("cache-control")).toContain(
@@ -700,6 +720,104 @@ describe("cdnProxy gstone cover mirror", () => {
       onlyIf?: Headers;
     };
     expect(oldPutOptions.onlyIf?.get("If-None-Match")).toBe("*");
+  });
+
+  it("limits concurrent near-limit source body reads to one at a time", async () => {
+    const mocks = createContext({
+      active: coverRow({ sch_cover_url: sourceCover }),
+    });
+    mocks.all.mockReset().mockResolvedValue({
+      results: coverRows({ sch_cover_url: sourceCover }),
+    });
+    const largeJpeg = new Uint8Array(MAX_COVER_BYTES);
+    largeJpeg.set(jpegBytes);
+    const firstStarted = Promise.withResolvers<void>();
+    let resolveFirst: (response: Response) => void = () => {};
+    let fetchCount = 0;
+    const fetchMock = vi.fn((sourceUrl: string) => {
+      if (sourceUrl !== sourceCover)
+        throw new Error(`unexpected source ${sourceUrl}`);
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        firstStarted.resolve();
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(largeJpeg, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = [
+      cdnProxy(mocks.context),
+      cdnProxy(mocks.context),
+      cdnProxy(mocks.context),
+    ];
+    await firstStarted.promise;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFirst(
+      new Response(largeJpeg, {
+        status: 200,
+        headers: { "content-type": "image/jpeg" },
+      }),
+    );
+
+    const responses = await Promise.all(pending);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(responses.map((response) => response.status)).toEqual([
+      200, 200, 200,
+    ]);
+  });
+
+  it("lets timed-out source waiters leave the queue and reuses the slot later", async () => {
+    vi.useFakeTimers();
+    const mocks = createContext({
+      active: coverRow({ sch_cover_url: sourceCover }),
+    });
+    mocks.all.mockReset().mockResolvedValue({
+      results: coverRows({ sch_cover_url: sourceCover }),
+    });
+    const firstStarted = Promise.withResolvers<void>();
+    let resolveFirst: (response: Response) => void = () => {};
+    let fetchCount = 0;
+    const fetchMock = vi.fn((sourceUrl: string) => {
+      if (sourceUrl !== sourceCover)
+        throw new Error(`unexpected source ${sourceUrl}`);
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        firstStarted.resolve();
+        return new Promise<Response>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve(imageResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const first = cdnProxy(mocks.context);
+    const second = cdnProxy(mocks.context);
+    await firstStarted.promise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(GSTONE_COVER_FETCH_TIMEOUT_MS + 1);
+    resolveFirst(imageResponse());
+    await vi.advanceTimersByTimeAsync(0);
+
+    const timedOut = await Promise.all([first, second]);
+    expect(timedOut.map((response) => response.status)).toEqual([404, 404]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+    const recovered = await cdnProxy(mocks.context);
+    expect(recovered.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("reuses the current versioned mirror for a stale requested version", async () => {
@@ -792,6 +910,66 @@ describe("cdnProxy gstone cover mirror", () => {
     expect(await retry.arrayBuffer()).toEqual(new Uint8Array(pngBytes).buffer);
     expect(r2.current(newerKey)?.version).toBe(newerVersion);
     expect(r2.current(oldKey)?.version).toBe(sourceVersion);
+  });
+
+  it("prefers the newest versioned mirror over an older base mirror after a failed refresh", async () => {
+    const cachedSource =
+      "https://oss.gstonegames.com/static/image/gameimgZh/202104/cached.jpg";
+    const cachedVersion = boardGameCoverVersion(cachedSource);
+    const cachedKey = `gstone-images/versions/645/${cachedVersion}.jpg`;
+    const r2 = createConditionalR2({
+      "gstone-images/645.jpg": {
+        bytes: [1],
+        version: "legacy",
+        etag: "base",
+        uploaded: new Date(1000),
+      },
+      [cachedKey]: {
+        bytes: [2],
+        version: cachedVersion,
+        etag: "cached",
+        uploaded: new Date(2000),
+      },
+    });
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      sourceVersion,
+    );
+    mocks.get.mockImplementation(r2.get);
+    mocks.put.mockImplementation(r2.put);
+    mocks.list.mockImplementation(r2.list);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })),
+    );
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(new Uint8Array([2]).buffer);
+    expect(r2.current("gstone-images/645.jpg")?.version).toBe("legacy");
+  });
+
+  it("keeps serving the base mirror when optional version-key reads throw", async () => {
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      "deadbeef",
+    );
+    mocks.get.mockImplementation(async (key: string) => {
+      if (key.includes("/versions/")) throw new Error("version read failed");
+      if (key === mocks.baseKey) return storedObject([9]);
+      return null;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(new Uint8Array([9]).buffer);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("falls back to the most recent historical row when no active row has a cover", async () => {
@@ -1103,7 +1281,16 @@ describe("cdnProxy gstone cover mirror", () => {
     mockBaseMirror(mocks, storedObject([9]));
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockImplementation(() => new Promise<Response>(() => {})),
+      vi.fn().mockImplementation(
+        (_sourceUrl: string, init?: { signal?: AbortSignal }) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new Error("aborted")),
+              { once: true },
+            );
+          }),
+      ),
     );
 
     const pending = cdnProxy(mocks.context);

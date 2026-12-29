@@ -11,7 +11,10 @@ import {
   setUserDisabled,
   updateUserProfileAtomic,
 } from "@/server/services/privilege";
-import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
+import {
+  boardGameCoverOrigin,
+  boardGameCoverUrl,
+} from "@/server/utils/boardGameCover";
 import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { updateUserRoleWithAccess } from "../../services/trpg/access";
 import type { GQLContext } from "../context";
@@ -787,7 +790,11 @@ export const usersResolvers = {
           ? JSON.stringify(g.best_player_num)
           : null,
         content: g.content ? JSON.stringify(g.content) : null,
-        coverUrl: boardGameCoverUrl(g.content, g.gstone_id),
+        coverUrl: boardGameCoverUrl(
+          g.content,
+          g.gstone_id,
+          boardGameCoverOrigin(ctx.env.AUTH_URL),
+        ),
         stock: input.storeId ? (stockMap.get(g.id) ?? null) : null,
         stocks: [],
         removeDate: g.removeDate ? toIsoString(g.removeDate) : null,
@@ -865,7 +872,11 @@ export const usersResolvers = {
           ? JSON.stringify(game.best_player_num)
           : null,
         content: game.content ? JSON.stringify(game.content) : null,
-        coverUrl: boardGameCoverUrl(game.content, game.gstone_id),
+        coverUrl: boardGameCoverUrl(
+          game.content,
+          game.gstone_id,
+          boardGameCoverOrigin(ctx.env.AUTH_URL),
+        ),
         stock: stocks.reduce((sum, row) => sum + row.quantity, 0),
         stocks,
         removeDate: game.removeDate ? toIsoString(game.removeDate) : null,
