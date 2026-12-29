@@ -12,6 +12,14 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
+function normalizedSourceUrl(sourceUrl: string): string {
+  try {
+    return new URL(sourceUrl).toString();
+  } catch {
+    return sourceUrl;
+  }
+}
+
 /** Cover URL as stored in the original gstone payload. */
 export function boardGameContentCoverUrl(content: unknown): string | null {
   if (!content || typeof content !== "object") return null;
@@ -21,9 +29,10 @@ export function boardGameContentCoverUrl(content: unknown): string | null {
 
 /** Stable cache version for a source cover URL; changes when the source changes. */
 export function boardGameCoverVersion(sourceUrl: string): string {
+  const normalized = normalizedSourceUrl(sourceUrl);
   let hash = 2166136261;
-  for (let index = 0; index < sourceUrl.length; index += 1) {
-    hash ^= sourceUrl.charCodeAt(index);
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash ^= normalized.charCodeAt(index);
     hash = Math.imul(hash, 16777619);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");

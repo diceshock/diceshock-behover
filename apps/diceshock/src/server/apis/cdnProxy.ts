@@ -8,6 +8,14 @@ import {
 
 const GSTONE_MIRROR_KEY = /^gstone-images\/([1-9]\d{0,9})\.jpg$/;
 const MAX_GSTONE_COVER_BYTES = 10 * 1024 * 1024;
+const PRODUCTION_AUTH_ORIGIN = "https://diceshock.com";
+const PREVIEW_KEY_PREFIX = "preview/";
+const SOURCE_BITMAP_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const SERVABLE_BITMAP_TYPES = new Set([
+  ...SOURCE_BITMAP_TYPES,
+  "image/gif",
+  "image/avif",
+]);
 const ACTIVE_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
   FROM board_games_table
   WHERE gstone_id = ? AND removeDate = 0
@@ -18,12 +26,51 @@ const HISTORICAL_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
   ORDER BY removeDate DESC
   LIMIT 1`;
 
-function assetHeaders(contentType: string): Headers {
+function assetHeaders(contentType: string, cacheable = true): Headers {
   const headers = new Headers();
-  headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  headers.set(
+    "Cache-Control",
+    cacheable ? "public, max-age=31536000, immutable" : "no-store",
+  );
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Content-Type", contentType);
   return headers;
+}
+
+function coverStorageKey(c: Context<HonoCtxEnv>, key: string): string {
+  // Preview has its own D1 but shares the production R2 bucket. Keep preview
+  // cache writes under a separate prefix so they cannot overwrite prod covers.
+  try {
+    if (new URL(c.env.AUTH_URL).origin === PRODUCTION_AUTH_ORIGIN) return key;
+  } catch {
+    // Missing/invalid AUTH_URL is treated as non-production.
+  }
+  return `${PREVIEW_KEY_PREFIX}${key}`;
+}
+
+function detectBitmapType(source: ArrayBuffer): string | null {
+  const bytes = new Uint8Array(source);
+  if (
+    bytes.length >= 3 &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  )
+    return "image/jpeg";
+  if (
+    bytes.length >= 8 &&
+    [137, 80, 78, 71, 13, 10, 26, 10].every(
+      (value, index) => bytes[index] === value,
+    )
+  )
+    return "image/png";
+  if (
+    bytes.length >= 12 &&
+    String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.slice(8, 12)) === "WEBP"
+  )
+    return "image/webp";
+  return null;
 }
 
 async function readLimitedBytes(
@@ -95,6 +142,18 @@ async function currentCoverSource(
   );
 }
 
+async function currentCoverSourceSafe(
+  c: Context<HonoCtxEnv>,
+  gstoneId: number,
+): Promise<string | null> {
+  try {
+    return await currentCoverSource(c, gstoneId);
+  } catch {
+    // Existing R2 mirrors must remain available when D1 is unavailable.
+    return null;
+  }
+}
+
 type SourceImage = { bytes: ArrayBuffer; contentType: string };
 
 async function fetchSourceImage(
@@ -111,10 +170,17 @@ async function fetchSourceImage(
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
-  if (!upstream.ok) return null;
+  if (!upstream.ok) {
+    if (upstream.body) await upstream.body.cancel().catch(() => {});
+    return null;
+  }
   const contentType =
-    upstream.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-  if (!contentType.startsWith("image/")) return null;
+    upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ??
+    "";
+  if (!SOURCE_BITMAP_TYPES.has(contentType)) {
+    if (upstream.body) await upstream.body.cancel().catch(() => {});
+    return null;
+  }
 
   const contentLength = Number(upstream.headers.get("content-length"));
   if (
@@ -126,17 +192,20 @@ async function fetchSourceImage(
   }
   const bytes = await readLimitedBytes(upstream.body, MAX_GSTONE_COVER_BYTES);
   if (!bytes) return null;
-  return { bytes, contentType };
+  const detectedType = detectBitmapType(bytes);
+  if (!detectedType || detectedType !== contentType) return null;
+  return { bytes, contentType: detectedType };
 }
 
 async function putAndServe(
   c: Context<HonoCtxEnv>,
-  key: string,
+  storageKey: string,
   image: SourceImage,
   version: string,
+  cacheable: boolean,
 ): Promise<Response> {
   try {
-    await c.env.R2.put(key, image.bytes, {
+    await c.env.R2.put(storageKey, image.bytes, {
       httpMetadata: { contentType: image.contentType },
       customMetadata: { coverVersion: version },
     });
@@ -144,7 +213,7 @@ async function putAndServe(
     // Serve the fetched cover even if this cache fill cannot be persisted.
   }
   return new Response(image.bytes, {
-    headers: assetHeaders(image.contentType),
+    headers: assetHeaders(image.contentType, cacheable),
   });
 }
 
@@ -165,26 +234,31 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   const key = c.req.path.replace(/^\/cdn\//, "");
   if (!key) return c.text("Not found", 404);
 
-  const obj = await c.env.R2.get(key);
   const mirror = GSTONE_MIRROR_KEY.exec(key);
+  const requestedVersion = requestedCoverVersion(c);
+  const storageKey = coverStorageKey(c, key);
+  const obj = await c.env.R2.get(storageKey);
   if (obj) {
-    const requestedVersion = requestedCoverVersion(c);
-    if (
-      mirror &&
-      requestedVersion &&
-      obj.customMetadata?.coverVersion !== requestedVersion
-    ) {
-      const sourceUrl = await currentCoverSource(c, Number(mirror[1]));
+    const objectVersion = obj.customMetadata?.coverVersion;
+    if (mirror && requestedVersion && objectVersion !== requestedVersion) {
+      const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
       if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
         const image = await fetchSourceImage(sourceUrl);
         if (image) {
-          return putAndServe(c, key, image, requestedVersion);
+          return putAndServe(c, storageKey, image, requestedVersion, true);
         }
       }
     }
 
     const contentType = obj.httpMetadata?.contentType || guessContentType(key);
-    const headers = assetHeaders(contentType);
+    if (mirror && !SERVABLE_BITMAP_TYPES.has(contentType)) {
+      if (obj.body) await obj.body.cancel().catch(() => {});
+      return c.text("Not found", 404);
+    }
+    const cacheable = requestedVersion
+      ? objectVersion === requestedVersion
+      : true;
+    const headers = assetHeaders(contentType, cacheable);
     if (obj.httpMetadata?.contentEncoding) {
       headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
     }
@@ -192,11 +266,18 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   }
 
   if (mirror) {
-    const sourceUrl = await currentCoverSource(c, Number(mirror[1]));
+    const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
     if (sourceUrl) {
       const image = await fetchSourceImage(sourceUrl);
       if (image) {
-        return putAndServe(c, key, image, boardGameCoverVersion(sourceUrl));
+        const version = boardGameCoverVersion(sourceUrl);
+        return putAndServe(
+          c,
+          storageKey,
+          image,
+          version,
+          !requestedVersion || requestedVersion === version,
+        );
       }
     }
   }

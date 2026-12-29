@@ -39,6 +39,20 @@ describe("boardGameCoverUrl", () => {
     expect(boardGameCoverVersion(schCover)).toMatch(/^[0-9a-f]{8}$/);
   });
 
+  it("normalizes Chinese, spaces, and default ports before hashing", () => {
+    const raw = "https://oss.gstonegames.com/封 面.jpg";
+    const normalized = new URL(raw).toString();
+    expect(boardGameCoverVersion(raw)).toBe(
+      boardGameCoverVersion(normalized),
+    );
+    expect(boardGameCoverVersion("https://oss.gstonegames.com:443/a.jpg")).toBe(
+      boardGameCoverVersion("https://oss.gstonegames.com/a.jpg"),
+    );
+    expect(boardGameCoverUrl({ sch_cover_url: raw }, 645)).toBe(
+      `/cdn/gstone-images/645.jpg?v=${boardGameCoverVersion(normalized)}`,
+    );
+  });
+
   it("falls back to the original content cover when there is no gstone id", () => {
     expect(boardGameCoverUrl({ eng_cover_url: engCover }, null)).toBe(engCover);
     expect(boardGameCoverUrl({ eng_cover_url: engCover })).toBe(engCover);
