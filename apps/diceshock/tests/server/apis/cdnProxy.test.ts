@@ -807,6 +807,40 @@ describe("cdnProxy gstone cover mirror", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
+  it("cancels a mirror recheck that resolves after the load timeout", async () => {
+    vi.useFakeTimers();
+    const mocks = createContext({
+      active: coverRow({ sch_cover_url: sourceCover }),
+    });
+    const late = Promise.withResolvers<ReturnType<typeof storedObject>>();
+    const cancel = vi.fn(async () => {});
+    const lateObject = {
+      ...storedObject([5], { version: sourceVersion, etag: "late" }),
+      body: { cancel } as unknown as ReadableStream<Uint8Array>,
+    };
+    let gets = 0;
+    mocks.get.mockImplementation(async (key: string) => {
+      if (key !== mocks.baseKey) return null;
+      gets += 1;
+      return gets === 1 ? null : late.promise;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = cdnProxy(mocks.context);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(gets).toBe(2);
+    await vi.advanceTimersByTimeAsync(GSTONE_COVER_FETCH_TIMEOUT_MS + 1);
+    const response = await pending;
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    late.resolve(lateObject);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
   it("recovers the fill slot when body cancellation never settles", async () => {
     vi.useFakeTimers();
     const mocks = createContext({
@@ -1195,6 +1229,44 @@ describe("cdnProxy gstone cover mirror", () => {
     expect(await response.arrayBuffer()).toEqual(new Uint8Array([1]).buffer);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("cancels the unused base mirror body when serving another version", async () => {
+    const currentSource =
+      "https://oss.gstonegames.com/static/image/gameimgZh/202104/current-unused-base.jpg";
+    const currentVersion = boardGameCoverVersion(currentSource);
+    const requestedVersion = boardGameCoverVersion(
+      "https://oss.gstonegames.com/static/image/gameimgZh/202103/requested-unused-base.jpg",
+    );
+    const currentKey = `gstone-images/versions/645/${currentVersion}.jpg`;
+    const baseCancel = vi.fn(async () => {});
+    const base = {
+      ...storedObject([9], { version: "legacy", etag: "base" }),
+      body: { cancel: baseCancel } as unknown as ReadableStream<Uint8Array>,
+    };
+    const currentMirror = storedObject([7], {
+      version: currentVersion,
+      etag: "current",
+    });
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: currentSource }) },
+      requestedVersion,
+    );
+    mocks.get.mockImplementation(async (key: string) => {
+      if (key === mocks.baseKey) return base;
+      if (key === currentKey) return currentMirror;
+      return null;
+    });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(new Uint8Array([7]).buffer);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(baseCancel).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the latest versioned mirror when a refresh fails, then retries", async () => {

@@ -371,12 +371,17 @@ async function fillCoverFromSource(
     cleanupAbort = () =>
       controller.signal.removeEventListener("abort", onAbort);
     try {
-      const existing = await Promise.race([
-        c.env.R2.get(targetKey).catch(() => null),
-        aborted,
-      ]);
+      const recheck = c.env.R2.get(targetKey)
+        .then((object) => {
+          if (object && controller.signal.aborted) {
+            void discardObjectBody(object);
+          }
+          return object;
+        })
+        .catch(() => null);
+      const existing = await Promise.race([recheck, aborted]);
       if (controller.signal.aborted) {
-        if (existing?.body) await existing.body.cancel().catch(() => {});
+        await discardObjectBody(existing);
         return null;
       }
       if (existing) {
@@ -541,6 +546,10 @@ async function serveMirrorAsset(
   return serveStoredAsset(obj, contentType, cacheable);
 }
 
+async function discardObjectBody(obj: StoredAsset): Promise<void> {
+  if (obj?.body) await obj.body.cancel().catch(() => {});
+}
+
 async function serveCurrentVersionedMirror(
   c: Context<HonoCtxEnv>,
   gstoneId: number,
@@ -643,6 +652,12 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   if (obj) {
     const objectVersion = obj.customMetadata?.coverVersion;
     if (requestedVersion && objectVersion !== requestedVersion) {
+      // The base mirror is only a last-resort response. Release its body when
+      // a versioned source or fallback mirror wins this request.
+      const returnWithoutBase = async (response: Response) => {
+        await discardObjectBody(obj);
+        return response;
+      };
       const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
       let attemptedSource: string | null = null;
       let historicalChecked = false;
@@ -657,7 +672,7 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
             requestedVersion,
             true,
           );
-          if (response) return response;
+          if (response) return returnWithoutBase(response);
         } else {
           historicalChecked = true;
           const historicalUrl = await historicalCoverSourceSafe(
@@ -673,14 +688,14 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
               requestedVersion,
               true,
             );
-            if (response) return response;
+            if (response) return returnWithoutBase(response);
           }
           const currentMirror = await serveCurrentVersionedMirror(
             c,
             gstoneId,
             currentVersion,
           );
-          if (currentMirror) return currentMirror;
+          if (currentMirror) return returnWithoutBase(currentMirror);
         }
       }
       if (!historicalChecked) {
@@ -697,11 +712,11 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
             requestedVersion,
             true,
           );
-          if (response) return response;
+          if (response) return returnWithoutBase(response);
         }
       }
       const recentMirror = await serveRecentVersionedMirror(c, gstoneId);
-      if (recentMirror) return recentMirror;
+      if (recentMirror) return returnWithoutBase(recentMirror);
     }
 
     const cacheable = requestedVersion
