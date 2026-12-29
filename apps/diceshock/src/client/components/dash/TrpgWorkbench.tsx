@@ -5,6 +5,7 @@ import {
   type TrpgSessionFieldsFragment,
   useTrpgDashboardQuery,
 } from "@/client/graphql/__generated__/trpg";
+import { useIsMobile } from "@/client/hooks/useIsMobile";
 import { useTranslation } from "@/client/hooks/useTranslation";
 import { sessionPricing } from "@/shared/trpg/pricing";
 import dayjs from "@/shared/utils/dayjs-config";
@@ -18,6 +19,7 @@ import { WeekSchedule } from "./trpg/WeekSchedule";
 
 export function TrpgWorkbench() {
   const { t } = useTranslation();
+  const isMobile = useIsMobile();
   const [storeId, setStoreId] = useState("");
   const [mode, setMode] = useState("week");
   const [week, setWeek] = useState(() => {
@@ -62,12 +64,49 @@ export function TrpgWorkbench() {
   const canHost = data?.trpgProfile.canHost;
   const columns = useMemo<ColumnDef<TrpgSessionFieldsFragment, unknown>[]>(
     () => [
-      { accessorKey: "title", header: t("trpg.title"), size: 240 },
-      { accessorKey: "storeName", header: t("trpg.store") },
-      { accessorKey: "hostName", header: t("trpg.host") },
+      {
+        accessorKey: "title",
+        header: t("trpg.title"),
+        size: 200,
+        cell: ({ row }) => (
+          <span
+            className="block min-w-0 flex-1 truncate"
+            title={row.original.title}
+          >
+            {row.original.title}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "storeName",
+        header: t("trpg.store"),
+        size: 120,
+        cell: ({ row }) => (
+          <span
+            className="block min-w-0 flex-1 truncate"
+            title={row.original.storeName}
+          >
+            {row.original.storeName}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "hostName",
+        header: t("trpg.host"),
+        size: 110,
+        cell: ({ row }) => (
+          <span
+            className="block min-w-0 flex-1 truncate"
+            title={row.original.hostName}
+          >
+            {row.original.hostName}
+          </span>
+        ),
+      },
       {
         accessorKey: "sessionType",
         header: t("trpg.type"),
+        size: 110,
         cell: ({ row }) => sessionPricing(row.original.sessionType).label,
       },
       {
@@ -80,6 +119,7 @@ export function TrpgWorkbench() {
       {
         accessorKey: "status",
         header: t("trpg.state"),
+        size: 96,
         cell: ({ row }) => (
           <span className="badge badge-soft badge-sm">
             {t(`trpg.status.${row.original.status}`)}
@@ -400,6 +440,7 @@ export function TrpgWorkbench() {
               data={data?.trpgSessions.items ?? []}
               loading={loading}
               emptyMessage={error ? t("common.error") : t("trpg.noSessions")}
+              actionsColumnSize={isMobile ? 48 : 104}
               renderActions={(row) => (
                 <button
                   type="button"

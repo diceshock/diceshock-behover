@@ -234,6 +234,17 @@ describe("home session cards show the current account's booking", () => {
     expect(wxml).toContain("item.statusLabel");
   });
 
+  it("labels the filter as TRPG-only and explains that meetups remain visible", () => {
+    const wxml = readFileSync(
+      new URL("../src/pages/sessions/index.wxml", import.meta.url),
+      "utf8",
+    );
+    expect(wxml).toContain("{{filtersOpen ? '收起' : '跑团筛选'}}");
+    expect(wxml).toContain("以上条件仅筛选跑团场次，桌游和日麻约局仍会显示。");
+    expect(wxml).toContain("清除筛选");
+    expect(wxml).toContain("应用筛选");
+  });
+
   it("shows interested, pending and confirmed labels without losing the public status", async () => {
     sessionSeeds = [
       {

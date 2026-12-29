@@ -31,7 +31,7 @@
 
   <view class="date-tabs">
     <button wx:for="{{dateTabs}}" wx:key="key" class="chip {{dateTab === item.key ? 'primary' : ''}}" data-key="{{item.key}}" bindtap="selectDateTab">{{item.label}}</button>
-    <button wx:if="{{kind === '' || kind === 'trpg'}}" class="chip chip-filter {{filtersOpen ? 'primary' : ''}}" bindtap="toggleFilters">{{filtersOpen ? '收起' : '筛选'}}</button>
+    <button wx:if="{{kind === '' || kind === 'trpg'}}" class="chip chip-filter {{filtersOpen ? 'primary' : ''}}" bindtap="toggleFilters">{{filtersOpen ? '收起' : '跑团筛选'}}</button>
   </view>
 
   <view wx:if="{{filtersOpen}}" class="card filter-panel">
@@ -47,6 +47,7 @@
         <input placeholder="如 新手友好" value="{{tag}}" bindinput="inputTag" maxlength="20"/>
       </view>
     </view>
+    <view class="muted" style="margin-top: 14rpx; line-height: 1.5;">以上条件仅筛选跑团场次，桌游和日麻约局仍会显示。</view>
     <view class="split filter-actions">
       <button class="chip {{available ? 'primary' : ''}}" bindtap="toggleAvailable">{{available ? '仅看有余位' : '不限席位'}}</button>
       <button class="chip" bindtap="clearFilters" disabled="{{busy}}">清除筛选</button>
