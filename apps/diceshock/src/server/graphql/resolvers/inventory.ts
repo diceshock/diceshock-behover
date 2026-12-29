@@ -4,6 +4,7 @@ import dbFactory, {
   storeInventoryTable,
 } from "@lib/db";
 import { z } from "zod/v4";
+import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -12,16 +13,6 @@ import { zodToGraphQLError } from "../validate";
 
 type InventoryRow = typeof storeInventoryTable.$inferSelect;
 type GameRow = typeof boardGamesTable.$inferSelect;
-
-function coverUrl(content: unknown): string | null {
-  if (!content || typeof content !== "object") return null;
-  const col = content as { sch_cover_url?: unknown; eng_cover_url?: unknown };
-  if (typeof col.sch_cover_url === "string" && col.sch_cover_url)
-    return col.sch_cover_url;
-  if (typeof col.eng_cover_url === "string" && col.eng_cover_url)
-    return col.eng_cover_url;
-  return null;
-}
 
 function toGame(game: GameRow | null | undefined) {
   if (!game) return null;
@@ -38,7 +29,7 @@ function toGame(game: GameRow | null | undefined) {
       ? JSON.stringify(game.best_player_num)
       : null,
     content: game.content ? JSON.stringify(game.content) : null,
-    coverUrl: coverUrl(game.content),
+    coverUrl: boardGameCoverUrl(game.content, game.gstone_id),
     stock: null,
     stocks: [],
     removeDate: game.removeDate ? game.removeDate.toISOString() : null,
