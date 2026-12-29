@@ -390,6 +390,49 @@ function failPreferenceWrite() {
   });
 }
 
+it("prefixes a relative board-game cover URL with the API origin", async () => {
+  saveToken("token-A");
+  wx.request.mockImplementation((options: RequestOptions) => {
+    const query = options.data.query ?? "";
+    if (query === StoresDocument.toString()) {
+      respondStores(options);
+      return;
+    }
+    if (query === BoardGamesDocument.toString()) {
+      options.success({
+        statusCode: 200,
+        data: {
+          data: {
+            ownedBoardGames: [
+              {
+                id: "game-1",
+                schName: "卡坦岛",
+                engName: "Catan",
+                playerNum: "[3,4]",
+                bestPlayerNum: "[4]",
+                coverUrl: "/cdn/gstone-images/645.jpg",
+                gstoneRating: 8.5,
+                stock: 1,
+              },
+            ],
+          },
+        },
+      });
+      return;
+    }
+    throw new Error("unexpected request");
+  });
+
+  const games = await loadGamesPage();
+  games.onLoad({});
+  games.onShow();
+  await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+  expect((games.data.games[0] as { coverUrl: string }).coverUrl).toBe(
+    "https://example.test/cdn/gstone-images/645.jpg",
+  );
+  games.onUnload();
+});
+
 describe("pending board game selection ownership", () => {
   it("keeps a same-session selection without storing the raw token", async () => {
     const active = await setupActive();

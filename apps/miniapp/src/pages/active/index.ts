@@ -78,9 +78,18 @@ definePage({
     const othersCount = active.registrations.filter(
       (person) => !person.isWatching && person.userId !== active.creatorId,
     ).length;
+    const activeView = active.boardGame
+      ? {
+          ...active,
+          boardGame: {
+            ...active.boardGame,
+            coverUrl: mediaUrl(active.boardGame.coverUrl),
+          },
+        }
+      : active;
     if (!this.disposed)
       this.setData({
-        active,
+        active: activeView,
         dateText: dateLabel(active.date),
         timeText: active.time ?? "时间待定",
         storeName,

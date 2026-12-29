@@ -2,7 +2,7 @@ import {
   BoardGameDocument,
   type BoardGameQuery,
 } from "../../graphql/__generated__/operations";
-import { graphql } from "../../services/client";
+import { graphql, mediaUrl } from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type GameDetail = NonNullable<BoardGameQuery["ownedBoardGame"]>;
@@ -104,7 +104,7 @@ definePage({
         game: ownedBoardGame,
         name: ownedBoardGame.schName || ownedBoardGame.engName || "桌游",
         engName: ownedBoardGame.engName ?? "",
-        coverUrl: ownedBoardGame.coverUrl ?? "",
+        coverUrl: mediaUrl(ownedBoardGame.coverUrl),
         playerText: rangeText(parseNums(ownedBoardGame.playerNum)),
         bestText: (() => {
           const best = parseNums(ownedBoardGame.bestPlayerNum);

@@ -1,0 +1,80 @@
+import { describe, expect, it } from "vitest";
+import {
+  boardGameContentCoverUrl,
+  boardGameCoverUrl,
+  boardGameSourceCoverUrl,
+} from "@/server/utils/boardGameCover";
+
+const schCover =
+  "https://oss.gstonegames.com/static/image/gameimgZh/202104/c_2382709149161_77c61c62.jpg";
+const engCover =
+  "https://oss.gstonegames.com/static/image/gameimgEh/20190814/1565839119890120231.jpg";
+
+describe("boardGameCoverUrl", () => {
+  it("uses the R2 mirror path for a valid gstone id", () => {
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: schCover, eng_cover_url: engCover },
+        645,
+      ),
+    ).toBe("/cdn/gstone-images/645.jpg");
+  });
+
+  it("uses the mirror even when only an English cover exists", () => {
+    expect(boardGameCoverUrl({ eng_cover_url: engCover }, 47852)).toBe(
+      "/cdn/gstone-images/47852.jpg",
+    );
+  });
+
+  it("falls back to the original content cover when there is no gstone id", () => {
+    expect(boardGameCoverUrl({ eng_cover_url: engCover }, null)).toBe(engCover);
+    expect(boardGameCoverUrl({ eng_cover_url: engCover })).toBe(engCover);
+  });
+
+  it("prefers the Chinese original cover, then the English one", () => {
+    expect(
+      boardGameCoverUrl(
+        { sch_cover_url: schCover, eng_cover_url: engCover },
+        undefined,
+      ),
+    ).toBe(schCover);
+    expect(boardGameCoverUrl({ sch_cover_url: "", eng_cover_url: engCover })).toBe(
+      engCover,
+    );
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "645", null])(
+    "does not create a mirror path for invalid gstone id %s",
+    (gstoneId) => {
+      expect(boardGameCoverUrl({ eng_cover_url: engCover }, gstoneId)).toBe(
+        engCover,
+      );
+    },
+  );
+
+  it("returns null for missing or malformed content", () => {
+    expect(boardGameContentCoverUrl(null)).toBeNull();
+    expect(boardGameContentCoverUrl("cover")).toBeNull();
+    expect(boardGameContentCoverUrl({ sch_cover_url: "  " })).toBeNull();
+  });
+});
+
+describe("boardGameSourceCoverUrl", () => {
+  it("accepts only the trusted gstone image host over HTTPS", () => {
+    expect(
+      boardGameSourceCoverUrl({ sch_cover_url: `${schCover}?x=1` }),
+    ).toBe(`${schCover}?x=1`);
+    expect(
+      boardGameSourceCoverUrl({
+        sch_cover_url: "https://oss.gstonegames.com.evil.test/a.jpg",
+        eng_cover_url: engCover,
+      }),
+    ).toBeNull();
+    expect(
+      boardGameSourceCoverUrl({ sch_cover_url: "http://oss.gstonegames.com/a.jpg" }),
+    ).toBeNull();
+    expect(
+      boardGameSourceCoverUrl({ sch_cover_url: "javascript:alert(1)" }),
+    ).toBeNull();
+  });
+});

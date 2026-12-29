@@ -3,7 +3,7 @@ import {
   type BoardGamesQuery,
   StoresDocument,
 } from "../../graphql/__generated__/operations";
-import { currentSessionMarker, graphql } from "../../services/client";
+import { currentSessionMarker, graphql, mediaUrl } from "../../services/client";
 import { definePage } from "../../utils/page";
 
 type GameItem = BoardGamesQuery["ownedBoardGames"][number];
@@ -85,7 +85,7 @@ function toCard(game: GameItem): GameCard {
     name: game.schName || game.engName || "未命名桌游",
     playerText: playerText(nums),
     bestText: best.length ? `最佳 ${best.join("/")} 人` : "",
-    coverUrl: game.coverUrl ?? "",
+    coverUrl: mediaUrl(game.coverUrl),
     rating: game.gstoneRating ? game.gstoneRating.toFixed(1) : "",
     initial: (game.schName || game.engName || "桌游").slice(0, 2),
     stockText:

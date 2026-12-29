@@ -8,6 +8,7 @@ import {
   currentSessionMarker,
   graphql,
   graphqlWithSession,
+  mediaUrl,
   readSession,
   SESSION_UNAVAILABLE_MESSAGE,
   sessionBoundState,
@@ -469,7 +470,7 @@ definePage({
     this.setData({
       boardGameId: picked.id,
       boardGameName: picked.name ?? "",
-      boardGameCover: picked.coverUrl ?? "",
+      boardGameCover: mediaUrl(picked.coverUrl),
     });
   },
   chooseGame() {
@@ -552,7 +553,7 @@ definePage({
         content: active.content ?? "",
         boardGameId: active.boardGame?.id ?? "",
         boardGameName: active.boardGame?.schName ?? "",
-        boardGameCover: active.boardGame?.coverUrl ?? "",
+        boardGameCover: mediaUrl(active.boardGame?.coverUrl),
         date: active.date,
         time: active.time ?? "",
         maxPlayers: String(active.maxPlayers),
