@@ -1,6 +1,14 @@
+import { Animation, Image, ImageType } from "imagescript";
+
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_BIT_DEPTHS = new Set([1, 2, 4, 8, 16]);
 const PNG_COLOR_TYPES = new Set([0, 2, 3, 4, 6]);
+const MAX_DECODABLE_PIXELS = 16_000_000;
+const IMAGE_SCRIPT_FORMATS = {
+  "image/jpeg": "jpeg",
+  "image/png": "png",
+  "image/webp": "webp",
+} as const;
 
 let crcTable: Uint32Array | null = null;
 
@@ -393,4 +401,37 @@ export function detectCompleteBitmapType(
   )
     return isCompleteWebp(bytes) ? "image/webp" : null;
   return null;
+}
+
+/** Require both a complete container and a successful decode of its pixels. */
+export async function detectDecodableBitmapType(
+  source: ArrayBuffer,
+): Promise<"image/jpeg" | "image/png" | "image/webp" | null> {
+  const detected = detectCompleteBitmapType(source);
+  if (!detected) return null;
+  try {
+    const bytes = new Uint8Array(source);
+    const info = ImageType.info(bytes);
+    if (
+      !info ||
+      info.format !== IMAGE_SCRIPT_FORMATS[detected] ||
+      !info.width ||
+      !info.height ||
+      info.width * info.height > MAX_DECODABLE_PIXELS
+    )
+      return null;
+    const options = {
+      maxPixels: MAX_DECODABLE_PIXELS,
+      applyOrientation: false,
+      applyColorProfile: false,
+    };
+    if (info.frameCount > 1) {
+      await Animation.decode(bytes, options);
+    } else {
+      await Image.decode(bytes, options);
+    }
+    return detected;
+  } catch {
+    return null;
+  }
 }

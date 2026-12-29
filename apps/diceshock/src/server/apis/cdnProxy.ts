@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import type { HonoCtxEnv } from "@/shared/types";
-import { detectCompleteBitmapType } from "../utils/bitmapIntegrity";
+import { detectDecodableBitmapType } from "../utils/bitmapIntegrity";
 import {
   BOARD_GAME_COVER_VERSION_PATTERN,
   boardGameCoverVersion,
@@ -12,6 +12,7 @@ const MAX_GSTONE_COVER_BYTES = 10 * 1024 * 1024;
 export const GSTONE_COVER_FETCH_TIMEOUT_MS = 5_000;
 const PRODUCTION_AUTH_ORIGIN = "https://diceshock.com";
 const PREVIEW_KEY_PREFIX = "preview/";
+const VERSIONED_COVER_KEY_PREFIX = "gstone-images/versions";
 const SOURCE_BITMAP_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const SERVABLE_BITMAP_TYPES = new Set([
   ...SOURCE_BITMAP_TYPES,
@@ -50,6 +51,17 @@ function coverStorageKey(c: Context<HonoCtxEnv>, key: string): string {
     // Missing/invalid AUTH_URL is treated as non-production.
   }
   return `${PREVIEW_KEY_PREFIX}${key}`;
+}
+
+function coverVersionStorageKey(
+  c: Context<HonoCtxEnv>,
+  gstoneId: number,
+  version: string,
+): string {
+  return coverStorageKey(
+    c,
+    `${VERSIONED_COVER_KEY_PREFIX}/${gstoneId}/${version}.jpg`,
+  );
 }
 
 async function readLimitedBytes(
@@ -162,7 +174,11 @@ async function loadSourceImage(
   let upstream: Response;
   try {
     // workerd only supports "follow" and "manual" for redirect mode.
-    upstream = await fetch(sourceUrl, { redirect: "manual", signal });
+    upstream = await fetch(sourceUrl, {
+      redirect: "manual",
+      signal,
+      headers: { "Accept-Encoding": "identity" },
+    });
   } catch {
     return null;
   }
@@ -186,6 +202,10 @@ async function loadSourceImage(
 
   const lengthHeader = upstream.headers.get("content-length");
   const contentLength = lengthHeader === null ? null : Number(lengthHeader);
+  const contentEncoding = (upstream.headers.get("content-encoding") ?? "")
+    .trim()
+    .toLowerCase();
+  const encoded = contentEncoding !== "" && contentEncoding !== "identity";
   if (
     contentLength !== null &&
     Number.isFinite(contentLength) &&
@@ -201,12 +221,13 @@ async function loadSourceImage(
   );
   if (!bytes || signal.aborted) return null;
   if (
+    !encoded &&
     contentLength !== null &&
     Number.isFinite(contentLength) &&
     bytes.byteLength !== contentLength
   )
     return null;
-  const detectedType = detectCompleteBitmapType(bytes);
+  const detectedType = await detectDecodableBitmapType(bytes);
   if (!detectedType || detectedType !== contentType) return null;
   return { bytes, contentType: detectedType };
 }
@@ -244,20 +265,13 @@ async function putAndServe(
   image: SourceImage,
   version: string,
   cacheable: boolean,
-  existing: StoredAsset,
 ): Promise<Response> {
   let committed = false;
   try {
-    const onlyIf = new Headers();
-    if (existing) {
-      onlyIf.set("If-Match", existing.httpEtag);
-    } else {
-      onlyIf.set("If-None-Match", "*");
-    }
     const stored = await c.env.R2.put(storageKey, image.bytes, {
       httpMetadata: { contentType: image.contentType },
       customMetadata: { coverVersion: version },
-      onlyIf,
+      onlyIf: new Headers({ "If-None-Match": "*" }),
     });
     committed = stored !== null;
   } catch {
@@ -290,6 +304,21 @@ function serveStoredAsset(
   return new Response(obj.body, { headers });
 }
 
+async function serveMirrorAsset(
+  obj: StoredAsset,
+  key: string,
+  cacheable: boolean,
+): Promise<Response | null> {
+  if (!obj) return null;
+  const rawContentType = obj.httpMetadata?.contentType || guessContentType(key);
+  const contentType = normalizeContentType(rawContentType);
+  if (!SERVABLE_BITMAP_TYPES.has(contentType)) {
+    if (obj.body) await obj.body.cancel().catch(() => {});
+    return null;
+  }
+  return serveStoredAsset(obj, contentType, cacheable);
+}
+
 /**
  * Serve R2 assets through the Worker at /cdn/* so Chinese users
  * can reach them via the Caddy proxy (same-origin, no CORS needed).
@@ -312,48 +341,65 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
     );
   }
 
+  const gstoneId = Number(mirror[1]);
   const requestedVersion = requestedCoverVersion(c);
   const storageKey = coverStorageKey(c, key);
+
+  if (requestedVersion) {
+    const versionedKey = coverVersionStorageKey(c, gstoneId, requestedVersion);
+    const versioned = await c.env.R2.get(versionedKey);
+    if (versioned) {
+      if (versioned.customMetadata?.coverVersion === requestedVersion) {
+        return (
+          (await serveMirrorAsset(versioned, versionedKey, true)) ??
+          c.text("Not found", 404)
+        );
+      }
+      if (versioned.body) await versioned.body.cancel().catch(() => {});
+    }
+  }
+
   const obj = await c.env.R2.get(storageKey);
   if (obj) {
     const objectVersion = obj.customMetadata?.coverVersion;
     if (requestedVersion && objectVersion !== requestedVersion) {
-      const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
+      const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
       if (sourceUrl && boardGameCoverVersion(sourceUrl) === requestedVersion) {
         const image = await fetchSourceImage(sourceUrl);
         if (image) {
-          return putAndServe(c, storageKey, image, requestedVersion, true, obj);
+          return putAndServe(
+            c,
+            coverVersionStorageKey(c, gstoneId, requestedVersion),
+            image,
+            requestedVersion,
+            true,
+          );
         }
       }
     }
 
-    const rawContentType =
-      obj.httpMetadata?.contentType || guessContentType(key);
-    const contentType = normalizeContentType(rawContentType);
-    if (!SERVABLE_BITMAP_TYPES.has(contentType)) {
-      if (obj.body) await obj.body.cancel().catch(() => {});
-      return c.text("Not found", 404);
-    }
     const cacheable = requestedVersion
       ? objectVersion === requestedVersion
       : true;
     return (
-      serveStoredAsset(obj, contentType, cacheable) ?? c.text("Not found", 404)
+      (await serveMirrorAsset(obj, key, cacheable)) ?? c.text("Not found", 404)
     );
   }
 
-  const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
+  const sourceUrl = await currentCoverSourceSafe(c, gstoneId);
   if (sourceUrl) {
     const image = await fetchSourceImage(sourceUrl);
     if (image) {
       const version = boardGameCoverVersion(sourceUrl);
+      const targetKey = requestedVersion
+        ? coverVersionStorageKey(c, gstoneId, version)
+        : storageKey;
       return putAndServe(
         c,
-        storageKey,
+        targetKey,
         image,
         version,
         !requestedVersion || requestedVersion === version,
-        null,
       );
     }
   }

@@ -218,6 +218,9 @@ importers:
       i18next:
         specifier: ^25.8.20
         version: 25.10.10(typescript@5.9.3)
+      imagescript:
+        specifier: 4.5.1
+        version: 4.5.1
       jotai:
         specifier: ^2.18.1
         version: 2.20.1(@babel/core@7.29.7)(@babel/template@7.29.7)(@types/react@19.2.17)(react@19.2.7)
@@ -7931,6 +7934,10 @@ packages:
   ignore@7.0.5:
     resolution: {integrity: sha512-Hs59xBNfUIunMFgWAbGX5cq6893IbWg4KnrjbYwX3tx0ztorVgTDA6B2sxf8ejHJ4wz8BqGUMYlnzNBer5NvGg==}
     engines: {node: '>= 4'}
+
+  imagescript@4.5.1:
+    resolution: {integrity: sha512-7HNCyzrYe3MSsp3qB7Y29G75dizXpM/NAEnHvm6Hy4ch3OIo9/y+hUg517mDFsji+1PIU33OdyMAX0O2elDQVQ==}
+    engines: {node: '>=22.13.0'}
 
   immer@11.1.8:
     resolution: {integrity: sha512-/tbkHMW7y10Lx6i1crLjD4/OhNkRG+Fo7byZHtah0547nIeXYcpIXaUh0IAQY6gO5459qpGGYapcEOHtFXkIuA==}
@@ -18800,6 +18807,8 @@ snapshots:
   ignore@7.0.14: {}
 
   ignore@7.0.5: {}
+
+  imagescript@4.5.1: {}
 
   immer@11.1.8: {}
 

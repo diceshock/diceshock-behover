@@ -65,6 +65,34 @@ function withoutJpegSegment(image: number[], marker: number): number[] {
   return result;
 }
 
+function withoutJpegSegmentAt(
+  image: number[],
+  marker: number,
+  targetIndex: number,
+): number[] {
+  const result = image.slice(0, 2);
+  let offset = 2;
+  let seen = 0;
+  while (offset < image.length) {
+    if (image[offset] !== 0xff) {
+      result.push(...image.slice(offset));
+      break;
+    }
+    const segmentMarker = image[offset + 1];
+    if (segmentMarker === 0xda || segmentMarker === 0xd9) {
+      result.push(...image.slice(offset));
+      break;
+    }
+    const length = (image[offset + 2] << 8) | image[offset + 3];
+    const matches = segmentMarker === marker;
+    if (!matches || seen !== targetIndex)
+      result.push(...image.slice(offset, offset + 2 + length));
+    if (matches) seen += 1;
+    offset += 2 + length;
+  }
+  return result;
+}
+
 // Each sample was generated from a 2x2 RGB Pillow image and is decodable.
 // They are deliberately complete containers so tests distinguish real images
 // from header-only or truncated payloads.
@@ -86,6 +114,9 @@ export const completeAlphaWebp = decode(
 export const completePalettePng = decode(
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAIAQMAAAD+wSzIAAAAA1BMVEUUeNzU1lt3AAAAC0lEQVR42mNgQAUAABAAAaoZ+IIAAAAASUVORK5CYII=",
 );
+export const incompleteOneByteIdatPng = decode(
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAAUlEQVR4duaE5gAAAABJRU5ErkJggg==",
+);
 
 export const completeImageBytes = {
   "image/jpeg": completeJpeg,
@@ -98,6 +129,11 @@ export const incompleteJpegNoQuantization = withoutJpegSegment(
   0xdb,
 );
 export const incompleteJpegNoHuffman = withoutJpegSegment(completeJpeg, 0xc4);
+export const incompleteJpegMissingSecondQuantization = withoutJpegSegmentAt(
+  completeJpeg,
+  0xdb,
+  1,
+);
 export const incompletePalettePng = withoutPngChunk(
   completePalettePng,
   "PLTE",
@@ -118,3 +154,6 @@ export const incompleteHeaderOnlyWebps = {
     { type: "ANMF", data: anmfHeaderOnly },
   ]),
 };
+export const incompleteVp8lWithOneByte = riffWebp([
+  { type: "VP8L", data: [0x2f, 0x01, 0x40, 0x00, 0x00, 0x00] },
+]);

@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { detectCompleteBitmapType } from "@/server/utils/bitmapIntegrity";
+import {
+  detectCompleteBitmapType,
+  detectDecodableBitmapType,
+} from "@/server/utils/bitmapIntegrity";
 import {
   completeAlphaPng,
   completeAlphaWebp,
   completeImageBytes,
   completePalettePng,
   incompleteHeaderOnlyWebps,
+  incompleteJpegMissingSecondQuantization,
   incompleteJpegNoHuffman,
   incompleteJpegNoQuantization,
+  incompleteOneByteIdatPng,
   incompletePalettePng,
+  incompleteVp8lWithOneByte,
 } from "../fixtures/bitmapImages";
 
 function bufferOf(bytes: number[]): ArrayBuffer {
@@ -81,5 +87,38 @@ describe("detectCompleteBitmapType", () => {
     const webp = [...completeImageBytes["image/webp"]];
     webp[4] = (webp[4] ?? 0) + 1;
     expect(detectCompleteBitmapType(bufferOf(webp))).toBeNull();
+  });
+
+  it("decodes complete JPEG, PNG and WebP fixtures", async () => {
+    for (const [type, bytes] of Object.entries(completeImageBytes)) {
+      await expect(detectDecodableBitmapType(bufferOf([...bytes]))).resolves.toBe(
+        type,
+      );
+    }
+    await expect(
+      detectDecodableBitmapType(bufferOf(completeAlphaPng)),
+    ).resolves.toBe("image/png");
+    await expect(
+      detectDecodableBitmapType(bufferOf(completeAlphaWebp)),
+    ).resolves.toBe("image/webp");
+    await expect(
+      detectDecodableBitmapType(bufferOf(completePalettePng)),
+    ).resolves.toBe("image/png");
+  });
+
+  it("rejects structurally plausible images that fail pixel decoding", async () => {
+    const samples = [
+      {
+        bytes: incompleteJpegMissingSecondQuantization,
+        structuralType: "image/jpeg",
+      },
+      { bytes: incompleteOneByteIdatPng, structuralType: "image/png" },
+      { bytes: incompleteVp8lWithOneByte, structuralType: "image/webp" },
+    ];
+    for (const sample of samples) {
+      const buffer = bufferOf(sample.bytes);
+      expect(detectCompleteBitmapType(buffer)).toBe(sample.structuralType);
+      await expect(detectDecodableBitmapType(buffer)).resolves.toBeNull();
+    }
   });
 });
