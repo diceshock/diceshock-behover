@@ -6,9 +6,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ActiveItem,
+  applyFeedCoverFailures,
   buildFeed,
   clearFeedCover,
   dateTabFilters,
+  feedCoverFailureKey,
 } from "../src/utils/feed";
 
 vi.hoisted(() => {
@@ -164,5 +166,34 @@ describe("active card seats", () => {
       "https://example.test/cdn/gstone-images/645.jpg",
     );
     expect(clearFeedCover(cleared, "a1")).toBe(cleared);
+  });
+
+  it("11 | keeps a failure keyed to its URL so a new cover version can retry", () => {
+    const feedFor = (coverUrl: string) =>
+      buildFeed({
+        sessionCards: [],
+        actives: [
+          activeItem({
+            boardGame: { schName: "卡坦岛", coverUrl },
+          }),
+        ],
+        storeNames: new Map([["s1", "光谷"]]),
+        branch: "",
+        dateTab: "",
+        kind: "board",
+      });
+    const originalCover = "/cdn/gstone-images/645.jpg";
+    const failedUrl = "https://example.test/cdn/gstone-images/645.jpg";
+    const failures = new Set([feedCoverFailureKey("a1", failedUrl)]);
+    const original = feedFor(originalCover);
+
+    const cleared = applyFeedCoverFailures(original, failures);
+    expect(cleared[0]?.cards[0]?.cover).toBe("");
+    expect(original[0]?.cards[0]?.cover).toBe(failedUrl);
+
+    const updated = feedFor(`${originalCover}?v=2`);
+    expect(applyFeedCoverFailures(updated, failures)[0]?.cards[0]?.cover).toBe(
+      "https://example.test/cdn/gstone-images/645.jpg?v=2",
+    );
   });
 });

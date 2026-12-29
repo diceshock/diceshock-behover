@@ -9,10 +9,12 @@ import { graphql } from "../../services/client";
 import { recruitmentBoard } from "../../utils/board";
 import {
   type ActiveItem,
+  applyFeedCoverFailures,
   buildFeed,
   clearFeedCover,
   dateTabFilters,
   type FeedGroup,
+  feedCoverFailureKey,
 } from "../../utils/feed";
 import { definePage } from "../../utils/page";
 
@@ -66,6 +68,10 @@ definePage({
     hasMore: false,
     activesHasMore: false,
   },
+  feedCoverFailures: new Set<string>(),
+  onLoad() {
+    this.feedCoverFailures = new Set<string>();
+  },
   activesOffset: 0,
   onShow() {
     this.load(false);
@@ -92,14 +98,17 @@ definePage({
     );
   },
   rebuildFeed() {
-    const feed = buildFeed({
-      sessionCards: this.sessionCards(),
-      actives: this.data.actives,
-      storeNames: this.storeNames(),
-      branch: this.data.branch,
-      dateTab: this.data.dateTab,
-      kind: this.data.kind,
-    });
+    const feed = applyFeedCoverFailures(
+      buildFeed({
+        sessionCards: this.sessionCards(),
+        actives: this.data.actives,
+        storeNames: this.storeNames(),
+        branch: this.data.branch,
+        dateTab: this.data.dateTab,
+        kind: this.data.kind,
+      }),
+      this.feedCoverFailures,
+    );
     this.setData({
       feed,
       feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
@@ -110,6 +119,11 @@ definePage({
   ) {
     const id = e.currentTarget.dataset.id ?? "";
     if (!id) return;
+    const failed = this.data.feed
+      .flatMap((group) => group.cards)
+      .find((card) => card.id === id && card.cover);
+    if (!failed?.cover) return;
+    this.feedCoverFailures.add(feedCoverFailureKey(id, failed.cover));
     const feed = clearFeedCover(this.data.feed, id);
     if (feed !== this.data.feed) this.setData({ feed });
   },
@@ -193,6 +207,7 @@ definePage({
         cover: storeMedia[s.id]?.cover || "",
       }));
       if (this.disposed) return;
+      if (!append) this.feedCoverFailures.clear();
       this.setData({
         sessions,
         actives,

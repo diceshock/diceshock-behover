@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import type { Context } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,14 +7,15 @@ import {
 } from "@/server/apis/cdnProxy";
 import { boardGameCoverVersion } from "@/server/utils/boardGameCover";
 import type { HonoCtxEnv } from "@/shared/types";
+import { completeImageBytes } from "../fixtures/bitmapImages";
 
 const sourceCover =
   "https://oss.gstonegames.com/static/image/gameimgZh/202104/c_2382709149161_77c61c62.jpg";
 const previewSourceCover =
   "https://oss.gstonegames.com/static/image/gameimgZh/preview.jpg";
 const sourceVersion = boardGameCoverVersion(sourceCover);
-const jpegBytes = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
-const pngBytes = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0];
+const jpegBytes = completeImageBytes["image/jpeg"];
+const pngBytes = completeImageBytes["image/png"];
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 const PRODUCTION_AUTH_URL = "https://diceshock.com";
 const PREVIEW_AUTH_URL = "https://diceshock-behover-preview.hndppt.workers.dev";
@@ -23,14 +25,17 @@ type CoverFields = {
   eng_cover_url?: unknown;
 };
 
+type CoverRow = { content?: unknown };
+
 function coverRow(fields: CoverFields): CoverFields {
   return fields;
 }
 
 function coverRows(
   rows: CoverFields | CoverFields[] | null | undefined,
-): CoverFields[] {
-  return Array.isArray(rows) ? rows : rows ? [rows] : [];
+): CoverRow[] {
+  const list = Array.isArray(rows) ? rows : rows ? [rows] : [];
+  return list.map((fields) => ({ content: JSON.stringify(fields) }));
 }
 
 function createContext(
@@ -72,6 +77,56 @@ function createContext(
     get,
     put,
     text,
+  };
+}
+
+function createSqliteContext(
+  rows: Array<{
+    gstoneId: number;
+    removeDate: number;
+    content: string | Uint8Array;
+  }>,
+  authUrl = PRODUCTION_AUTH_URL,
+) {
+  const db = new DatabaseSync(":memory:");
+  db.exec(
+    "CREATE TABLE board_games_table (gstone_id INTEGER, content BLOB, removeDate INTEGER);",
+  );
+  const insert = db.prepare(
+    "INSERT INTO board_games_table (gstone_id, content, removeDate) VALUES (?, ?, ?);",
+  );
+  for (const row of rows) {
+    insert.run(row.gstoneId, row.content, row.removeDate);
+  }
+  const prepare = vi.fn((sql: string) => ({
+    bind(gstoneId: number) {
+      return {
+        all: async () => ({
+          results: db.prepare(sql).all(gstoneId),
+        }),
+      };
+    },
+  }));
+  const get = vi.fn().mockResolvedValue(null);
+  const put = vi.fn().mockResolvedValue(undefined);
+  const url = new URL("http://example.test/cdn/gstone-images/645.jpg");
+  const context = {
+    req: { path: "/cdn/gstone-images/645.jpg", url: url.toString() },
+    env: {
+      AUTH_URL: authUrl,
+      DB: { prepare },
+      R2: { get, put },
+    },
+    text: vi.fn(
+      (body: string, status: number) => new Response(body, { status }),
+    ),
+  };
+  return {
+    context: context as unknown as Context<HonoCtxEnv>,
+    db,
+    prepare,
+    get,
+    put,
   };
 }
 
@@ -244,7 +299,9 @@ describe("cdnProxy gstone cover mirror", () => {
     mocks.get.mockImplementation(async () => storedObject([9]));
     mocks.all
       .mockReset()
-      .mockResolvedValue({ results: [coverRow({ sch_cover_url: sourceCover })] });
+      .mockResolvedValue({
+        results: coverRows({ sch_cover_url: sourceCover }),
+      });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response("unavailable", { status: 503 }))
@@ -716,6 +773,191 @@ describe("cdnProxy gstone cover mirror", () => {
       expect(fetchMock).not.toHaveBeenCalled();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("accepts complete decodable source images for every supported bitmap type", async () => {
+    for (const [contentType, bytes] of Object.entries(completeImageBytes)) {
+      const mocks = createContext({
+        active: coverRow({ sch_cover_url: sourceCover }),
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(imageResponse([...bytes], contentType)),
+      );
+
+      const response = await cdnProxy(mocks.context);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe(contentType);
+      expect(await response.arrayBuffer()).toEqual(
+        new Uint8Array(bytes).buffer,
+      );
+      expect(mocks.put).toHaveBeenCalledWith(
+        "gstone-images/645.jpg",
+        expect.any(ArrayBuffer),
+        {
+          httpMetadata: { contentType },
+          customMetadata: { coverVersion: sourceVersion },
+        },
+      );
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects truncated source images even when the declared length matches", async () => {
+    for (const [contentType, bytes] of Object.entries(completeImageBytes)) {
+      const truncated = bytes.slice(0, -1);
+      const mocks = createContext({
+        active: coverRow({ sch_cover_url: sourceCover }),
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(
+          imageResponse(truncated, contentType, {
+            "content-length": String(truncated.length),
+          }),
+        ),
+      );
+
+      const response = await cdnProxy(mocks.context);
+
+      expect(response.status).toBe(404);
+      expect(mocks.put).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the old mirror with no-store when a refresh returns a truncated JPEG", async () => {
+    const truncated = jpegBytes.slice(0, -1);
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      sourceVersion,
+    );
+    mocks.get.mockResolvedValueOnce(storedObject([9, 8]));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        imageResponse(truncated, "image/jpeg", {
+          "content-length": String(truncated.length),
+        }),
+      ),
+    );
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(
+      new Uint8Array([9, 8]).buffer,
+    );
+    expect(mocks.put).not.toHaveBeenCalled();
+  });
+
+  it("skips malformed legacy BLOB JSON and falls back to an older valid historical cover", async () => {
+    const sqlite = createSqliteContext([
+      {
+        gstoneId: 645,
+        removeDate: 0,
+        content: new TextEncoder().encode('{"sch_cover_url":'),
+      },
+      { gstoneId: 645, removeDate: 20, content: new Uint8Array() },
+      {
+        gstoneId: 645,
+        removeDate: 10,
+        content: JSON.stringify({ sch_cover_url: sourceCover }),
+      },
+    ]);
+    try {
+      const fetchMock = vi.fn().mockResolvedValue(imageResponse());
+      vi.stubGlobal("fetch", fetchMock);
+
+      const response = await cdnProxy(sqlite.context);
+
+      expect(response.status).toBe(200);
+      expect(fetchMock).toHaveBeenCalledWith(
+        sourceCover,
+        expect.objectContaining({
+          redirect: "manual",
+          signal: expect.any(AbortSignal),
+        }),
+      );
+      expect(sqlite.prepare).toHaveBeenCalledTimes(2);
+      expect(String(sqlite.prepare.mock.calls[0]?.[0])).toContain(
+        "removeDate = 0",
+      );
+      expect(String(sqlite.prepare.mock.calls[1]?.[0])).toContain(
+        "ORDER BY removeDate DESC",
+      );
+      expect(sqlite.put).toHaveBeenCalledWith(
+        "gstone-images/645.jpg",
+        expect.any(ArrayBuffer),
+        {
+          httpMetadata: { contentType: "image/jpeg" },
+          customMetadata: { coverVersion: sourceVersion },
+        },
+      );
+    } finally {
+      sqlite.db.close();
+    }
+  });
+
+  it("normalizes existing mirror MIME types before the bitmap whitelist", async () => {
+    for (const contentType of ["Image/JPEG", "image/jpeg; charset=binary"]) {
+      const mocks = createContext();
+      mocks.get.mockResolvedValueOnce(storedObject([9, 8], { contentType }));
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+
+      const response = await cdnProxy(mocks.context);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/jpeg");
+      expect(response.headers.get("cache-control")).toContain(
+        "max-age=31536000",
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("serves a legacy mirror with normalized MIME and no-store after a failed refresh", async () => {
+    const mocks = createContext(
+      { active: coverRow({ sch_cover_url: sourceCover }) },
+      sourceVersion,
+    );
+    mocks.get.mockResolvedValueOnce(
+      storedObject([9, 8], { contentType: "image/jpeg; charset=binary" }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("unavailable", { status: 503 })),
+    );
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.arrayBuffer()).toEqual(
+      new Uint8Array([9, 8]).buffer,
+    );
+  });
+
+  it("still rejects an existing mirror whose normalized MIME is SVG", async () => {
+    const mocks = createContext({}, sourceVersion);
+    mocks.get.mockResolvedValueOnce(
+      storedObject([9, 8], {
+        contentType: "image/svg+xml",
+        version: sourceVersion,
+      }),
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await cdnProxy(mocks.context);
+
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("returns 404 when neither an active nor historical row exists", async () => {

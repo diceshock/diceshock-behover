@@ -154,6 +154,34 @@ export function clearFeedCover(feed: FeedGroup[], id: string): FeedGroup[] {
   return changed ? next : feed;
 }
 
+/** Key a failed cover by both card and URL so a new URL can retry. */
+export function feedCoverFailureKey(id: string, cover: string): string {
+  return `${id}\u0000${cover}`;
+}
+
+/** Re-apply cover failures recorded during the current list load. */
+export function applyFeedCoverFailures(
+  feed: FeedGroup[],
+  failures: ReadonlySet<string>,
+): FeedGroup[] {
+  let changed = false;
+  const next = feed.map((group) => {
+    let groupChanged = false;
+    const cards = group.cards.map((card) => {
+      if (
+        !card.cover ||
+        !failures.has(feedCoverFailureKey(card.id, card.cover))
+      )
+        return card;
+      changed = true;
+      groupChanged = true;
+      return { ...card, cover: "" };
+    });
+    return groupChanged ? { ...group, cards } : group;
+  });
+  return changed ? next : feed;
+}
+
 /** Merge TRPG sessions and board-game actives into one date-grouped feed. */
 export function buildFeed(options: {
   sessionCards: BoardCard[];

@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import { detectCompleteBitmapType } from "@/server/utils/bitmapIntegrity";
+import {
+  completeAlphaPng,
+  completeAlphaWebp,
+  completeImageBytes,
+} from "../fixtures/bitmapImages";
+
+function bufferOf(bytes: number[]): ArrayBuffer {
+  return new Uint8Array(bytes).buffer;
+}
+
+describe("detectCompleteBitmapType", () => {
+  for (const [type, bytes] of Object.entries(completeImageBytes)) {
+    it(`accepts a complete decodable ${type} image`, () => {
+      expect(detectCompleteBitmapType(bufferOf([...bytes]))).toBe(type);
+    });
+
+    it(`rejects a truncated ${type} image with a valid header`, () => {
+      expect(detectCompleteBitmapType(bufferOf(bytes.slice(0, -1)))).toBeNull();
+    });
+  }
+
+  it("rejects a JPEG that reaches EOI without scan data", () => {
+    const jpeg = completeImageBytes["image/jpeg"];
+    const scanMarker = jpeg.findIndex(
+      (value, index) =>
+        value === 0xda &&
+        jpeg[index - 1] === 0xff &&
+        jpeg[index - 2] !== 0xff,
+    );
+    expect(scanMarker).toBeGreaterThan(0);
+    const scanLength = (jpeg[scanMarker + 1] << 8) | jpeg[scanMarker + 2];
+    const truncated = [
+      ...jpeg.slice(0, scanMarker + 1 + scanLength),
+      0xff,
+      0xd9,
+    ];
+    expect(detectCompleteBitmapType(bufferOf(truncated))).toBeNull();
+  });
+
+  it("accepts transparent PNG and WebP samples", () => {
+    expect(detectCompleteBitmapType(bufferOf(completeAlphaPng))).toBe(
+      "image/png",
+    );
+    expect(detectCompleteBitmapType(bufferOf(completeAlphaWebp))).toBe(
+      "image/webp",
+    );
+  });
+
+  it("rejects a PNG whose chunk CRC is corrupt", () => {
+    const png = [...completeImageBytes["image/png"]];
+    png[png.length - 1] = (png[png.length - 1] ?? 0) ^ 0xff;
+    expect(detectCompleteBitmapType(bufferOf(png))).toBeNull();
+  });
+
+  it("rejects a WebP with an inconsistent RIFF size", () => {
+    const webp = [...completeImageBytes["image/webp"]];
+    webp[4] = (webp[4] ?? 0) + 1;
+    expect(detectCompleteBitmapType(bufferOf(webp))).toBeNull();
+  });
+});

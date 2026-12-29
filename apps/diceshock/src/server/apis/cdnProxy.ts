@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { HonoCtxEnv } from "@/shared/types";
+import { detectCompleteBitmapType } from "../utils/bitmapIntegrity";
 import {
   BOARD_GAME_COVER_VERSION_PATTERN,
   boardGameCoverVersion,
@@ -17,21 +18,16 @@ const SERVABLE_BITMAP_TYPES = new Set([
   "image/gif",
   "image/avif",
 ]);
-const ACTIVE_COVER_CONTENT_SQL = `SELECT
-  json_extract(CAST(content AS TEXT), '$.sch_cover_url') AS sch_cover_url,
-  json_extract(CAST(content AS TEXT), '$.eng_cover_url') AS eng_cover_url
+const ACTIVE_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
   FROM board_games_table
   WHERE gstone_id = ? AND removeDate = 0`;
-const HISTORICAL_COVER_CONTENT_SQL = `SELECT
-  json_extract(CAST(content AS TEXT), '$.sch_cover_url') AS sch_cover_url,
-  json_extract(CAST(content AS TEXT), '$.eng_cover_url') AS eng_cover_url
+const HISTORICAL_COVER_CONTENT_SQL = `SELECT CAST(content AS TEXT) AS content
   FROM board_games_table
   WHERE gstone_id = ? AND removeDate > 0
   ORDER BY removeDate DESC`;
 
 type CoverFields = {
-  sch_cover_url?: unknown;
-  eng_cover_url?: unknown;
+  content?: unknown;
 };
 
 function assetHeaders(contentType: string, cacheable = true): Headers {
@@ -54,31 +50,6 @@ function coverStorageKey(c: Context<HonoCtxEnv>, key: string): string {
     // Missing/invalid AUTH_URL is treated as non-production.
   }
   return `${PREVIEW_KEY_PREFIX}${key}`;
-}
-
-function detectBitmapType(source: ArrayBuffer): string | null {
-  const bytes = new Uint8Array(source);
-  if (
-    bytes.length >= 3 &&
-    bytes[0] === 0xff &&
-    bytes[1] === 0xd8 &&
-    bytes[2] === 0xff
-  )
-    return "image/jpeg";
-  if (
-    bytes.length >= 8 &&
-    [137, 80, 78, 71, 13, 10, 26, 10].every(
-      (value, index) => bytes[index] === value,
-    )
-  )
-    return "image/png";
-  if (
-    bytes.length >= 12 &&
-    String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" &&
-    String.fromCharCode(...bytes.slice(8, 12)) === "WEBP"
-  )
-    return "image/webp";
-  return null;
 }
 
 async function readLimitedBytes(
@@ -137,11 +108,15 @@ async function coverRows(
 
 function sourceFromCoverRows(rows: CoverFields[]): string | null {
   for (const row of rows) {
-    const source = boardGameSourceCoverUrl({
-      sch_cover_url: row.sch_cover_url,
-      eng_cover_url: row.eng_cover_url,
-    });
-    if (source) return source;
+    if (typeof row.content !== "string" || !row.content) continue;
+    try {
+      // Parse each legacy row independently so one malformed JSON value cannot
+      // fail the whole fallback chain (and hides older usable covers).
+      const source = boardGameSourceCoverUrl(JSON.parse(row.content));
+      if (source) return source;
+    } catch {
+      // Ignore this row and keep looking for a usable cover.
+    }
   }
   return null;
 }
@@ -175,6 +150,10 @@ async function currentCoverSourceSafe(
 
 type SourceImage = { bytes: ArrayBuffer; contentType: string };
 
+function normalizeContentType(value: string | null | undefined): string {
+  return value?.split(";")[0]?.trim().toLowerCase() ?? "";
+}
+
 async function loadSourceImage(
   sourceUrl: string,
   signal: AbortSignal,
@@ -196,9 +175,9 @@ async function loadSourceImage(
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
   }
-  const contentType =
-    upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ??
-    "";
+  const contentType = normalizeContentType(
+    upstream.headers.get("content-type"),
+  );
   if (!SOURCE_BITMAP_TYPES.has(contentType)) {
     if (upstream.body) await upstream.body.cancel().catch(() => {});
     return null;
@@ -226,7 +205,7 @@ async function loadSourceImage(
     bytes.byteLength !== contentLength
   )
     return null;
-  const detectedType = detectBitmapType(bytes);
+  const detectedType = detectCompleteBitmapType(bytes);
   if (!detectedType || detectedType !== contentType) return null;
   return { bytes, contentType: detectedType };
 }
@@ -289,11 +268,10 @@ function requestedCoverVersion(c: Context<HonoCtxEnv>): string | null {
 
 function serveStoredAsset(
   obj: Awaited<ReturnType<HonoCtxEnv["Bindings"]["R2"]["get"]>>,
-  key: string,
+  contentType: string,
   cacheable: boolean,
 ): Response | null {
   if (!obj) return null;
-  const contentType = obj.httpMetadata?.contentType || guessContentType(key);
   const headers = assetHeaders(contentType, cacheable);
   if (obj.httpMetadata?.contentEncoding) {
     headers.set("Content-Encoding", obj.httpMetadata.contentEncoding);
@@ -313,9 +291,13 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
   if (!mirror) {
     // Only gstone covers have preview/version logic. Avatars, uploads, fonts
     // and all other R2 assets keep their original keys and immutable caching.
+    const stored = await c.env.R2.get(key);
     return (
-      serveStoredAsset(await c.env.R2.get(key), key, true) ??
-      c.text("Not found", 404)
+      serveStoredAsset(
+        stored,
+        stored?.httpMetadata?.contentType || guessContentType(key),
+        true,
+      ) ?? c.text("Not found", 404)
     );
   }
 
@@ -334,7 +316,9 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
       }
     }
 
-    const contentType = obj.httpMetadata?.contentType || guessContentType(key);
+    const rawContentType =
+      obj.httpMetadata?.contentType || guessContentType(key);
+    const contentType = normalizeContentType(rawContentType);
     if (!SERVABLE_BITMAP_TYPES.has(contentType)) {
       if (obj.body) await obj.body.cancel().catch(() => {});
       return c.text("Not found", 404);
@@ -342,7 +326,9 @@ export async function cdnProxy(c: Context<HonoCtxEnv>) {
     const cacheable = requestedVersion
       ? objectVersion === requestedVersion
       : true;
-    return serveStoredAsset(obj, key, cacheable) ?? c.text("Not found", 404);
+    return (
+      serveStoredAsset(obj, contentType, cacheable) ?? c.text("Not found", 404)
+    );
   }
 
   const sourceUrl = await currentCoverSourceSafe(c, Number(mirror[1]));
