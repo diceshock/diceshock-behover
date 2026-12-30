@@ -11,6 +11,7 @@ import {
   setUserDisabled,
   updateUserProfileAtomic,
 } from "@/server/services/privilege";
+import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
 import { mergeByPhone } from "@/server/utils/phoneMerge";
 import { updateUserRoleWithAccess } from "../../services/trpg/access";
 import type { GQLContext } from "../context";
@@ -125,15 +126,6 @@ const updateRoleSchema = z.object({
   role: z.enum(["CUSTOMER", "MEMBER", "HOST", "STAFF", "ADMIN"]),
 });
 
-function boardGameCoverUrl(content: unknown): string | null {
-  if (!content || typeof content !== "object") return null;
-  const col = content as { sch_cover_url?: unknown; eng_cover_url?: unknown };
-  if (typeof col.sch_cover_url === "string" && col.sch_cover_url)
-    return col.sch_cover_url;
-  if (typeof col.eng_cover_url === "string" && col.eng_cover_url)
-    return col.eng_cover_url;
-  return null;
-}
 const ownedGameFilterSchema = z.object({
   searchWords: z.string().nullable().optional(),
   numOfPlayers: z.number().int().nullable().optional(),
@@ -805,7 +797,7 @@ export const usersResolvers = {
           ? JSON.stringify(g.best_player_num)
           : null,
         content: g.content ? JSON.stringify(g.content) : null,
-        coverUrl: boardGameCoverUrl(g.content),
+        coverUrl: boardGameCoverUrl(g.content, g.gstone_id),
         stock: storeId ? (stockMap.get(g.id) ?? null) : null,
         stocks: [],
         removeDate: g.removeDate ? toIsoString(g.removeDate) : null,
@@ -883,7 +875,7 @@ export const usersResolvers = {
           ? JSON.stringify(game.best_player_num)
           : null,
         content: game.content ? JSON.stringify(game.content) : null,
-        coverUrl: boardGameCoverUrl(game.content),
+        coverUrl: boardGameCoverUrl(game.content, game.gstone_id),
         stock: stocks.reduce((sum, row) => sum + row.quantity, 0),
         stocks,
         removeDate: game.removeDate ? toIsoString(game.removeDate) : null,

@@ -7,6 +7,7 @@ import dbFactory, {
 import { z } from "zod/v4";
 import { hasRole } from "@/server/apis/wechat/graphql/permissions";
 import { assertPublicText, UGC_LIMITS } from "@/server/services/ugc";
+import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
 import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
@@ -334,16 +335,6 @@ function toGqlRegistration(
   };
 }
 
-function boardGameCoverUrl(content: unknown): string | null {
-  if (!content || typeof content !== "object") return null;
-  const col = content as { sch_cover_url?: unknown; eng_cover_url?: unknown };
-  if (typeof col.sch_cover_url === "string" && col.sch_cover_url)
-    return col.sch_cover_url;
-  if (typeof col.eng_cover_url === "string" && col.eng_cover_url)
-    return col.eng_cover_url;
-  return null;
-}
-
 function toGqlBoardGame(
   row: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | null {
@@ -361,7 +352,7 @@ function toGqlBoardGame(
       ? JSON.stringify(row.best_player_num)
       : null,
     content: row.content ? JSON.stringify(row.content) : null,
-    coverUrl: boardGameCoverUrl(row.content),
+    coverUrl: boardGameCoverUrl(row.content, row.gstone_id ?? row.gstoneId),
     stock: null,
     stocks: [],
     removeDate: row.removeDate
