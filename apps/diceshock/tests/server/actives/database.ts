@@ -56,7 +56,8 @@ export function createActiveDatabase() {
     CREATE UNIQUE INDEX uq_store_inventory_store_game
       ON store_inventory(store_id, board_game_id);
     CREATE TABLE board_game_sync_batches (
-      date INTEGER PRIMARY KEY NOT NULL,
+      seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+      date INTEGER NOT NULL UNIQUE,
       status TEXT NOT NULL DEFAULT 'staging'
         CHECK (status IN ('staging','complete','consumed','failed')),
       next_page INTEGER NOT NULL DEFAULT 0,

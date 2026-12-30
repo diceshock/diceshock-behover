@@ -35,6 +35,7 @@ it("0082 creates the batch lifecycle table, guard constraint and sync indexes", 
     .prepare("PRAGMA table_info('board_game_sync_batches')")
     .all() as Array<{ name: string }>;
   expect(columns.map((column) => column.name)).toEqual([
+    "seq",
     "date",
     "status",
     "next_page",

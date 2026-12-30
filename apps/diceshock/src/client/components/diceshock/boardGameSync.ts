@@ -41,12 +41,16 @@ export async function runBoardGameSync(
     const count = result.processed;
     if (typeof count !== "number" || !Number.isInteger(count) || count < 0)
       throw new Error("桌游同步返回了无效的处理数量，已保留现有桌游库");
-    if (count === 0) {
+    if (count > 0) {
+      fetched += count;
+      onProgress?.(fetched);
+    }
+    if (result.message === "complete") {
       completed = true;
       break;
     }
-    fetched += count;
-    onProgress?.(fetched);
+    if (count === 0)
+      throw new Error("桌游同步返回了空分页但未确认结束，已保留现有桌游库");
   }
   if (!completed)
     throw new Error("桌游分页超过安全上限，未能确认同步结束，已保留现有桌游库");

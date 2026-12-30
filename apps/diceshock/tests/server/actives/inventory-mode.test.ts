@@ -611,3 +611,258 @@ it("rejects inventory writes for hidden or staged board games", async () => {
     "已下架或正在同步",
   );
 });
+
+it("shows a NULL inventory status as unknown instead of available", async () => {
+  fixture.sqlite.exec(
+    "UPDATE store_inventory SET status=NULL, quantity=2 WHERE id='inv1'",
+  );
+  const rows = (await storeInventory(
+    null,
+    { storeId: "s1" },
+    staffContext(),
+  )) as Array<{ status: string }>;
+  expect(rows).toEqual([expect.objectContaining({ status: "unknown" })]);
+});
+
+it("rejects a new inventory write when the game is hidden before the write batch", async () => {
+  addStore("s2");
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g1'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(addInventory("s2", "g1")).rejects.toThrow(
+    "已下架或正在同步",
+  );
+  d1.batch = originalBatch;
+  expect(await storeMode("s2")).toBe("shared");
+  expect(inventoryRowCount("s2")).toBe(0);
+});
+
+it("rejects a cross-store inventory edit when the game is hidden before the write batch", async () => {
+  addStore("s2");
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g1'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    upsertInventory(
+      null,
+      {
+        input: {
+          id: "inv1",
+          storeId: "s2",
+          boardGameId: "g1",
+          quantity: 9,
+          status: "available",
+        },
+      },
+      staffContext(),
+    ),
+  ).rejects.toThrow("库存记录已变化，请刷新后重试");
+  d1.batch = originalBatch;
+  expect(await storeMode("s2")).toBe("shared");
+  expect(
+    fixture.sqlite
+      .prepare("SELECT store_id, quantity FROM store_inventory WHERE id='inv1'")
+      .get(),
+  ).toEqual({ store_id: "s1", quantity: 2 });
+});
+
+it("rejects explicit empty board game ids when creating or editing an active", async () => {
+  await expect(
+    create(
+      null,
+      { input: boardInput({ title: "empty game", boardGameId: "   " }) },
+      context(),
+    ),
+  ).rejects.toThrow("桌游不能为空");
+  const active = (await create(
+    null,
+    { input: boardInput({ title: "without game" }) },
+    context(),
+  )) as { id: string };
+  await expect(
+    update(null, { input: { id: active.id, boardGameId: "" } }, context()),
+  ).rejects.toThrow("桌游不能为空");
+});
+
+it("rejects creating an active when the game is hidden before the write batch", async () => {
+  const before = (
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM actives").get() as {
+      n: number;
+    }
+  ).n;
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g1'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "raced game",
+          storeId: "s1",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("已下架");
+  d1.batch = originalBatch;
+  expect(
+    (
+      fixture.sqlite.prepare("SELECT count(*) AS n FROM actives").get() as {
+        n: number;
+      }
+    ).n,
+  ).toBe(before);
+});
+
+it("rejects editing an active when the game is hidden before the write batch", async () => {
+  const active = (await create(
+    null,
+    {
+      input: boardInput({
+        title: "before race",
+        storeId: "s1",
+        boardGameId: "g1",
+      }),
+    },
+    context(),
+  )) as { id: string };
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g1'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    update(null, { input: { id: active.id, title: "after race" } }, context()),
+  ).rejects.toThrow("门店、桌游或库存已变化");
+  d1.batch = originalBatch;
+  expect(
+    fixture.sqlite
+      .prepare("SELECT title FROM actives WHERE id=?")
+      .get(active.id),
+  ).toEqual({ title: "before race" });
+});
+
+it("rejects creating an active when the store closes or managed stock disappears before the write batch", async () => {
+  const before = (
+    fixture.sqlite.prepare("SELECT count(*) AS n FROM actives").get() as {
+      n: number;
+    }
+  ).n;
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare("UPDATE stores SET is_active=0 WHERE id='s1'")
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "closed store race",
+          storeId: "s1",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("门店暂停营业");
+  d1.batch = originalBatch;
+
+  fixture.sqlite
+    .prepare("UPDATE stores SET is_active=1 WHERE id='s1'")
+    .run();
+  injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE store_inventory SET status='unavailable' WHERE id='inv1'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "stock race",
+          storeId: "s1",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("没有这款桌游的库存");
+  d1.batch = originalBatch;
+  expect(
+    (
+      fixture.sqlite.prepare("SELECT count(*) AS n FROM actives").get() as {
+        n: number;
+      }
+    ).n,
+  ).toBe(before);
+});

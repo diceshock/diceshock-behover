@@ -2,9 +2,10 @@ import { TrashIcon } from "@phosphor-icons/react/dist/ssr";
 import { createFileRoute } from "@tanstack/react-router";
 import { useReducer } from "react";
 import {
-  type InventoryStatus,
+  type InventoryFormStatus,
   initialInventoryForm,
   inventoryFormReducer,
+  isInventoryStatus,
 } from "@/client/components/diceshock/inventoryForm";
 import { useMsg } from "@/client/components/diceshock/Msg";
 import {
@@ -111,6 +112,10 @@ function InventoryPage() {
       msg.error("请选择门店和桌游");
       return;
     }
+    if (!isInventoryStatus(status)) {
+      msg.error("请选择合法的库存状态");
+      return;
+    }
     dispatch({ type: "saveStart" });
     try {
       await upsert({
@@ -148,8 +153,15 @@ function InventoryPage() {
       id: row.id,
       gameId: row.boardGame?.id ?? "",
       quantity: row.quantity,
-      status: row.status as InventoryStatus,
+      status: isInventoryStatus(row.status) ? row.status : "unknown",
     });
+  }
+
+  function statusText(status: string): string {
+    if (status === "available") return "可借";
+    if (status === "unavailable") return "不可借";
+    if (status === "damaged") return "损坏";
+    return "状态异常";
   }
 
   return (
@@ -282,10 +294,15 @@ function InventoryPage() {
               onChange={(event) =>
                 dispatch({
                   type: "setStatus",
-                  value: event.target.value as InventoryStatus,
+                  value: event.target.value as InventoryFormStatus,
                 })
               }
             >
+              {status === "unknown" ? (
+                <option value="unknown" disabled>
+                  状态异常，请选择
+                </option>
+              ) : null}
               <option value="available">可借</option>
               <option value="unavailable">不可借</option>
               <option value="damaged">损坏</option>
@@ -334,7 +351,7 @@ function InventoryPage() {
                 <tr key={row.id}>
                   <td>{row.boardGame?.schName ?? row.boardGame?.id}</td>
                   <td>{row.quantity}</td>
-                  <td>{row.status}</td>
+                  <td>{statusText(row.status)}</td>
                   <td className="text-right">
                     <button
                       type="button"

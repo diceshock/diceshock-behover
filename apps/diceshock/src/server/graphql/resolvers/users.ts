@@ -1170,7 +1170,7 @@ export const usersResolvers = {
         throw validationError("pageTo", "pageTo 必须大于 pageFrom");
       const dateValue = parseSyncBatchDate(input.date);
 
-      const processed = await BoardGame.syncBoardGamesPage(
+      const result = await BoardGame.syncBoardGamesPage(
         ctx.env.DB,
         input.pageFrom,
         input.pageTo,
@@ -1179,8 +1179,8 @@ export const usersResolvers = {
 
       return {
         success: true,
-        message: null,
-        processed,
+        message: result.completed ? "complete" : "staging",
+        processed: result.processed,
       };
     },
 

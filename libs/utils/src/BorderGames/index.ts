@@ -1,5 +1,4 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import db, { boardGamesTable } from "@lib/db";
 import dayjs from "dayjs";
 import _ from "lodash";
 
@@ -10,98 +9,101 @@ export * from "./types";
 const headers = new Headers();
 headers.append("Content-Type", "application/x-www-form-urlencoded");
 
-export async function fetchToDb(
-  d1: D1Database,
+async function fetchBoardGamesPage(
   pageFrom: number,
   pageTo: number,
-  date: number,
-) {
+): Promise<{ games: BoardGameCol[]; terminal: boolean }> {
   const pages = _.range(pageFrom, pageTo);
-
-  const chunkPromises: Promise<{ data: { game_list: BoardGameCol[] } }>[] =
-    pages.map((page) =>
-      fetch(
+  const results = await Promise.all(
+    pages.map(async (page) => {
+      const response = await fetch(
         "https://www.gstonegames.com/app/other_user_get_game/owned_games/",
         {
           method: "POST",
           headers,
           body: JSON.stringify({ user_id: "124991", page }),
         },
-      ).then(async (response) => {
-        if (!response.ok)
-          throw new Error(`桌游同步上游请求失败（HTTP ${response.status}）`);
-        return response.json();
-      }),
-    );
-
-  const chunkResults = await Promise.all(chunkPromises);
-  const fetched = chunkResults.flatMap((chunk) => {
-    const list = chunk?.data?.game_list;
-    if (!Array.isArray(list)) throw new Error("桌游同步返回数据格式异常");
-    return list;
-  });
-
-  if (!fetched.length) return null;
-  const invalid = fetched.find(
-    (game) =>
-      typeof game.id !== "number" ||
-      !Number.isSafeInteger(game.id) ||
-      game.id <= 0,
+      );
+      if (!response.ok)
+        throw new Error(`桌游同步上游请求失败（HTTP ${response.status}）`);
+      const payload = (await response.json()) as {
+        data?: { game_list?: unknown };
+      };
+      const list = payload?.data?.game_list;
+      if (!Array.isArray(list)) throw new Error("桌游同步返回数据格式异常");
+      return list as BoardGameCol[];
+    }),
   );
-  if (invalid)
-    throw new Error(
-      `桌游同步数据缺少有效的 gstone id: ${invalid.sch_name ?? invalid.eng_name ?? "未知桌游"}`,
-    );
 
-  const q = await db(d1);
-
-  for (const chunk of _.chunk(fetched, 5)) {
-    await q.insert(boardGamesTable).values(
-      chunk.map((g) => ({
-        sch_name: g.sch_name,
-        eng_name: g.eng_name,
-        gstone_id: g.id,
-        gstone_rating: g.gstone_rating,
-        category: g.category,
-        mode: g.mode,
-        player_num: g.player_num
-          .map((n, i) => ({ n, i }))
-          .filter(({ n }) => n > 0)
-          .map(({ i }) => i),
-        best_player_num: g.player_num
-          .map((n, i) => ({ n, i }))
-          .filter(({ n }) => n > 1)
-          .map(({ i }) => i),
-        content: g,
-        removeDate: new Date(date),
-      })),
-    );
+  const games: BoardGameCol[] = [];
+  let terminal = false;
+  for (const list of results) {
+    if (list.length === 0) {
+      terminal = true;
+      continue;
+    }
+    if (terminal) throw new Error("桌游分页在空页之后又返回了数据，已中止同步");
+    for (const game of list) {
+      if (
+        typeof game.id !== "number" ||
+        !Number.isSafeInteger(game.id) ||
+        game.id <= 0
+      )
+        throw new Error(
+          `桌游同步数据缺少有效的 gstone id: ${game.sch_name ?? game.eng_name ?? "未知桌游"}`,
+        );
+      games.push(game);
+    }
   }
+  return { games, terminal };
+}
 
-  console.log(fetched.length, " fetched items added");
-
-  return { fetched };
+function gameInsertValue(g: BoardGameCol, date: number): unknown[] {
+  return [
+    crypto.randomUUID(),
+    g.sch_name,
+    g.eng_name,
+    g.id,
+    g.gstone_rating ?? null,
+    g.category ? JSON.stringify(g.category) : null,
+    g.mode ? JSON.stringify(g.mode) : null,
+    JSON.stringify(
+      g.player_num
+        .map((n, i) => ({ n, i }))
+        .filter(({ n }) => n > 0)
+        .map(({ i }) => i),
+    ),
+    JSON.stringify(
+      g.player_num
+        .map((n, i) => ({ n, i }))
+        .filter(({ n }) => n > 1)
+        .map(({ i }) => i),
+    ),
+    new TextEncoder().encode(JSON.stringify(g)),
+    date,
+  ];
 }
 
 /**
- * Fetch and stage one page range of a sync batch. Chunks must arrive in order;
- * a terminal empty range marks the batch complete only after earlier chunks
- * staged at least one game. Any failure leaves the batch staging/unactivatable.
+ * Fetch and stage one page range of a sync batch, claiming the page range and
+ * inserting staged rows in the same D1 batch. Chunks must arrive contiguously;
+ * an empty page followed by a non-empty page aborts the fetch before any write.
+ * A chunk that contains the first empty page is terminal and completes/fails
+ * the batch in the same atomic write.
  */
 export async function syncBoardGamesPage(
   d1: D1Database,
   pageFrom: number,
   pageTo: number,
   date: number,
-): Promise<number> {
+): Promise<{ processed: number; completed: boolean }> {
   if (pageTo <= pageFrom) throw new Error("pageTo 必须大于 pageFrom");
   const now = Date.now();
   await d1
     .prepare(
-      `INSERT INTO board_game_sync_batches
+      `INSERT OR IGNORE INTO board_game_sync_batches
          (date, status, next_page, total_fetched, created_at, updated_at)
-       VALUES (?, 'staging', 0, 0, ?, ?)
-       ON CONFLICT(date) DO NOTHING`,
+       VALUES (?, 'staging', 0, 0, ?, ?)`,
     )
     .bind(date, now, now)
     .run();
@@ -117,63 +119,95 @@ export async function syncBoardGamesPage(
   if (batch.next_page !== pageFrom)
     throw new Error(`同步分页不连续，期望从第 ${batch.next_page} 页开始`);
 
-  const result = await fetchToDb(d1, pageFrom, pageTo, date);
-  const count = result?.fetched.length ?? 0;
+  const { games, terminal } = await fetchBoardGamesPage(pageFrom, pageTo);
+  const count = games.length;
+  const claimToken = crypto.randomUUID();
   const updatedAt = Date.now();
-  if (count > 0) {
-    const updated = await d1
-      .prepare(
-        `UPDATE board_game_sync_batches
-            SET next_page = ?, total_fetched = total_fetched + ?, updated_at = ?
-          WHERE date = ? AND status = 'staging' AND next_page = ?`,
-      )
-      .bind(pageTo, count, updatedAt, date, pageFrom)
-      .run();
-    if (!Number(updated.meta.changes ?? 0))
-      throw new Error("同步批次状态已变化，请重新同步");
-    return count;
+  const statements: D1PreparedStatement[] = [];
+
+  if (terminal) {
+    statements.push(
+      d1
+        .prepare(
+          `UPDATE board_game_sync_batches
+              SET next_page = ?, total_fetched = total_fetched + ?,
+                  claim_token = ?, updated_at = ?,
+                  status = CASE
+                    WHEN total_fetched + ? > 0 THEN 'complete'
+                    ELSE 'failed'
+                  END
+            WHERE date = ? AND status = 'staging' AND next_page = ?`,
+        )
+        .bind(pageTo, count, claimToken, updatedAt, count, date, pageFrom),
+    );
+  } else {
+    statements.push(
+      d1
+        .prepare(
+          `UPDATE board_game_sync_batches
+              SET next_page = ?, total_fetched = total_fetched + ?,
+                  claim_token = ?, updated_at = ?
+            WHERE date = ? AND status = 'staging' AND next_page = ?`,
+        )
+        .bind(pageTo, count, claimToken, updatedAt, date, pageFrom),
+    );
   }
 
-  const finished = await d1
-    .prepare(
-      `UPDATE board_game_sync_batches
-          SET status = CASE WHEN total_fetched > 0 THEN 'complete' ELSE 'failed' END,
-              next_page = ?, updated_at = ?
-        WHERE date = ? AND status = 'staging' AND next_page = ?`,
-    )
-    .bind(pageTo, updatedAt, date, pageFrom)
-    .run();
-  if (!Number(finished.meta.changes ?? 0))
+  for (const chunk of _.chunk(games, 5)) {
+    const placeholders = chunk
+      .map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .join(", ");
+    const params = chunk.flatMap((game) => gameInsertValue(game, date));
+    statements.push(
+      d1
+        .prepare(
+          `WITH incoming
+             (id, sch_name, eng_name, gstone_id, gstone_rating, category,
+              mode, player_num, best_player_num, content, removeDate)
+           AS (VALUES ${placeholders})
+           INSERT INTO board_games_table
+             (id, sch_name, eng_name, gstone_id, gstone_rating, category,
+              mode, player_num, best_player_num, content, removeDate)
+           SELECT incoming.id, incoming.sch_name, incoming.eng_name,
+                  incoming.gstone_id, incoming.gstone_rating,
+                  incoming.category, incoming.mode, incoming.player_num,
+                  incoming.best_player_num, incoming.content,
+                  incoming.removeDate
+             FROM incoming
+            WHERE EXISTS (
+              SELECT 1 FROM board_game_sync_batches
+               WHERE date = ? AND claim_token = ?
+            )`,
+        )
+        .bind(...params, date, claimToken),
+    );
+  }
+
+  const results = await d1.batch(statements);
+  if (!Number(results[0]?.meta.changes ?? 0))
     throw new Error("同步批次状态已变化，请重新同步");
-  return 0;
+  return { processed: count, completed: terminal };
 }
 
 export async function setDateToCurry(d1: D1Database, date: number) {
   const batch = await d1
     .prepare(
-      "SELECT status, total_fetched FROM board_game_sync_batches WHERE date = ?",
+      "SELECT seq, status, total_fetched FROM board_game_sync_batches WHERE date = ?",
     )
     .bind(date)
-    .first<{ status: string; total_fetched: number }>();
+    .first<{ seq: number; status: string; total_fetched: number }>();
   // Unknown or already-consumed batches are idempotent no-ops. Incomplete or
   // invalid batches must never touch the active library.
   if (!batch || batch.status === "consumed")
     return { wake: 0, hidded: 0, clean: 0 };
   if (batch.status !== "complete")
-    throw new Error("桌游同步批次尚未完成，不能激活新库");
-  if (batch.total_fetched <= 0) throw new Error("桌游同步批次没有可激活的数据");
-
-  const incomingResult = await d1
-    .prepare("SELECT id, gstone_id FROM board_games_table WHERE removeDate = ?")
-    .bind(date)
-    .all<{ id: string; gstone_id: number | null }>();
-  const incoming = incomingResult.results;
-  if (incoming.length !== batch.total_fetched)
-    throw new Error("桌游同步暂存数据不完整，请重新同步");
-  if (incoming.length === 0 || incoming.some((row) => row.gstone_id == null))
-    throw new Error("桌游同步批次缺少有效 gstone 数据，请重新同步");
+    throw new Error("桌游同步批次尚未完成或已失效");
 
   const today = Date.now();
+  // Never reuse the batch date as the hidden timestamp, or the wake statement
+  // below could un-hide rows that were just removed from the active library.
+  const hiddenAt = Math.max(today, date + 1);
+  const cutoff = dayjs().subtract(2, "months").toDate().getTime();
   const claimToken = crypto.randomUUID();
   const claimGuard =
     "EXISTS (SELECT 1 FROM board_game_sync_batches WHERE date = ? AND claim_token = ?)";
@@ -200,16 +234,30 @@ export async function setDateToCurry(d1: D1Database, date: number) {
     statements.push(d1.prepare(query).bind(...params));
   };
 
-  // Atomically claim the complete batch. Every following mutation is guarded
-  // by this request's claim token, so a concurrent duplicate wake changes 0
-  // rows and cannot hide or migrate anything.
+  // Atomically claim the complete batch after re-validating staged rows,
+  // gstone ids, and freshness against newer consumed batches. Every following
+  // mutation is guarded by this request's claim token, so a losing concurrent
+  // wake or stale batch changes 0 rows and cannot hide or migrate anything.
   const claimIndex = statements.length;
   addStatement(
     `UPDATE board_game_sync_batches
         SET status = 'consumed', claim_token = ?, updated_at = ?
-      WHERE date = ? AND status = 'complete'`,
+      WHERE date = ? AND status = 'complete' AND total_fetched > 0
+        AND total_fetched = (
+          SELECT COUNT(*) FROM board_games_table WHERE removeDate = ?
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM board_games_table
+           WHERE removeDate = ? AND gstone_id IS NULL
+        )
+        AND seq = (
+          SELECT MAX(seq) FROM board_game_sync_batches
+           WHERE status IN ('complete', 'consumed')
+        )`,
     claimToken,
     today,
+    date,
+    date,
     date,
   );
 
@@ -250,7 +298,7 @@ export async function setDateToCurry(d1: D1Database, date: number) {
     `UPDATE board_games_table
         SET removeDate = ?
       WHERE removeDate = 0 AND ${claimGuard}`,
-    today,
+    hiddenAt,
     date,
     claimToken,
   );
@@ -393,6 +441,20 @@ export async function setDateToCurry(d1: D1Database, date: number) {
     claimToken,
   );
 
+  // Fail stale staging/complete batches that are older than the cleanup window
+  // before cleaning, so their staged rows cannot be mistaken for active ones.
+  addStatement(
+    `UPDATE board_game_sync_batches
+        SET status = 'failed', updated_at = ?
+      WHERE date <> ? AND status IN ('staging', 'complete') AND updated_at < ?
+        AND ${claimGuard}`,
+    today,
+    date,
+    cutoff,
+    date,
+    claimToken,
+  );
+
   const cleanIndex = statements.length;
   addStatement(
     `DELETE FROM board_games_table
@@ -403,19 +465,22 @@ export async function setDateToCurry(d1: D1Database, date: number) {
         AND NOT EXISTS (
           SELECT 1 FROM actives a WHERE a.board_game_id = board_games_table.id
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM board_game_sync_batches b
+           WHERE b.status IN ('staging', 'complete')
+             AND b.date = board_games_table.removeDate
+        )
         AND ${claimGuard}`,
-    dayjs().subtract(2, "months").toDate().getTime(),
+    cutoff,
     date,
     claimToken,
   );
   addStatement(
     `DELETE FROM board_game_sync_batches
-      WHERE date <> ? AND updated_at < ?
-        AND EXISTS (
-          SELECT 1 FROM board_game_sync_batches WHERE date = ? AND claim_token = ?
-        )`,
+      WHERE date <> ? AND status IN ('consumed', 'failed') AND updated_at < ?
+        AND ${claimGuard}`,
     date,
-    dayjs().subtract(2, "months").toDate().getTime(),
+    cutoff,
     date,
     claimToken,
   );
@@ -435,7 +500,14 @@ export async function setDateToCurry(d1: D1Database, date: number) {
 
   const changesAt = (index: number) =>
     Number(results[index]?.meta.changes ?? 0);
-  if (changesAt(claimIndex) === 0) return { wake: 0, hidded: 0, clean: 0 };
+  if (changesAt(claimIndex) === 0) {
+    const current = await d1
+      .prepare("SELECT status FROM board_game_sync_batches WHERE date = ?")
+      .bind(date)
+      .first<{ status: string }>();
+    if (current?.status === "consumed") return { wake: 0, hidded: 0, clean: 0 };
+    throw new Error("桌游同步批次已过期或暂存数据不完整，请重新同步");
+  }
   const clean = changesAt(cleanIndex);
   const hidded = changesAt(hideIndex);
   const wake = changesAt(wakeIndex);

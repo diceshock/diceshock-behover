@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   initialInventoryForm,
   inventoryFormReducer,
+  isInventoryStatus,
 } from "@/client/components/diceshock/inventoryForm";
 
 function editForm(
@@ -102,6 +103,34 @@ describe("dashboard inventory form state", () => {
       editingId: "inv-1",
       gameId: "g1",
       quantity: "7",
+      saving: false,
+    });
+  });
+
+  it("treats an unknown status as abnormal until the admin selects a legal value", () => {
+    expect(isInventoryStatus("unknown")).toBe(false);
+    let state = inventoryFormReducer(initialInventoryForm, {
+      type: "selectStore",
+      storeId: "store-a",
+    });
+    state = inventoryFormReducer(state, {
+      type: "editRow",
+      id: "inv-1",
+      gameId: "g1",
+      quantity: 2,
+      status: "unknown",
+    });
+    expect(state.status).toBe("unknown");
+    state = inventoryFormReducer(state, {
+      type: "setStatus",
+      value: "unavailable",
+    });
+    expect(isInventoryStatus(state.status)).toBe(true);
+    state = inventoryFormReducer(state, { type: "saveStart" });
+    state = inventoryFormReducer(state, { type: "saveSucceeded" });
+    expect(state).toMatchObject({
+      storeId: "store-a",
+      status: "available",
       saving: false,
     });
   });

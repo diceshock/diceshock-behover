@@ -5,7 +5,8 @@
 -- (wake applied). The CHECK-constrained guard column is flipped inside the
 -- wake batch to abort and roll back on mixed positive inventory statuses.
 CREATE TABLE IF NOT EXISTS `board_game_sync_batches` (
-	`date` integer PRIMARY KEY NOT NULL,
+	`seq` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`date` integer NOT NULL UNIQUE,
 	`status` text DEFAULT 'staging' NOT NULL CHECK (`status` IN ('staging','complete','consumed','failed')),
 	`next_page` integer DEFAULT 0 NOT NULL,
 	`total_fetched` integer DEFAULT 0 NOT NULL,

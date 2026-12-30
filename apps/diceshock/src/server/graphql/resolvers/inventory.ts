@@ -44,7 +44,7 @@ function toEntry(row: InventoryRow, game: GameSummaryRow | null | undefined) {
     id: row.id,
     storeId: row.store_id,
     quantity: row.quantity ?? 0,
-    status: row.status ?? "available",
+    status: row.status ?? "unknown",
     notes: row.notes ?? null,
     boardGame: toGame(game),
   };
@@ -125,7 +125,11 @@ export const inventoryResolvers: ResolverMap = {
           ctx.env.DB.prepare(
             `UPDATE store_inventory
                 SET store_id = ?, board_game_id = ?, quantity = ?, status = ?, notes = ?
-              WHERE id = ? AND store_id = ?`,
+              WHERE id = ? AND store_id = ?
+                AND EXISTS (
+                  SELECT 1 FROM board_games_table
+                   WHERE id = ? AND removeDate = 0
+                )`,
           ).bind(
             input.storeId,
             input.boardGameId,
@@ -134,6 +138,7 @@ export const inventoryResolvers: ResolverMap = {
             input.notes ?? null,
             input.id,
             existing.store_id,
+            input.boardGameId,
           ),
           // Only switch stores when the guarded UPDATE above actually changed
           // the row (changes() is the previous statement's affected count).
@@ -152,7 +157,11 @@ export const inventoryResolvers: ResolverMap = {
           ctx.env.DB.prepare(
             `INSERT INTO store_inventory
                (id, store_id, board_game_id, quantity, status, notes, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+             SELECT ?, ?, ?, ?, ?, ?, ?
+              WHERE EXISTS (
+                SELECT 1 FROM board_games_table
+                 WHERE id = ? AND removeDate = 0
+              )
              ON CONFLICT(store_id, board_game_id) DO UPDATE SET
                quantity = excluded.quantity,
                status = excluded.status,
@@ -165,9 +174,12 @@ export const inventoryResolvers: ResolverMap = {
             input.status,
             input.notes ?? null,
             Date.now(),
+            input.boardGameId,
           ),
           ctx.env.DB.prepare(
-            "UPDATE stores SET inventory_mode = 'managed' WHERE id = ?",
+            `UPDATE stores
+                SET inventory_mode = 'managed'
+              WHERE id = ? AND changes() > 0`,
           ).bind(input.storeId),
         ];
       }
@@ -182,6 +194,15 @@ export const inventoryResolvers: ResolverMap = {
             throw validationError("storeId", "库存记录已变化，请刷新后重试");
           throw notFound("库存记录不存在");
         }
+        const fresh = await tdb.query.boardGamesTable.findFirst({
+          where: (g, { eq }) => eq(g.id, input.boardGameId),
+          columns: { id: true, removeDate: true },
+        });
+        if (fresh?.removeDate?.getTime() !== 0)
+          throw validationError(
+            "boardGameId",
+            "这款桌游已下架或正在同步，暂不能录入库存",
+          );
         throw notFound("库存记录保存失败");
       }
       const row = await tdb.query.storeInventoryTable.findFirst({

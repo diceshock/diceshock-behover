@@ -1,11 +1,18 @@
 export type InventoryStatus = "available" | "unavailable" | "damaged";
+export type InventoryFormStatus = InventoryStatus | "unknown";
+
+export function isInventoryStatus(value: string): value is InventoryStatus {
+  return (
+    value === "available" || value === "unavailable" || value === "damaged"
+  );
+}
 
 export interface InventoryFormState {
   storeId: string;
   editingId: string;
   gameId: string;
   quantity: string;
-  status: InventoryStatus;
+  status: InventoryFormStatus;
   search: string;
   saving: boolean;
 }
@@ -24,14 +31,14 @@ export type InventoryFormAction =
   | { type: "selectStore"; storeId: string }
   | { type: "setGameId"; value: string }
   | { type: "setQuantity"; value: string }
-  | { type: "setStatus"; value: InventoryStatus }
+  | { type: "setStatus"; value: InventoryFormStatus }
   | { type: "setSearch"; value: string }
   | {
       type: "editRow";
       id: string;
       gameId: string;
       quantity: number;
-      status: InventoryStatus;
+      status: InventoryFormStatus;
     }
   | { type: "resetForm" }
   | { type: "saveStart" }
