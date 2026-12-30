@@ -55,6 +55,25 @@ export function createActiveDatabase() {
       ON active_registrations(active_id, user_id);
     CREATE UNIQUE INDEX uq_store_inventory_store_game
       ON store_inventory(store_id, board_game_id);
+    CREATE TABLE board_game_sync_batches (
+      date INTEGER PRIMARY KEY NOT NULL,
+      status TEXT NOT NULL DEFAULT 'staging'
+        CHECK (status IN ('staging','complete','consumed','failed')),
+      next_page INTEGER NOT NULL DEFAULT 0,
+      total_fetched INTEGER NOT NULL DEFAULT 0,
+      claim_token TEXT,
+      guard INTEGER NOT NULL DEFAULT 0 CHECK (guard = 0),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX idx_board_game_sync_batches_status
+      ON board_game_sync_batches(status, updated_at);
+    CREATE INDEX idx_board_games_sync
+      ON board_games_table(gstone_id, removeDate, id);
+    CREATE INDEX idx_board_games_remove_date
+      ON board_games_table(removeDate);
+    CREATE INDEX idx_actives_board_game_id
+      ON actives(board_game_id);
   `);
 
   class Statement {

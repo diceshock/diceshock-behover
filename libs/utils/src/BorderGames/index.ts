@@ -1,5 +1,5 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import db, { boardGamesTable, storeInventoryTable } from "@lib/db";
+import db, { boardGamesTable } from "@lib/db";
 import dayjs from "dayjs";
 import _ from "lodash";
 
@@ -27,7 +27,11 @@ export async function fetchToDb(
           headers,
           body: JSON.stringify({ user_id: "124991", page }),
         },
-      ).then((r) => r.json()),
+      ).then(async (response) => {
+        if (!response.ok)
+          throw new Error(`桌游同步上游请求失败（HTTP ${response.status}）`);
+        return response.json();
+      }),
     );
 
   const chunkResults = await Promise.all(chunkPromises);
@@ -74,123 +78,142 @@ export async function fetchToDb(
     );
   }
 
-  console.log(fetched.length, " fetched items add");
+  console.log(fetched.length, " fetched items added");
 
   return { fetched };
 }
 
+/**
+ * Fetch and stage one page range of a sync batch. Chunks must arrive in order;
+ * a terminal empty range marks the batch complete only after earlier chunks
+ * staged at least one game. Any failure leaves the batch staging/unactivatable.
+ */
+export async function syncBoardGamesPage(
+  d1: D1Database,
+  pageFrom: number,
+  pageTo: number,
+  date: number,
+): Promise<number> {
+  if (pageTo <= pageFrom) throw new Error("pageTo 必须大于 pageFrom");
+  const now = Date.now();
+  await d1
+    .prepare(
+      `INSERT INTO board_game_sync_batches
+         (date, status, next_page, total_fetched, created_at, updated_at)
+       VALUES (?, 'staging', 0, 0, ?, ?)
+       ON CONFLICT(date) DO NOTHING`,
+    )
+    .bind(date, now, now)
+    .run();
+  const batch = await d1
+    .prepare(
+      "SELECT status, next_page FROM board_game_sync_batches WHERE date = ?",
+    )
+    .bind(date)
+    .first<{ status: string; next_page: number }>();
+  if (!batch) throw new Error("桌游同步批次创建失败");
+  if (batch.status !== "staging")
+    throw new Error("桌游同步批次已完成或已失效，请重新同步");
+  if (batch.next_page !== pageFrom)
+    throw new Error(`同步分页不连续，期望从第 ${batch.next_page} 页开始`);
+
+  const result = await fetchToDb(d1, pageFrom, pageTo, date);
+  const count = result?.fetched.length ?? 0;
+  const updatedAt = Date.now();
+  if (count > 0) {
+    const updated = await d1
+      .prepare(
+        `UPDATE board_game_sync_batches
+            SET next_page = ?, total_fetched = total_fetched + ?, updated_at = ?
+          WHERE date = ? AND status = 'staging' AND next_page = ?`,
+      )
+      .bind(pageTo, count, updatedAt, date, pageFrom)
+      .run();
+    if (!Number(updated.meta.changes ?? 0))
+      throw new Error("同步批次状态已变化，请重新同步");
+    return count;
+  }
+
+  const finished = await d1
+    .prepare(
+      `UPDATE board_game_sync_batches
+          SET status = CASE WHEN total_fetched > 0 THEN 'complete' ELSE 'failed' END,
+              next_page = ?, updated_at = ?
+        WHERE date = ? AND status = 'staging' AND next_page = ?`,
+    )
+    .bind(pageTo, updatedAt, date, pageFrom)
+    .run();
+  if (!Number(finished.meta.changes ?? 0))
+    throw new Error("同步批次状态已变化，请重新同步");
+  return 0;
+}
+
 export async function setDateToCurry(d1: D1Database, date: number) {
-  const q = await db(d1);
+  const batch = await d1
+    .prepare(
+      "SELECT status, total_fetched FROM board_game_sync_batches WHERE date = ?",
+    )
+    .bind(date)
+    .first<{ status: string; total_fetched: number }>();
+  // Unknown or already-consumed batches are idempotent no-ops. Incomplete or
+  // invalid batches must never touch the active library.
+  if (!batch || batch.status === "consumed")
+    return { wake: 0, hidded: 0, clean: 0 };
+  if (batch.status !== "complete")
+    throw new Error("桌游同步批次尚未完成，不能激活新库");
+  if (batch.total_fetched <= 0) throw new Error("桌游同步批次没有可激活的数据");
+
+  const incomingResult = await d1
+    .prepare("SELECT id, gstone_id FROM board_games_table WHERE removeDate = ?")
+    .bind(date)
+    .all<{ id: string; gstone_id: number | null }>();
+  const incoming = incomingResult.results;
+  if (incoming.length !== batch.total_fetched)
+    throw new Error("桌游同步暂存数据不完整，请重新同步");
+  if (incoming.length === 0 || incoming.some((row) => row.gstone_id == null))
+    throw new Error("桌游同步批次缺少有效 gstone 数据，请重新同步");
+
   const today = Date.now();
-
-  // fetchToDb stages a new row per fetched game with removeDate = date. A
-  // game that is already active must keep its existing id, otherwise store
-  // inventory and player actives silently lose their board-game reference
-  // after every sync batch. All id merges below run in one D1 batch so no
-  // reader can observe a batch row without its inventory.
-  const games = await q
-    .select({
-      id: boardGamesTable.id,
-      gstone_id: boardGamesTable.gstone_id,
-      removeDate: boardGamesTable.removeDate,
-    })
-    .from(boardGamesTable);
-
-  const incoming = games.filter((game) => game.removeDate?.getTime() === date);
-  // An empty or already-completed batch must be a no-op: hiding every active
-  // row here would wipe the whole shared library on a retried wake call.
-  if (incoming.length === 0) return { wake: 0, hidded: 0, clean: 0 };
-
-  const incomingGstoneIds = new Set<number>();
-  for (const game of incoming) {
-    if (game.gstone_id != null) incomingGstoneIds.add(game.gstone_id);
-  }
-
-  const relatedByGstone = new Map<number, typeof games>();
-  for (const game of games) {
-    if (game.gstone_id == null || !incomingGstoneIds.has(game.gstone_id))
-      continue;
-    const related = relatedByGstone.get(game.gstone_id) ?? [];
-    related.push(game);
-    relatedByGstone.set(game.gstone_id, related);
-  }
-
-  // Prefer the currently active row; a genuinely new (or re-listed) game uses
-  // the staged row itself. References held by older hidden rows are migrated
-  // to that canonical row below.
-  const canonicalByGstone = new Map<number, string>();
-  for (const gstoneId of incomingGstoneIds) {
-    const related = relatedByGstone.get(gstoneId) ?? [];
-    const activeIds = related
-      .filter((game) => game.removeDate?.getTime() === 0)
-      .map((game) => game.id)
-      .sort();
-    const incomingIds = related
-      .filter((game) => game.removeDate?.getTime() === date)
-      .map((game) => game.id)
-      .sort();
-    const canonical = activeIds[0] ?? incomingIds[0];
-    if (canonical) canonicalByGstone.set(gstoneId, canonical);
-  }
-  const targetByBoardId = new Map<string, string>();
-  for (const game of games) {
-    if (game.gstone_id == null) continue;
-    const canonical = canonicalByGstone.get(game.gstone_id);
-    if (canonical && canonical !== game.id)
-      targetByBoardId.set(game.id, canonical);
-  }
-  const canonicalTargets = new Set(targetByBoardId.values());
-
-  // Inventory rows are read only to reject mixed-status conflicts and to know
-  // which legacy ids still have stock. The merge itself runs in SQL inside the
-  // atomic batch against the live rows, so concurrent quantity edits or
-  // deletes cannot be overwritten or lost by stale JS-side calculations.
-  const inventoryRows = await q
-    .select({
-      id: storeInventoryTable.id,
-      store_id: storeInventoryTable.store_id,
-      board_game_id: storeInventoryTable.board_game_id,
-      quantity: storeInventoryTable.quantity,
-      status: storeInventoryTable.status,
-      notes: storeInventoryTable.notes,
-    })
-    .from(storeInventoryTable);
-  const inventoryKey = (storeId: string | null, gameId: string | null) =>
-    `${storeId ?? ""}\u0000${gameId ?? ""}`;
-  const conflictGroups = new Map<
-    string,
-    { storeId: string | null; targetId: string; statuses: Set<string> }
-  >();
-  const oldInventoryIds = new Set<string>();
-  for (const row of inventoryRows) {
-    if (!row.board_game_id) continue;
-    const target = targetByBoardId.get(row.board_game_id);
-    if (target) oldInventoryIds.add(row.board_game_id);
-    const effectiveId = target ?? row.board_game_id;
-    if (!canonicalTargets.has(effectiveId)) continue;
-    if ((row.quantity ?? 0) <= 0) continue;
-    const key = inventoryKey(row.store_id, effectiveId);
-    const group = conflictGroups.get(key) ?? {
-      storeId: row.store_id,
-      targetId: effectiveId,
-      statuses: new Set<string>(),
-    };
-    group.statuses.add(row.status ?? "available");
-    conflictGroups.set(key, group);
-  }
-  for (const group of conflictGroups.values()) {
-    if (group.statuses.size > 1)
-      throw new Error(
-        `门店库存状态冲突，请先人工处理后再同步桌游库（store_id=${group.storeId ?? ""}, board_game_id=${group.targetId}）`,
-      );
-  }
+  const claimToken = crypto.randomUUID();
+  const claimGuard =
+    "EXISTS (SELECT 1 FROM board_game_sync_batches WHERE date = ? AND claim_token = ?)";
+  const mappingCtes = `
+    ranked AS (
+      SELECT id, gstone_id, ROW_NUMBER() OVER (
+        PARTITION BY gstone_id
+        ORDER BY CASE WHEN removeDate = -1 THEN 0 ELSE 1 END, id
+      ) AS rn
+        FROM board_games_table
+       WHERE removeDate IN (-1, ?) AND gstone_id IS NOT NULL
+    ),
+    canonical AS (
+      SELECT gstone_id, id FROM ranked WHERE rn = 1
+    ),
+    mapping AS (
+      SELECT g.id AS old_id, c.id AS canonical_id
+        FROM board_games_table g
+        JOIN canonical c ON c.gstone_id = g.gstone_id
+    )`;
 
   const statements: D1PreparedStatement[] = [];
   const addStatement = (query: string, ...params: unknown[]) => {
     statements.push(d1.prepare(query).bind(...params));
   };
 
-  // Refresh in-batch active rows from the staged rows (one set-based pass) and
+  // Atomically claim the complete batch. Every following mutation is guarded
+  // by this request's claim token, so a concurrent duplicate wake changes 0
+  // rows and cannot hide or migrate anything.
+  const claimIndex = statements.length;
+  addStatement(
+    `UPDATE board_game_sync_batches
+        SET status = 'consumed', claim_token = ?, updated_at = ?
+      WHERE date = ? AND status = 'complete'`,
+    claimToken,
+    today,
+    date,
+  );
+
+  // Refresh in-batch active rows from the staged rows in one set-based pass and
   // mark them so the hide step below leaves them alone. -1 is only visible
   // inside this atomic batch.
   addStatement(
@@ -215,83 +238,123 @@ export async function setDateToCurry(d1: D1Database, date: number) {
             removeDate = -1
        FROM incoming
       WHERE board_games_table.removeDate = 0
-        AND board_games_table.gstone_id = incoming.gstone_id`,
+        AND board_games_table.gstone_id = incoming.gstone_id
+        AND ${claimGuard}`,
     date,
+    date,
+    claimToken,
   );
 
   const hideIndex = statements.length;
   addStatement(
-    "UPDATE board_games_table SET removeDate = ? WHERE removeDate = 0",
+    `UPDATE board_games_table
+        SET removeDate = ?
+      WHERE removeDate = 0 AND ${claimGuard}`,
     today,
+    date,
+    claimToken,
+  );
+
+  // Live guard evaluated inside the transaction: positive NULL/unknown status
+  // or mixed positive statuses for the same store/game flip the CHECK-
+  // constrained guard column, aborting and rolling back the whole batch.
+  addStatement(
+    `WITH ${mappingCtes}
+     UPDATE board_game_sync_batches
+        SET guard = 1
+      WHERE date = ? AND claim_token = ?
+        AND (
+          EXISTS (
+            SELECT 1 FROM store_inventory si
+            JOIN mapping m ON m.old_id = si.board_game_id
+            WHERE COALESCE(si.quantity, 0) > 0
+              AND (
+                si.status IS NULL
+                OR si.status NOT IN ('available', 'unavailable', 'damaged')
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM store_inventory si
+            JOIN mapping m ON m.old_id = si.board_game_id
+            WHERE COALESCE(si.quantity, 0) > 0
+            GROUP BY si.store_id, m.canonical_id
+            HAVING COUNT(DISTINCT si.status) > 1
+          )
+        )`,
+    date,
+    date,
+    claimToken,
   );
 
   // Repoint player actives (including expired ones) that referenced an older
-  // batch row of the same gstone game to the surviving row.
+  // batch row of the same gstone game to the canonical row.
   addStatement(
-    `UPDATE actives
-        SET board_game_id = (
-          SELECT c.id FROM board_games_table c
-           WHERE c.gstone_id = (
-             SELECT r.gstone_id FROM board_games_table r WHERE r.id = actives.board_game_id
-           )
-             AND c.removeDate IN (-1, ?)
-           ORDER BY CASE WHEN c.removeDate = -1 THEN 0 ELSE 1 END, c.id
-           LIMIT 1
-        )
-      WHERE EXISTS (
-        SELECT 1 FROM board_games_table r
-         WHERE r.id = actives.board_game_id
-           AND r.gstone_id IN (
-             SELECT n.gstone_id FROM board_games_table n
-              WHERE n.removeDate = ? AND n.gstone_id IS NOT NULL
-           )
-      )`,
+    `WITH ${mappingCtes}
+     UPDATE actives
+        SET board_game_id = mapping.canonical_id
+       FROM mapping
+      WHERE actives.board_game_id = mapping.old_id
+        AND mapping.old_id <> mapping.canonical_id
+        AND ${claimGuard}`,
     date,
     date,
+    claimToken,
   );
 
-  // Move each legacy inventory row into the canonical game row with an upsert
-  // evaluated against the live table. The status rule never promotes
-  // unavailable stock to available; mixed positive statuses are rejected above
-  // and only fall back to "unavailable" if a concurrent writer introduces one.
-  for (const oldId of [...oldInventoryIds].sort()) {
-    const canonical = targetByBoardId.get(oldId);
-    if (!canonical) continue;
-    addStatement(
-      `INSERT INTO store_inventory
-         (id, store_id, board_game_id, quantity, status, notes, created_at)
-       SELECT lower(hex(randomblob(16))), store_id, ?, COALESCE(quantity, 0),
-              COALESCE(status, 'available'), notes, created_at
-         FROM store_inventory
-        WHERE board_game_id = ?
-       ON CONFLICT(store_id, board_game_id) DO UPDATE SET
-         quantity = COALESCE(store_inventory.quantity, 0) + excluded.quantity,
-         status = CASE
-           WHEN COALESCE(store_inventory.status, 'available') = excluded.status
-             OR COALESCE(store_inventory.quantity, 0) <= 0
-             THEN excluded.status
-           WHEN excluded.quantity <= 0
-             THEN COALESCE(store_inventory.status, 'available')
-           ELSE 'unavailable'
-         END,
-         notes = COALESCE(store_inventory.notes, excluded.notes)`,
-      canonical,
-      oldId,
-    );
-    addStatement("DELETE FROM store_inventory WHERE board_game_id = ?", oldId);
-  }
+  // Move inventory rows with a live upsert; the status rule never promotes
+  // unavailable/unknown stock to available. Mixed positive states were already
+  // aborted by the live guard above.
+  addStatement(
+    `WITH ${mappingCtes}
+     INSERT INTO store_inventory
+       (id, store_id, board_game_id, quantity, status, notes, created_at)
+     SELECT lower(hex(randomblob(16))), si.store_id, mapping.canonical_id,
+            COALESCE(si.quantity, 0), COALESCE(si.status, 'unknown'),
+            si.notes, si.created_at
+       FROM store_inventory si
+       JOIN mapping ON mapping.old_id = si.board_game_id
+      WHERE mapping.old_id <> mapping.canonical_id
+        AND ${claimGuard}
+     ON CONFLICT(store_id, board_game_id) DO UPDATE SET
+       quantity = COALESCE(store_inventory.quantity, 0) + excluded.quantity,
+       status = CASE
+         WHEN COALESCE(store_inventory.status, 'unknown') = excluded.status
+           OR COALESCE(store_inventory.quantity, 0) <= 0
+           THEN excluded.status
+         WHEN excluded.quantity <= 0
+           THEN COALESCE(store_inventory.status, 'unknown')
+         ELSE 'unavailable'
+       END,
+       notes = COALESCE(store_inventory.notes, excluded.notes)`,
+    date,
+    date,
+    claimToken,
+  );
+  addStatement(
+    `WITH ${mappingCtes}
+     DELETE FROM store_inventory
+      WHERE board_game_id IN (
+        SELECT old_id FROM mapping WHERE old_id <> canonical_id
+      )
+        AND ${claimGuard}`,
+    date,
+    date,
+    claimToken,
+  );
 
   // Staged rows for refreshed games were copied into the existing ids above.
   addStatement(
     `DELETE FROM board_games_table
       WHERE removeDate = ?
         AND gstone_id IS NOT NULL
-        AND EXISTS (
-          SELECT 1 FROM board_games_table refreshed
-           WHERE refreshed.removeDate = -1
-             AND refreshed.gstone_id = board_games_table.gstone_id
-        )`,
+        AND gstone_id IN (
+          SELECT gstone_id FROM board_games_table
+           WHERE removeDate = -1 AND gstone_id IS NOT NULL
+        )
+        AND ${claimGuard}`,
     date,
+    date,
+    claimToken,
   );
   addStatement(
     `DELETE FROM board_games_table
@@ -300,9 +363,12 @@ export async function setDateToCurry(d1: D1Database, date: number) {
         AND id NOT IN (
           SELECT MIN(id) FROM board_games_table
            WHERE removeDate = ? AND gstone_id IS NOT NULL GROUP BY gstone_id
-        )`,
+        )
+        AND ${claimGuard}`,
     date,
     date,
+    date,
+    claimToken,
   );
   addStatement(
     `DELETE FROM board_games_table
@@ -311,27 +377,65 @@ export async function setDateToCurry(d1: D1Database, date: number) {
         AND id NOT IN (
           SELECT MIN(id) FROM board_games_table
            WHERE removeDate = -1 AND gstone_id IS NOT NULL GROUP BY gstone_id
-        )`,
+        )
+        AND ${claimGuard}`,
+    date,
+    claimToken,
   );
 
   const wakeIndex = statements.length;
   addStatement(
-    "UPDATE board_games_table SET removeDate = 0 WHERE removeDate IN (-1, ?)",
+    `UPDATE board_games_table
+        SET removeDate = 0
+      WHERE removeDate IN (-1, ?) AND ${claimGuard}`,
     date,
+    date,
+    claimToken,
   );
 
   const cleanIndex = statements.length;
   addStatement(
     `DELETE FROM board_games_table
       WHERE removeDate > 0 AND removeDate < ?
-        AND NOT EXISTS (SELECT 1 FROM store_inventory si WHERE si.board_game_id = board_games_table.id)
-        AND NOT EXISTS (SELECT 1 FROM actives a WHERE a.board_game_id = board_games_table.id)`,
+        AND NOT EXISTS (
+          SELECT 1 FROM store_inventory si WHERE si.board_game_id = board_games_table.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM actives a WHERE a.board_game_id = board_games_table.id
+        )
+        AND ${claimGuard}`,
     dayjs().subtract(2, "months").toDate().getTime(),
+    date,
+    claimToken,
+  );
+  addStatement(
+    `DELETE FROM board_game_sync_batches
+      WHERE date <> ? AND updated_at < ?
+        AND EXISTS (
+          SELECT 1 FROM board_game_sync_batches WHERE date = ? AND claim_token = ?
+        )`,
+    date,
+    dayjs().subtract(2, "months").toDate().getTime(),
+    date,
+    claimToken,
   );
 
-  const results = await d1.batch(statements);
+  let results: D1Result<unknown>[];
+  try {
+    results = await d1.batch(statements);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      message.includes("CHECK constraint failed") &&
+      message.includes("guard")
+    )
+      throw new Error("门店库存状态冲突或状态异常，请先人工处理后再同步桌游库");
+    throw error;
+  }
+
   const changesAt = (index: number) =>
     Number(results[index]?.meta.changes ?? 0);
+  if (changesAt(claimIndex) === 0) return { wake: 0, hidded: 0, clean: 0 };
   const clean = changesAt(cleanIndex);
   const hidded = changesAt(hideIndex);
   const wake = changesAt(wakeIndex);

@@ -100,11 +100,16 @@ export const inventoryResolvers: ResolverMap = {
         }),
         tdb.query.boardGamesTable.findFirst({
           where: (g, { eq }) => eq(g.id, input.boardGameId),
-          columns: { id: true },
+          columns: { id: true, removeDate: true },
         }),
       ]);
       if (!store) throw validationError("storeId", "门店不存在");
       if (!game) throw validationError("boardGameId", "桌游不存在");
+      if (game.removeDate?.getTime() !== 0)
+        throw validationError(
+          "boardGameId",
+          "这款桌游已下架或正在同步，暂不能录入库存",
+        );
 
       // Every stock write and the target store's switch to managed run in one
       // D1 batch (a single transaction), so a failed mode update can never

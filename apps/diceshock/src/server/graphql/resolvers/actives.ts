@@ -158,7 +158,7 @@ const createActiveSchema = z.object({
     .nullable()
     .optional(),
   isGame: z.boolean().default(true),
-  storeId: z.string().nullable().optional(),
+  storeId: z.string().trim().min(1, "门店不能为空").nullable().optional(),
 });
 
 const joinActiveSchema = z.object({
@@ -965,7 +965,7 @@ export const activesResolvers = {
           fields.boardGameId !== undefined
             ? fields.boardGameId
             : ((active.board_game_id as string | null) ?? null),
-        storeId: (active.store_id as string | null) ?? null,
+        storeId: (active.store_id as string | null)?.trim() || null,
         isGame: fields.isGame ?? Boolean(active.is_game ?? true),
       };
       await validateActiveState(tdb, merged, {

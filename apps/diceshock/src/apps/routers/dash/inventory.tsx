@@ -1,6 +1,11 @@
 import { TrashIcon } from "@phosphor-icons/react/dist/ssr";
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { useReducer } from "react";
+import {
+  type InventoryStatus,
+  initialInventoryForm,
+  inventoryFormReducer,
+} from "@/client/components/diceshock/inventoryForm";
 import { useMsg } from "@/client/components/diceshock/Msg";
 import {
   useDashBoardGamesSearchLazyQuery,
@@ -17,7 +22,11 @@ export const Route = createFileRoute("/dash/inventory")({
 
 function InventoryPage() {
   const msg = useMsg();
-  const [storeId, setStoreId] = useState("");
+  const [form, dispatch] = useReducer(
+    inventoryFormReducer,
+    initialInventoryForm,
+  );
+  const { storeId, search, gameId, quantity, status, editingId, saving } = form;
   const stores = useDashStoresQuery();
   const effectiveStore = storeId || (stores.data?.trpgStores?.[0]?.id ?? "");
 
@@ -27,12 +36,6 @@ function InventoryPage() {
     fetchPolicy: "network-only",
   });
 
-  const [search, setSearch] = useState("");
-  const [gameId, setGameId] = useState("");
-  const [quantity, setQuantity] = useState("1");
-  const [status, setStatus] = useState("available");
-  const [editingId, setEditingId] = useState("");
-  const [saving, setSaving] = useState(false);
   const [searchGames, { data: gameResults }] =
     useDashBoardGamesSearchLazyQuery();
   const [upsert] = useUpsertStoreInventoryMutation({
@@ -99,11 +102,7 @@ function InventoryPage() {
   }
 
   function resetForm() {
-    setEditingId("");
-    setGameId("");
-    setSearch("");
-    setQuantity("1");
-    setStatus("available");
+    dispatch({ type: "resetForm" });
   }
 
   async function save() {
@@ -112,7 +111,7 @@ function InventoryPage() {
       msg.error("请选择门店和桌游");
       return;
     }
-    setSaving(true);
+    dispatch({ type: "saveStart" });
     try {
       await upsert({
         variables: {
@@ -121,16 +120,15 @@ function InventoryPage() {
             storeId: effectiveStore,
             boardGameId: gameId,
             quantity: Number(quantity) || 0,
-            status: status as "available" | "unavailable" | "damaged",
+            status,
           },
         },
       });
       msg.success("库存已保存");
-      resetForm();
+      dispatch({ type: "saveSucceeded" });
     } catch (error) {
       msg.error(error instanceof Error ? error.message : "保存失败");
-    } finally {
-      setSaving(false);
+      dispatch({ type: "saveFailed" });
     }
   }
 
@@ -145,10 +143,13 @@ function InventoryPage() {
   }
 
   function editRow(row: InventoryRow) {
-    setEditingId(row.id);
-    setGameId(row.boardGame?.id ?? "");
-    setQuantity(String(row.quantity));
-    setStatus(row.status);
+    dispatch({
+      type: "editRow",
+      id: row.id,
+      gameId: row.boardGame?.id ?? "",
+      quantity: row.quantity,
+      status: row.status as InventoryStatus,
+    });
   }
 
   return (
@@ -167,12 +168,13 @@ function InventoryPage() {
             value={effectiveStore}
             disabled={saving}
             onChange={(event) => {
-              if (saving) return;
               if (event.target.value === effectiveStore) return;
               // Editing state belongs to the previous store: clearing it
               // prevents saving an A-store row id as a B-store inventory move.
-              resetForm();
-              setStoreId(event.target.value);
+              dispatch({
+                type: "selectStore",
+                storeId: event.target.value,
+              });
             }}
           >
             {storeList.map((store) => (
@@ -198,6 +200,7 @@ function InventoryPage() {
               <button
                 type="button"
                 className="btn btn-sm"
+                disabled={saving}
                 onClick={() => void restoreSharedLibrary()}
               >
                 恢复共享桌游库
@@ -217,7 +220,10 @@ function InventoryPage() {
             <input
               className="input input-bordered input-sm"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              disabled={saving}
+              onChange={(event) =>
+                dispatch({ type: "setSearch", value: event.target.value })
+              }
               onKeyDown={(event) => {
                 if (event.key === "Enter") void runSearch();
               }}
@@ -227,6 +233,7 @@ function InventoryPage() {
           <button
             type="button"
             className="btn btn-sm"
+            disabled={saving}
             onClick={() => void runSearch()}
           >
             搜索
@@ -236,7 +243,10 @@ function InventoryPage() {
             <select
               className="select select-bordered select-sm"
               value={gameId}
-              onChange={(event) => setGameId(event.target.value)}
+              disabled={saving}
+              onChange={(event) =>
+                dispatch({ type: "setGameId", value: event.target.value })
+              }
             >
               <option value="">请选择</option>
               {gameList.map((game) => (
@@ -257,7 +267,10 @@ function InventoryPage() {
               max={999}
               className="input input-bordered input-sm"
               value={quantity}
-              onChange={(event) => setQuantity(event.target.value)}
+              disabled={saving}
+              onChange={(event) =>
+                dispatch({ type: "setQuantity", value: event.target.value })
+              }
             />
           </label>
           <label className="flex w-32 flex-col gap-1 text-sm">
@@ -265,7 +278,13 @@ function InventoryPage() {
             <select
               className="select select-bordered select-sm"
               value={status}
-              onChange={(event) => setStatus(event.target.value)}
+              disabled={saving}
+              onChange={(event) =>
+                dispatch({
+                  type: "setStatus",
+                  value: event.target.value as InventoryStatus,
+                })
+              }
             >
               <option value="available">可借</option>
               <option value="unavailable">不可借</option>

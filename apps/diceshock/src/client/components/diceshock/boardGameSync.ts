@@ -32,16 +32,24 @@ export async function runBoardGameSync(
 ): Promise<BoardGameSyncOutcome> {
   const date = new Date().toISOString();
   let fetched = 0;
+  let completed = false;
   for (let pageFrom = 0; pageFrom < MAX_PAGES; pageFrom += PAGE_SIZE) {
     const pageTo = Math.min(pageFrom + PAGE_SIZE, MAX_PAGES);
     const result = await api.syncPage({ pageFrom, pageTo, date });
     if (!result.success)
       throw new Error(result.message || "桌游同步失败，已保留现有桌游库");
-    const count = result.processed ?? 0;
-    if (count <= 0) break;
+    const count = result.processed;
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0)
+      throw new Error("桌游同步返回了无效的处理数量，已保留现有桌游库");
+    if (count === 0) {
+      completed = true;
+      break;
+    }
     fetched += count;
     onProgress?.(fetched);
   }
+  if (!completed)
+    throw new Error("桌游分页超过安全上限，未能确认同步结束，已保留现有桌游库");
   if (fetched === 0) throw new Error("未获取到桌游数据，已保留现有桌游库");
   const wake = await api.wake(date);
   if (!wake.success)

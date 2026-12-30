@@ -86,16 +86,56 @@ describe("board game sync client protocol", () => {
       }),
     ).rejects.toThrow("上游失败");
     expect(wake).not.toHaveBeenCalled();
+
   });
 
-  it("propagates wake failure to the admin", async () => {
+  it("rejects a missing processed count instead of treating it as an empty chunk", async () => {
+    const wake = vi.fn(async () => ({
+      success: true,
+      message: null,
+      processed: null,
+    }));
     await expect(
       runBoardGameSync({
         syncPage: async () => ({
           success: true,
           message: null,
-          processed: 1,
+          processed: null,
         }),
+        wake,
+      }),
+    ).rejects.toThrow("无效的处理数量");
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("aborts without wake when the 100-page safety limit is reached without a terminal empty chunk", async () => {
+    const wake = vi.fn(async () => ({
+      success: true,
+      message: null,
+      processed: null,
+    }));
+    let calls = 0;
+    await expect(
+      runBoardGameSync({
+        syncPage: async () => {
+          calls += 1;
+          return { success: true, message: null, processed: 20 };
+        },
+        wake,
+      }),
+    ).rejects.toThrow("安全上限");
+    expect(calls).toBe(5);
+    expect(wake).not.toHaveBeenCalled();
+  });
+
+  it("propagates wake failure to the admin", async () => {
+    let calls = 0;
+    await expect(
+      runBoardGameSync({
+        syncPage: async () => {
+          calls += 1;
+          return { success: true, message: null, processed: calls === 1 ? 1 : 0 };
+        },
         wake: async () => ({
           success: false,
           message: "激活失败",

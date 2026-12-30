@@ -577,3 +577,37 @@ it("treats empty store ids and non-active (including NULL) store statuses as emp
     ),
   ).rejects.toThrow("门店暂停营业");
 });
+
+it("rejects explicit empty or whitespace store ids when creating an active", async () => {
+  for (const storeId of ["", "   "]) {
+    await expect(
+      create(
+        null,
+        {
+          input: boardInput({
+            title: "empty store id",
+            storeId,
+            boardGameId: "g2",
+          }),
+        },
+        context(),
+      ),
+    ).rejects.toThrow("门店不能为空");
+  }
+});
+
+it("rejects inventory writes for hidden or staged board games", async () => {
+  addStore("s2");
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET removeDate=1700000000000 WHERE id='g2'",
+  );
+  await expect(addInventory("s2", "g2")).rejects.toThrow(
+    "已下架或正在同步",
+  );
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET removeDate=1900000000000 WHERE id='g2'",
+  );
+  await expect(addInventory("s2", "g2")).rejects.toThrow(
+    "已下架或正在同步",
+  );
+});

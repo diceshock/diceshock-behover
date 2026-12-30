@@ -67,6 +67,7 @@ function stubGameFetch(games: Record<number, ReturnType<typeof gamePayload>>) {
       const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
       const game = body.page == null ? undefined : games[body.page];
       return {
+        ok: true,
         json: async () => ({
           data: { game_list: game ? [game] : [] },
         }),
@@ -81,6 +82,7 @@ function stubGameFetchList(games: ReturnType<typeof gamePayload>[]) {
     vi.fn(async (_url: unknown, init?: { body?: string }) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
       return {
+        ok: true,
         json: async () => ({
           data: { game_list: body.page === 0 ? games : [] },
         }),
@@ -89,11 +91,17 @@ function stubGameFetchList(games: ReturnType<typeof gamePayload>[]) {
   );
 }
 
-async function runSync(date: number) {
+async function runSync(date: number, endPage = 1) {
   const iso = new Date(date).toISOString();
   await syncOwnedBoardGames(
     null,
-    { pageFrom: 1, pageTo: 2, date: iso },
+    { pageFrom: 0, pageTo: endPage, date: iso },
+    context("staff"),
+  );
+  // A terminal empty chunk marks the batch complete.
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: endPage, pageTo: endPage + 1, date: iso },
     context("staff"),
   );
   await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
@@ -126,7 +134,7 @@ it("keeps the active id and inventory when the same game is re-synced, so existi
     context(),
   )) as { id: string };
 
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   const date = Date.now();
   await runSync(date);
 
@@ -204,7 +212,7 @@ it("migrates inventory and active references from an older hidden batch row to t
     )
     .run(future(7));
 
-  stubGameFetch({ 1: gamePayload(646, "Game 646") });
+  stubGameFetch({ 0: gamePayload(646, "Game 646") });
   await runSync(Date.now());
 
   const activeRows = fixture.sqlite
@@ -263,7 +271,7 @@ it("merges inventory rows when both the active id and a hidden duplicate were st
       VALUES ('inv-old-645','s1','old-645',4,'available');
   `);
 
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   await runSync(Date.now());
 
   const inventory = fixture.sqlite
@@ -317,6 +325,12 @@ it("treats empty, unknown and repeated wake batches as no-ops so the library sta
     context("staff"),
   )) as { processed: number | null };
   expect(result.processed).toBe(1);
+  const terminal = (await syncOwnedBoardGames(
+    null,
+    { pageFrom: 1, pageTo: 2, date: iso },
+    context("staff"),
+  )) as { processed: number | null };
+  expect(terminal.processed).toBe(0);
   await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
   // g1 is in the new batch; g2 is not and is hidden as before.
   expect(activeIds()).toEqual(["g1"]);
@@ -348,11 +362,11 @@ it("rejects an invalid gstone id before staging any row", async () => {
         .get() as { n: number }
     ).n;
   const before = countRows();
-  stubGameFetch({ 1: gamePayload(0, "Broken Game") });
+  stubGameFetch({ 0: gamePayload(0, "Broken Game") });
   await expect(
     syncOwnedBoardGames(
       null,
-      { pageFrom: 1, pageTo: 2, date: new Date().toISOString() },
+      { pageFrom: 0, pageTo: 1, date: new Date().toISOString() },
       context("staff"),
     ),
   ).rejects.toThrow("gstone id");
@@ -368,7 +382,7 @@ it("rejects mixed positive stock statuses instead of promoting availability", as
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
       VALUES ('inv-damaged','s1','old-damaged',4,'damaged');
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
 
   await expect(runSync(Date.now())).rejects.toThrow("门店库存状态冲突");
 
@@ -404,7 +418,7 @@ it("merges zero available with unavailable stock without promoting availability"
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
       VALUES ('inv-unavail','s1','old-unavail',4,'unavailable');
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   await runSync(Date.now());
 
   expect(
@@ -425,7 +439,7 @@ it("merges into the live inventory quantity when the target is edited during the
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
       VALUES ('inv-old-645','s1','old-645',4,'available');
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   const d1 = fixture.d1 as unknown as {
     batch: (statements: unknown[]) => Promise<unknown>;
   };
@@ -462,7 +476,7 @@ it("recreates the canonical inventory row when the target is deleted during the 
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
       VALUES ('inv-old-645','s1','old-645',4,'available');
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   const d1 = fixture.d1 as unknown as {
     batch: (statements: unknown[]) => Promise<unknown>;
   };
@@ -491,7 +505,7 @@ it("recreates the canonical inventory row when the target is deleted during the 
   ]);
 });
 
-it("does not collapse distinct NULL-gstone staged rows during wake", async () => {
+it("rejects a complete batch that contains only NULL-gstone staged rows", async () => {
   const date = Date.now();
   fixture.sqlite
     .prepare(
@@ -499,18 +513,24 @@ it("does not collapse distinct NULL-gstone staged rows during wake", async () =>
        VALUES ('null-1','Null 1','N1',NULL,?),('null-2','Null 2','N2',NULL,?)`,
     )
     .run(date, date);
-  await wakeOwnedBoardGames(
-    null,
-    { date: new Date(date).toISOString() },
-    context("staff"),
-  );
-
-  const rows = fixture.sqlite
+  fixture.sqlite
     .prepare(
-      "SELECT id FROM board_games_table WHERE id IN ('null-1','null-2') AND removeDate=0 ORDER BY id",
+      `INSERT INTO board_game_sync_batches(date,status,next_page,total_fetched,created_at,updated_at)
+       VALUES (?,'complete',1,2,?,?)`,
     )
+    .run(date, date, date);
+  await expect(
+    wakeOwnedBoardGames(
+      null,
+      { date: new Date(date).toISOString() },
+      context("staff"),
+    ),
+  ).rejects.toThrow("缺少有效 gstone");
+
+  const activeIds = fixture.sqlite
+    .prepare("SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id")
     .all() as Array<{ id: string }>;
-  expect(rows.map((row) => row.id)).toEqual(["null-1", "null-2"]);
+  expect(activeIds.map((row) => row.id)).toEqual(["g1", "g2"]);
 });
 
 it("keeps a large batch with historical duplicates correct", async () => {
@@ -540,6 +560,11 @@ it("keeps a large batch with historical duplicates correct", async () => {
     context("staff"),
   )) as { processed: number | null };
   expect(result.processed).toBe(count);
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: 1, pageTo: 2, date: iso },
+    context("staff"),
+  );
   await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
 
   const rows = fixture.sqlite
@@ -555,13 +580,14 @@ it("keeps a large batch with historical duplicates correct", async () => {
   ).toBe(true);
 });
 
-it("does not hide the library when a fetch chunk fails and the batch stays unknown", async () => {
+it("does not hide the library when a fetch chunk fails mid-batch", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_url: unknown, init?: { body?: string }) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
-      if (body.page === 1)
+      if (body.page === 0)
         return {
+          ok: true,
           json: async () => ({
             data: { game_list: [gamePayload(645, "Updated Game")] },
           }),
@@ -573,7 +599,7 @@ it("does not hide the library when a fetch chunk fails and the batch stays unkno
   await expect(
     syncOwnedBoardGames(
       null,
-      { pageFrom: 1, pageTo: 3, date: iso },
+      { pageFrom: 0, pageTo: 2, date: iso },
       context("staff"),
     ),
   ).rejects.toThrow("upstream failed");
@@ -587,7 +613,9 @@ it("does not hide the library when a fetch chunk fails and the batch stays unkno
         .all() as Array<{ id: string }>
     ).map((row) => row.id);
   expect(activeIds()).toEqual(["g1", "g2"]);
-  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("尚未完成");
   expect(activeIds()).toEqual(["g1", "g2"]);
 });
 
@@ -602,7 +630,7 @@ it("rolls back the whole wake batch when one statement fails", async () => {
       WHEN OLD.removeDate = 0 AND NEW.removeDate = -1
       BEGIN SELECT RAISE(ABORT, 'forced sync failure'); END;
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   await expect(runSync(Date.now())).rejects.toThrow("forced sync failure");
 
   expect(
@@ -629,7 +657,7 @@ it("moves a concurrently transferred inventory row using its live store", async 
     INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
       VALUES ('inv-old-645','s1','old-645',4,'available');
   `);
-  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
   const d1 = fixture.d1 as unknown as {
     batch: (statements: unknown[]) => Promise<unknown>;
   };
@@ -657,4 +685,239 @@ it("moves a concurrently transferred inventory row using its live store", async 
     { store_id: "s1", board_game_id: "g1", quantity: 2, status: "available" },
     { store_id: "s2", board_game_id: "g1", quantity: 4, status: "available" },
   ]);
+});
+
+async function completeBatch(date: string) {
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: 0, pageTo: 1, date },
+    context("staff"),
+  );
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: 1, pageTo: 2, date },
+    context("staff"),
+  );
+}
+
+it("ignores staged-looking historical rows when no complete batch exists", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  const date = Date.now();
+  fixture.sqlite
+    .prepare("UPDATE board_games_table SET removeDate=? WHERE id='g2'")
+    .run(date);
+  await wakeOwnedBoardGames(
+    null,
+    { date: new Date(date).toISOString() },
+    context("staff"),
+  );
+  const activeIds = fixture.sqlite
+    .prepare("SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id")
+    .all() as Array<{ id: string }>;
+  expect(activeIds.map((row) => row.id)).toEqual(["g1"]);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT removeDate FROM board_games_table WHERE id='g2'")
+      .get(),
+  ).toEqual({ removeDate: date });
+});
+
+it("lets only one of two concurrent wake calls consume a complete batch", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+  const iso = new Date().toISOString();
+  await completeBatch(iso);
+
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let waiting = 0;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let chain: Promise<unknown> = Promise.resolve();
+  d1.batch = async (statements) => {
+    waiting += 1;
+    if (waiting === 2) release();
+    await gate;
+    const next = chain.then(() => originalBatch(statements));
+    chain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+  const results = (await Promise.all([
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ])) as Array<{ processed: number | null }>;
+  d1.batch = originalBatch;
+
+  const activeIds = fixture.sqlite
+    .prepare("SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id")
+    .all() as Array<{ id: string }>;
+  expect(activeIds.map((row) => row.id)).toEqual(["g1"]);
+  expect(
+    results.filter((result) => (result.processed ?? 0) > 0),
+  ).toHaveLength(1);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT status FROM board_game_sync_batches WHERE date=?")
+      .get(Date.parse(iso)),
+  ).toEqual({ status: "consumed" });
+});
+
+it("rolls back when a concurrent writer turns the historical stock damaged", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,'available');
+  `);
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+  const iso = new Date().toISOString();
+  await completeBatch(iso);
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "UPDATE store_inventory SET status='damaged' WHERE id='inv-old-645'",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("门店库存状态冲突或状态异常");
+  d1.batch = originalBatch;
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1' ORDER BY board_game_id",
+      )
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 2, status: "available" },
+    { board_game_id: "old-645", quantity: 4, status: "damaged" },
+  ]);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT removeDate FROM board_games_table WHERE id='g1'")
+      .get(),
+  ).toEqual({ removeDate: 0 });
+  expect(
+    fixture.sqlite
+      .prepare("SELECT status FROM board_game_sync_batches WHERE date=?")
+      .get(Date.parse(iso)),
+  ).toEqual({ status: "complete" });
+});
+
+it("migrates inventory added to an old hidden id after the pre-read", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+  `);
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+  const iso = new Date().toISOString();
+  await completeBatch(iso);
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare(
+          "INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status) VALUES ('inv-late','s1','old-645',4,'available')",
+        )
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+  d1.batch = originalBatch;
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1'",
+      )
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 6, status: "available" },
+  ]);
+});
+
+it("rolls back and keeps rows when a positive inventory status is NULL", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,NULL);
+  `);
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+  const iso = new Date().toISOString();
+  await completeBatch(iso);
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("门店库存状态冲突或状态异常");
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1' ORDER BY board_game_id",
+      )
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 2, status: "available" },
+    { board_game_id: "old-645", quantity: 4, status: null },
+  ]);
+});
+
+it("rejects a non-OK upstream response without staging rows", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ data: { game_list: [] } }),
+    })),
+  );
+  const iso = new Date().toISOString();
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 0, pageTo: 1, date: iso },
+      context("staff"),
+    ),
+  ).rejects.toThrow("HTTP 503");
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT count(*) AS n FROM board_games_table WHERE removeDate=?",
+      )
+      .get(Date.parse(iso)),
+  ).toEqual({ n: 0 });
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("尚未完成");
 });
