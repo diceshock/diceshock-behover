@@ -266,6 +266,65 @@ function activeWriteValiditySql(state: {
   return { sql, params };
 }
 
+/**
+ * Update-time validity predicate. When the request does not change the board
+ * game, validate the live actives.board_game_id instead of a stale snapshot so
+ * a concurrent game change (or stock change on that new game) cannot slip by.
+ */
+function activeUpdateValiditySql(
+  changingBoardGameId: boolean,
+  boardGameId: string | null,
+): { sql: string; params: SqlValue[] } {
+  let sql = ` AND (
+    actives.store_id IS NULL
+    OR EXISTS (SELECT 1 FROM stores WHERE id = actives.store_id AND is_active = 1)
+  )`;
+  const params: SqlValue[] = [];
+  if (changingBoardGameId) {
+    if (boardGameId === null) return { sql, params };
+    sql +=
+      " AND EXISTS (SELECT 1 FROM board_games_table bg WHERE bg.id = ? AND bg.removeDate = 0)";
+    params.push(boardGameId);
+    sql += ` AND (
+      actives.store_id IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM stores st
+         WHERE st.id = actives.store_id AND st.inventory_mode = 'managed'
+      )
+      OR EXISTS (
+        SELECT 1 FROM store_inventory si
+         WHERE si.store_id = actives.store_id
+           AND si.board_game_id = ?
+           AND si.status = 'available' AND si.quantity > 0
+      )
+    )`;
+    params.push(boardGameId);
+    return { sql, params };
+  }
+  sql += ` AND (
+    actives.board_game_id IS NULL
+    OR EXISTS (
+      SELECT 1 FROM board_games_table bg
+       WHERE bg.id = actives.board_game_id AND bg.removeDate = 0
+    )
+  )`;
+  sql += ` AND (
+    actives.store_id IS NULL
+    OR actives.board_game_id IS NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM stores st
+       WHERE st.id = actives.store_id AND st.inventory_mode = 'managed'
+    )
+    OR EXISTS (
+      SELECT 1 FROM store_inventory si
+       WHERE si.store_id = actives.store_id
+         AND si.board_game_id = actives.board_game_id
+         AND si.status = 'available' AND si.quantity > 0
+    )
+  )`;
+  return { sql, params };
+}
+
 async function throwActiveWriteFailure(
   tdb: ReturnType<typeof dbFactory>,
   state: ActiveState,
@@ -1087,7 +1146,10 @@ export const activesResolvers = {
           " AND ? >= (SELECT COUNT(*) FROM active_registrations WHERE active_registrations.active_id = ? AND active_registrations.is_watching = 0)";
         whereParams.push(fields.maxPlayers, id);
       }
-      const validity = activeWriteValiditySql(merged);
+      const validity = activeUpdateValiditySql(
+        fields.boardGameId !== undefined,
+        merged.boardGameId,
+      );
       where += validity.sql;
       whereParams.push(...validity.params);
 
@@ -1129,23 +1191,71 @@ export const activesResolvers = {
       const results = await ctx.env.DB.batch(statements);
       const result = results[statements.length - 1];
       if (!Number(result?.meta.changes ?? 0)) {
-        if (fields.maxPlayers !== undefined)
-          throw validationError("maxPlayers", "名额已变化，请刷新后重试");
         const current = await tdb.query.activesTable.findFirst({
           where: (a, { eq }) => eq(a.id, id),
-          columns: { id: true, hidden_at: true, creator_id: true },
+          columns: {
+            id: true,
+            hidden_at: true,
+            creator_id: true,
+            store_id: true,
+            board_game_id: true,
+          },
         });
         if (
           !current ||
           (!isStaff && (current.hidden_at || current.creator_id !== ctx.userId))
         )
           throw notFound("约局不存在或已下架");
-        if (merged.storeId || merged.boardGameId)
-          throw validationError(
-            "input",
-            "门店、桌游或库存已变化，请刷新后重试",
-          );
-        throw notFound("约局不存在或已下架");
+        if (current.store_id) {
+          const store = await tdb.query.storesTable.findFirst({
+            where: (s, { eq }) => eq(s.id, current.store_id as string),
+            columns: { id: true, is_active: true },
+          });
+          if (!store) throw validationError("storeId", "门店不存在");
+          if (store.is_active !== 1)
+            throw validationError("storeId", "门店暂停营业，暂不能发起约局");
+        }
+        const targetGameId =
+          fields.boardGameId !== undefined
+            ? merged.boardGameId
+            : ((current.board_game_id as string | null) ?? null);
+        if (targetGameId) {
+          const game = await tdb.query.boardGamesTable.findFirst({
+            where: (g, { eq }) => eq(g.id, targetGameId),
+            columns: { id: true, removeDate: true },
+          });
+          if (!game) throw validationError("boardGameId", "桌游不存在");
+          if (game.removeDate?.getTime() !== 0)
+            throw validationError(
+              "boardGameId",
+              "这款桌游已下架，不能发起约局",
+            );
+          if (current.store_id) {
+            const mode = await storeInventoryMode(tdb, current.store_id);
+            if (mode === "managed") {
+              const stock = await gameStockAtStore(
+                tdb,
+                current.store_id,
+                targetGameId,
+              );
+              if (stock <= 0)
+                throw validationError(
+                  "boardGameId",
+                  "这家门店目前没有这款桌游的库存",
+                );
+            }
+          }
+        }
+        if (fields.maxPlayers !== undefined) {
+          const joined = await ctx.env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM active_registrations WHERE active_id = ? AND is_watching = 0",
+          )
+            .bind(id)
+            .first<{ n: number }>();
+          if ((joined?.n ?? 0) > fields.maxPlayers)
+            throw validationError("maxPlayers", "名额已变化，请刷新后重试");
+        }
+        throw validationError("input", "约局信息已变化，请刷新后重试");
       }
 
       const updated = await fetchActiveOrThrow(tdb, id);

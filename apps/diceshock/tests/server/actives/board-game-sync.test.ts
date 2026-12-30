@@ -512,7 +512,7 @@ it("rejects a complete batch that contains only NULL-gstone staged rows", async 
       `INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,removeDate)
        VALUES ('null-1','Null 1','N1',NULL,?),('null-2','Null 2','N2',NULL,?)`,
     )
-    .run(date, date);
+    .run(-date, -date);
   fixture.sqlite
     .prepare(
       `INSERT INTO board_game_sync_batches(date,status,next_page,total_fetched,created_at,updated_at)
@@ -915,7 +915,7 @@ it("rejects a non-OK upstream response without staging rows", async () => {
       .prepare(
         "SELECT count(*) AS n FROM board_games_table WHERE removeDate=?",
       )
-      .get(Date.parse(iso)),
+      .get(-Date.parse(iso)),
   ).toEqual({ n: 0 });
   await expect(
     wakeOwnedBoardGames(null, { date: iso }, context("staff")),
@@ -935,7 +935,7 @@ it("rejects an older complete batch after a newer batch consumed the library", a
     .prepare(
       "SELECT id FROM board_games_table WHERE gstone_id=645 AND removeDate=?",
     )
-    .get(oldDate) as { id: string } | undefined;
+    .get(-oldDate) as { id: string } | undefined;
   expect(oldStaged?.id).toBeTruthy();
 
   stubGameFetch({ 0: gamePayload(646, "New Batch Game") });
@@ -955,7 +955,7 @@ it("rejects an older complete batch after a newer batch consumed the library", a
   expect(
     fixture.sqlite
       .prepare("SELECT count(*) AS n FROM board_games_table WHERE removeDate=?")
-      .get(oldDate),
+      .get(-oldDate),
   ).toEqual({ n: 1 });
 
   await expect(
@@ -1000,7 +1000,7 @@ it("rejects a page range where data appears after an empty page", async () => {
   expect(
     fixture.sqlite
       .prepare("SELECT count(*) AS n FROM board_games_table WHERE removeDate=?")
-      .get(Date.parse(iso)),
+      .get(-Date.parse(iso)),
   ).toEqual({ n: 0 });
   const activeIds = fixture.sqlite
     .prepare("SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id")
@@ -1090,7 +1090,7 @@ it("does not let two concurrent same-page requests pollute the staged batch", as
   expect(
     fixture.sqlite
       .prepare("SELECT count(*) AS n FROM board_games_table WHERE removeDate=?")
-      .get(Date.parse(iso)),
+      .get(-Date.parse(iso)),
   ).toEqual({ n: 1 });
   expect(
     fixture.sqlite
@@ -1111,8 +1111,9 @@ it("does not let two concurrent same-page requests pollute the staged batch", as
   ).toEqual([{ id: "g1", sch_name: "Updated Game" }]);
 });
 
-it("runs a 1200-game batch with history, inventory and actives using the sync indexes", async () => {
-  const count = 1200;
+it.each([300, 600, 1200, 2400])(
+  "runs a %i-game batch with history, inventory and actives using the sync indexes",
+  async (count) => {
   const activeValues = Array.from(
     { length: count },
     (_, i) =>
@@ -1160,16 +1161,29 @@ it("runs a 1200-game batch with history, inventory and actives using the sync in
     context("staff"),
   );
   const syncMs = Math.round(performance.now() - syncStarted);
-  const wakeStarted = performance.now();
-  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
-  const wakeMs = Math.round(performance.now() - wakeStarted);
-  console.log("board-game sync perf", JSON.stringify({ count, syncMs, wakeMs }));
+    const preparedSql: string[] = [];
+    const d1 = fixture.d1 as unknown as {
+      prepare: (query: string) => unknown;
+    };
+    const originalPrepare = d1.prepare.bind(d1);
+    d1.prepare = (query) => {
+      preparedSql.push(query);
+      return originalPrepare(query);
+    };
+    const wakeStarted = performance.now();
+    await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+    const wakeMs = Math.round(performance.now() - wakeStarted);
+    d1.prepare = originalPrepare;
+    console.log(
+      "board-game sync perf",
+      JSON.stringify({ count, syncMs, wakeMs }),
+    );
 
   const activeRowsAfter = fixture.sqlite
     .prepare(
-      "SELECT count(*) AS n FROM board_games_table WHERE gstone_id BETWEEN 4000 AND 5199 AND removeDate=0",
+      "SELECT count(*) AS n FROM board_games_table WHERE gstone_id BETWEEN 4000 AND ? AND removeDate=0",
     )
-    .get() as { n: number };
+    .get(4000 + count - 1) as { n: number };
   expect(activeRowsAfter.n).toBe(count);
   expect(
     fixture.sqlite
@@ -1186,31 +1200,287 @@ it("runs a 1200-game batch with history, inventory and actives using the sync in
       .get(),
   ).toEqual({ n: 0 });
 
-  const plan = fixture.sqlite
-    .prepare(
-      `EXPLAIN QUERY PLAN
-       WITH ranked AS (
-         SELECT id, gstone_id, ROW_NUMBER() OVER (
-           PARTITION BY gstone_id
-           ORDER BY CASE WHEN removeDate = -1 THEN 0 ELSE 1 END, id
-         ) AS rn
-           FROM board_games_table
-          WHERE removeDate IN (-1, ?) AND gstone_id IS NOT NULL
-       ),
-       canonical AS (SELECT gstone_id, id FROM ranked WHERE rn = 1),
-       mapping AS (
-         SELECT g.id AS old_id, c.id AS canonical_id
-           FROM board_games_table g
-           JOIN canonical c ON c.gstone_id = g.gstone_id
-       )
-       UPDATE actives
-          SET board_game_id = mapping.canonical_id
-         FROM mapping
-        WHERE actives.board_game_id = mapping.old_id
-          AND mapping.old_id <> mapping.canonical_id`,
-    )
-    .all(1) as Array<{ detail?: string }>;
-  const details = plan.map((row) => row.detail ?? "").join("\n");
-  expect(details).toContain("idx_board_games_sync");
-  expect(details).toContain("idx_actives_board_game_id");
+    const activesSql = preparedSql.find((sql) =>
+      sql.includes("UPDATE actives"),
+    );
+    expect(activesSql).toBeTruthy();
+    const placeholderCount = (activesSql?.match(/\?/g) ?? []).length;
+    const plan = fixture.sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${activesSql}`)
+      .all(
+        ...Array.from({ length: placeholderCount }, () => 1),
+      ) as Array<{ detail?: string }>;
+    const details = plan.map((row) => row.detail ?? "").join("\n");
+    expect(details).toContain("idx_board_games_sync");
+    expect(details).toContain("idx_actives_board_game_id");
+  },
+);
+
+it.each([20, 40, 80])(
+  "rejects a cross-chunk empty page before page %i and marks the batch failed",
+  async (boundary) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: { body?: string }) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
+        const page = body.page ?? 0;
+        const list =
+          page === boundary
+            ? [gamePayload(7000 + page, `After ${page}`)]
+            : page < boundary - 1
+              ? [gamePayload(7000 + page, `Game ${page}`)]
+              : [];
+        return {
+          ok: true,
+          json: async () => ({ data: { game_list: list } }),
+        } as unknown as Response;
+      }),
+    );
+    const iso = new Date().toISOString();
+    let error: unknown;
+    for (let pageFrom = 0; pageFrom < boundary; pageFrom += 20) {
+      try {
+        await syncOwnedBoardGames(
+          null,
+          { pageFrom, pageTo: pageFrom + 20, date: iso },
+          context("staff"),
+        );
+      } catch (caught) {
+        error = caught;
+        break;
+      }
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("空页之后");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT status FROM board_game_sync_batches WHERE date=?")
+        .get(Date.parse(iso)),
+    ).toEqual({ status: "failed" });
+    const activeIds = () =>
+      (
+        fixture.sqlite
+          .prepare(
+            "SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id",
+          )
+          .all() as Array<{ id: string }>
+      ).map((row) => row.id);
+    expect(activeIds()).toEqual(["g1", "g2"]);
+    await expect(
+      wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+    ).rejects.toThrow("尚未完成或已失效");
+    await expect(
+      syncOwnedBoardGames(
+        null,
+        {
+          pageFrom: Math.max(0, boundary - 20),
+          pageTo: Math.max(0, boundary - 20) + 1,
+          date: iso,
+        },
+        context("staff"),
+      ),
+    ).rejects.toThrow("已完成或已失效");
+    expect(activeIds()).toEqual(["g1", "g2"]);
+  },
+);
+
+it.each([80, 81, 99])(
+  "completes a server batch with %i non-empty pages",
+  async (nonEmptyPages) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: { body?: string }) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
+        const page = body.page ?? 0;
+        const list =
+          page < nonEmptyPages
+            ? [gamePayload(8000 + page, `Game ${page}`)]
+            : [];
+        return {
+          ok: true,
+          json: async () => ({ data: { game_list: list } }),
+        } as unknown as Response;
+      }),
+    );
+    const iso = new Date().toISOString();
+    let lastMessage: string | null = null;
+    for (let pageFrom = 0; pageFrom < 100; pageFrom += 20) {
+      const result = (await syncOwnedBoardGames(
+        null,
+        { pageFrom, pageTo: pageFrom + 20, date: iso },
+        context("staff"),
+      )) as { success: boolean; message: string | null };
+      expect(result.success).toBe(true);
+      lastMessage = result.message;
+      if (result.message === "complete") break;
+    }
+    expect(lastMessage).toBe("complete");
+    await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM board_games_table WHERE removeDate=0")
+        .get(),
+    ).toEqual({ n: nonEmptyPages });
+  },
+);
+
+it("rejects a 100-page all-non-empty batch and server pages above the cap", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
+      const page = body.page ?? 0;
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            game_list:
+              page < 100 ? [gamePayload(9000 + page, `Game ${page}`)] : [],
+          },
+        }),
+      } as unknown as Response;
+    }),
+  );
+  const iso = new Date().toISOString();
+  let lastMessage: string | null = null;
+  for (let pageFrom = 0; pageFrom < 100; pageFrom += 20) {
+    const result = (await syncOwnedBoardGames(
+      null,
+      { pageFrom, pageTo: pageFrom + 20, date: iso },
+      context("staff"),
+    )) as { message: string | null };
+    lastMessage = result.message;
+  }
+  expect(lastMessage).toBe("staging");
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("尚未完成或已失效");
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 100, pageTo: 101, date: iso },
+      context("staff"),
+    ),
+  ).rejects.toThrow("最多同步 100 页");
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 0, pageTo: 21, date: iso },
+      context("staff"),
+    ),
+  ).rejects.toThrow("每次最多同步 20 页");
+});
+
+it("reports a failed empty first chunk as unsuccessful", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ data: { game_list: [] } }),
+    })),
+  );
+  const iso = new Date().toISOString();
+  const result = (await syncOwnedBoardGames(
+    null,
+    { pageFrom: 0, pageTo: 20, date: iso },
+    context("staff"),
+  )) as { success: boolean; message: string | null };
+  expect(result).toMatchObject({
+    success: false,
+    message: "未获取到桌游数据，已保留现有桌游库",
+  });
+  expect(
+    fixture.sqlite
+      .prepare("SELECT status FROM board_game_sync_batches WHERE date=?")
+      .get(Date.parse(iso)),
+  ).toEqual({ status: "failed" });
+  await expect(
+    wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+  ).rejects.toThrow("尚未完成或已失效");
+});
+
+it.each([
+  null,
+  0,
+  -1,
+  1.5,
+  "bad",
+  9007199254740992,
+] as Array<string | number | null>)(
+  "rejects staged rows whose gstone_id is %s during wake",
+  async (badId) => {
+    fixture.sqlite.exec(
+      "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+    );
+    stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+    const iso = new Date().toISOString();
+    await completeBatch(iso);
+    fixture.sqlite
+      .prepare(
+        "UPDATE board_games_table SET gstone_id=? WHERE removeDate=?",
+      )
+      .run(badId, -Date.parse(iso));
+    await expect(
+      wakeOwnedBoardGames(null, { date: iso }, context("staff")),
+    ).rejects.toThrow("过期或暂存数据不完整");
+    const activeIds = fixture.sqlite
+      .prepare("SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id")
+      .all() as Array<{ id: string }>;
+    expect(activeIds.map((row) => row.id)).toEqual(["g1", "g2"]);
+  },
+);
+
+it("keeps future batch timestamps separate from hidden-row timestamps", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    UPDATE board_games_table SET gstone_id=646 WHERE id='g2';
+  `);
+  const futureA = Date.now() + 200000;
+  const isoA = new Date(futureA).toISOString();
+  stubGameFetch({ 0: gamePayload(645, "Batch A Game") });
+  await completeBatch(isoA);
+
+  const futureB = futureA + 1;
+  const isoB = new Date(futureB).toISOString();
+  stubGameFetch({ 0: gamePayload(646, "Batch B Game") });
+  // B is staged but not complete yet when A wakes.
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: 0, pageTo: 1, date: isoB },
+    context("staff"),
+  );
+  await wakeOwnedBoardGames(null, { date: isoA }, context("staff"));
+  await syncOwnedBoardGames(
+    null,
+    { pageFrom: 1, pageTo: 2, date: isoB },
+    context("staff"),
+  );
+  await wakeOwnedBoardGames(null, { date: isoB }, context("staff"));
+
+  expect(
+    (
+      fixture.sqlite
+        .prepare(
+          "SELECT sch_name FROM board_games_table WHERE removeDate=0 ORDER BY sch_name",
+        )
+        .all() as Array<{ sch_name: string }>
+    ).map((row) => row.sch_name),
+  ).toEqual(["Batch B Game"]);
+});
+
+it("rejects invalid or out-of-range sync dates", async () => {
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 0, pageTo: 1, date: "8640000000000001" },
+      context("staff"),
+    ),
+  ).rejects.toThrow("日期格式无效");
+  await expect(
+    wakeOwnedBoardGames(
+      null,
+      { date: "8640000000000001" },
+      context("staff"),
+    ),
+  ).rejects.toThrow("日期格式无效");
 });

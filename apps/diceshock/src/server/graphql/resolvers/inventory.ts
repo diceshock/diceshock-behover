@@ -55,7 +55,7 @@ const inputSchema = z.object({
   storeId: z.string().min(1).max(100),
   boardGameId: z.string().min(1).max(100),
   quantity: z.number().int().min(0).max(999),
-  status: z.enum(["available", "unavailable", "damaged"]).default("available"),
+  status: z.enum(["available", "unavailable", "damaged"]).optional(),
   notes: z.string().trim().max(500).nullable().optional(),
 });
 
@@ -110,6 +110,8 @@ export const inventoryResolvers: ResolverMap = {
           "boardGameId",
           "这款桌游已下架或正在同步，暂不能录入库存",
         );
+      const statusProvided = input.status !== undefined ? 1 : 0;
+      const notesProvided = input.notes !== undefined ? 1 : 0;
 
       // Every stock write and the target store's switch to managed run in one
       // D1 batch (a single transaction), so a failed mode update can never
@@ -124,7 +126,9 @@ export const inventoryResolvers: ResolverMap = {
         statements = [
           ctx.env.DB.prepare(
             `UPDATE store_inventory
-                SET store_id = ?, board_game_id = ?, quantity = ?, status = ?, notes = ?
+                SET store_id = ?, board_game_id = ?, quantity = ?,
+                    status = CASE WHEN ? = 1 THEN ? ELSE status END,
+                    notes = CASE WHEN ? = 1 THEN ? ELSE notes END
               WHERE id = ? AND store_id = ?
                 AND EXISTS (
                   SELECT 1 FROM board_games_table
@@ -134,7 +138,9 @@ export const inventoryResolvers: ResolverMap = {
             input.storeId,
             input.boardGameId,
             input.quantity,
-            input.status,
+            statusProvided,
+            input.status ?? null,
+            notesProvided,
             input.notes ?? null,
             input.id,
             existing.store_id,
@@ -153,28 +159,48 @@ export const inventoryResolvers: ResolverMap = {
           ).bind(input.storeId, existing.store_id ?? input.storeId),
         ];
       } else {
+        const existing = await tdb.query.storeInventoryTable.findFirst({
+          where: (i, { and, eq }) =>
+            and(
+              eq(i.store_id, input.storeId),
+              eq(i.board_game_id, input.boardGameId),
+            ),
+          columns: { id: true, status: true },
+        });
+        if (
+          existing &&
+          existing.status !== "available" &&
+          existing.status !== "unavailable" &&
+          existing.status !== "damaged"
+        )
+          throw validationError(
+            "boardGameId",
+            "该门店存在状态异常的库存记录，请先编辑原记录并选择合法状态",
+          );
         statements = [
           ctx.env.DB.prepare(
             `INSERT INTO store_inventory
                (id, store_id, board_game_id, quantity, status, notes, created_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?
+             SELECT ?, ?, ?, ?, COALESCE(?, 'available'), ?, ?
               WHERE EXISTS (
                 SELECT 1 FROM board_games_table
                  WHERE id = ? AND removeDate = 0
               )
              ON CONFLICT(store_id, board_game_id) DO UPDATE SET
                quantity = excluded.quantity,
-               status = excluded.status,
-               notes = excluded.notes`,
+               status = CASE WHEN ? = 1 THEN excluded.status ELSE store_inventory.status END,
+               notes = CASE WHEN ? = 1 THEN excluded.notes ELSE store_inventory.notes END`,
           ).bind(
             crypto.randomUUID(),
             input.storeId,
             input.boardGameId,
             input.quantity,
-            input.status,
+            input.status ?? null,
             input.notes ?? null,
             Date.now(),
             input.boardGameId,
+            statusProvided,
+            notesProvided,
           ),
           ctx.env.DB.prepare(
             `UPDATE stores
