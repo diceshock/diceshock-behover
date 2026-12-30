@@ -69,6 +69,7 @@ describe("session cards show my intent registration", () => {
     const card = groups[0]?.cards[0];
     expect(card?.interestedCount).toBe(2);
     expect(card?.bookingText).toBe("已登记意向");
+    expect(card?.seatLabel).toBe("已有 2 人登记意向");
 
     const feed = buildFeed({
       sessionCards: groups.flatMap((group) => group.cards),
@@ -79,6 +80,12 @@ describe("session cards show my intent registration", () => {
       kind: "trpg",
     });
     expect(feed[0]?.cards[0]?.bookingText).toBe("已登记意向");
+    expect(feed[0]?.cards[0]?.seatLabel).toBe("已有 2 人登记意向");
+  });
+
+  it("falls back to open intent registration when nobody has registered yet", () => {
+    const groups = recruitmentBoard([{ ...row, interestedCount: 0 }]);
+    expect(groups[0]?.cards[0]?.seatLabel).toBe("开放意向登记");
   });
 
   it("shows the intent count on the public detail view", () => {

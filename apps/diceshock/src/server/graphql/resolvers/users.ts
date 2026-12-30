@@ -710,11 +710,14 @@ export const usersResolvers = {
       // Shared-mode stores keep using the web board-game library. Managed
       // stores filter by their own stock list even when it is empty (out of
       // stock), so deleting the last row never re-opens the shared library.
-      const storeId =
-        input.storeId &&
-        (await storeInventoryMode(tdb, input.storeId)) === "managed"
-          ? input.storeId
-          : undefined;
+      // An explicit store that is missing or closed must not fall back to the
+      // shared library either: it has no library to show.
+      let storeId: string | undefined;
+      if (input.storeId) {
+        const mode = await storeInventoryMode(tdb, input.storeId);
+        if (!mode) return [];
+        storeId = mode === "managed" ? input.storeId : undefined;
+      }
 
       const stockRows = storeId
         ? await tdb.query.storeInventoryTable.findMany({

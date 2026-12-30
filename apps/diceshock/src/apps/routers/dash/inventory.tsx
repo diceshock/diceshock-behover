@@ -97,6 +97,14 @@ function InventoryPage() {
     }
   }
 
+  function resetForm() {
+    setEditingId("");
+    setGameId("");
+    setSearch("");
+    setQuantity("1");
+    setStatus("available");
+  }
+
   async function save() {
     if (!effectiveStore || !gameId) {
       msg.error("请选择门店和桌游");
@@ -115,10 +123,7 @@ function InventoryPage() {
         },
       });
       msg.success("库存已保存");
-      setEditingId("");
-      setGameId("");
-      setSearch("");
-      setQuantity("1");
+      resetForm();
     } catch (error) {
       msg.error(error instanceof Error ? error.message : "保存失败");
     }
@@ -155,7 +160,13 @@ function InventoryPage() {
           <select
             className="select select-bordered select-sm"
             value={effectiveStore}
-            onChange={(event) => setStoreId(event.target.value)}
+            onChange={(event) => {
+              if (event.target.value === effectiveStore) return;
+              // Editing state belongs to the previous store: clearing it
+              // prevents saving an A-store row id as a B-store inventory move.
+              resetForm();
+              setStoreId(event.target.value);
+            }}
           >
             {storeList.map((store) => (
               <option key={store.id} value={store.id}>
@@ -265,11 +276,7 @@ function InventoryPage() {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => {
-                setEditingId("");
-                setGameId("");
-                setQuantity("1");
-              }}
+              onClick={resetForm}
             >
               取消
             </button>

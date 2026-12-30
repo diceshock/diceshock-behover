@@ -271,17 +271,19 @@ export const inventoryResolvers: ResolverMap = {
 /**
  * Explicit board-game inventory mode for a store. "shared" keeps using the
  * global (web) board-game library; "managed" means the store owns its stock
- * list, even when that list is empty. Unknown stores fall back to shared.
+ * list, even when that list is empty. Missing or inactive stores return null
+ * so callers never treat an invalid store as the shared library.
  */
 export async function storeInventoryMode(
   tdb: ReturnType<typeof dbFactory>,
   storeId: string,
-): Promise<"shared" | "managed"> {
+): Promise<"shared" | "managed" | null> {
   const row = await tdb.query.storesTable.findFirst({
     where: (s, { eq }) => eq(s.id, storeId),
-    columns: { inventory_mode: true },
+    columns: { inventory_mode: true, is_active: true },
   });
-  return row?.inventory_mode === "managed" ? "managed" : "shared";
+  if (!row || row.is_active === 0) return null;
+  return row.inventory_mode === "managed" ? "managed" : "shared";
 }
 
 /** Exposed for createActive: is this game stocked at the store? */

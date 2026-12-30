@@ -43,6 +43,7 @@ type FeedCard = {
   id: string;
   bookingText: string;
   statusLabel: string;
+  seatLabel: string;
 };
 
 type SessionsPage = {
@@ -232,6 +233,8 @@ describe("home session cards show the current account's booking", () => {
     );
     expect(wxml).toContain("item.bookingText");
     expect(wxml).toContain("item.statusLabel");
+    expect(wxml).toContain("item.seatLabel");
+    expect(wxml).toContain('wx:if="{{item.bookingText}}"');
   });
 
   it("labels the filter as TRPG-only and explains that meetups remain visible", () => {
@@ -271,6 +274,9 @@ describe("home session cards show the current account's booking", () => {
     const page = await openAs(null);
     expect(cards(page)).toHaveLength(2);
     expect(cards(page).every((card) => card.bookingText === "")).toBe(true);
+    expect(
+      cards(page).every((card) => card.seatLabel === "已有 2 人登记意向"),
+    ).toBe(true);
     page.onUnload();
   });
 

@@ -499,3 +499,36 @@ it("does not report shared success when the last inventory row disappears after 
   );
   expect(await storeMode("s2")).toBe("shared");
 });
+
+it("an explicit missing or closed store returns an empty library instead of the shared games", async () => {
+  addStore("s2");
+  fixture.sqlite
+    .prepare("UPDATE stores SET is_active=0 WHERE id='s2'")
+    .run();
+  expect(await listGameIds("missing-store")).toEqual([]);
+  expect(await listGameIds("s2")).toEqual([]);
+
+  // An active shared-mode store and an omitted store still use the shared library.
+  addStore("s3");
+  expect(await listGameIds("s3")).toEqual(["g1", "g2"]);
+  const allShared = (await ownedBoardGames(
+    null,
+    { input: { pagination: { offset: 0, limit: 20 } } },
+    context(),
+  )) as Array<{ id: string }>;
+  expect(allShared.map((game) => game.id).sort()).toEqual(["g1", "g2"]);
+
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "closed store active",
+          storeId: "s2",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("门店暂停营业");
+});
