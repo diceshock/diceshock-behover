@@ -146,7 +146,7 @@ const ownedGameByIdSchema = z.object({
 });
 
 const syncOwnedSchema = z.object({
-  pageFrom: z.number().int().min(1),
+  pageFrom: z.number().int().min(0),
   pageTo: z.number().int().min(1),
   date: z.string().min(1),
 });
@@ -154,6 +154,15 @@ const syncOwnedSchema = z.object({
 const wakeOwnedSchema = z.object({
   date: z.string().min(1),
 });
+
+function parseSyncBatchDate(value: string): number {
+  const parsed = /^\d+$/.test(value)
+    ? Number(value)
+    : new Date(value).getTime();
+  if (!Number.isSafeInteger(parsed) || parsed <= 0)
+    throw validationError("date", "同步批次日期格式无效");
+  return parsed;
+}
 
 // ─── TypeDefs ──────────────────────────────────────────────────────────────
 
@@ -713,10 +722,12 @@ export const usersResolvers = {
       // An explicit store that is missing or closed must not fall back to the
       // shared library either: it has no library to show.
       let storeId: string | undefined;
-      if (input.storeId) {
-        const mode = await storeInventoryMode(tdb, input.storeId);
+      if (input.storeId !== undefined && input.storeId !== null) {
+        const requestedStoreId = input.storeId.trim();
+        if (!requestedStoreId) return [];
+        const mode = await storeInventoryMode(tdb, requestedStoreId);
         if (!mode) return [];
-        storeId = mode === "managed" ? input.storeId : undefined;
+        storeId = mode === "managed" ? requestedStoreId : undefined;
       }
 
       const stockRows = storeId
@@ -1155,9 +1166,11 @@ export const usersResolvers = {
       requireStaff(ctx);
       const input = zodToGraphQLError(syncOwnedSchema, args);
 
-      const dateValue = new Date(input.date).getTime();
+      if (input.pageTo <= input.pageFrom)
+        throw validationError("pageTo", "pageTo 必须大于 pageFrom");
+      const dateValue = parseSyncBatchDate(input.date);
 
-      await BoardGame.fetchToDb(
+      const result = await BoardGame.fetchToDb(
         ctx.env.DB,
         input.pageFrom,
         input.pageTo,
@@ -1167,7 +1180,7 @@ export const usersResolvers = {
       return {
         success: true,
         message: null,
-        processed: input.pageTo - input.pageFrom + 1,
+        processed: result?.fetched.length ?? 0,
       };
     },
 
@@ -1179,14 +1192,14 @@ export const usersResolvers = {
       requireStaff(ctx);
       const input = zodToGraphQLError(wakeOwnedSchema, args);
 
-      const dateValue = new Date(input.date).getTime();
+      const dateValue = parseSyncBatchDate(input.date);
 
-      await BoardGame.setDateToCurry(ctx.env.DB, dateValue);
+      const result = await BoardGame.setDateToCurry(ctx.env.DB, dateValue);
 
       return {
         success: true,
         message: null,
-        processed: 0,
+        processed: result.wake,
       };
     },
   },

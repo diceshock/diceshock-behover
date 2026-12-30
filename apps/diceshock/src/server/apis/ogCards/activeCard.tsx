@@ -23,7 +23,7 @@ export async function activeCard(c: Context<HonoCtxEnv>) {
       with: {
         creator: true,
         registrations: true,
-        boardGame: true,
+        boardGame: { columns: { content: false } },
       },
     });
 

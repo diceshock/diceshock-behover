@@ -1,17 +1,16 @@
 import { useApolloClient } from "@apollo/client";
-import type { BoardGame } from "@lib/utils";
 import {
   ArrowsClockwiseIcon,
   CheckIcon,
   WarningIcon,
 } from "@phosphor-icons/react/dist/ssr";
-import _ from "lodash";
 import { useCallback, useEffect, useState } from "react";
 import {
   SyncOwnedBoardGamesDocument,
   useGetOwnedBoardGameCountQuery,
   WakeOwnedBoardGamesDocument,
 } from "@/client/graphql/__generated__";
+import { runBoardGameSync } from "./boardGameSync";
 
 export default function InventoryManagementCard() {
   const [count, setCount] = useState<{
@@ -37,9 +36,8 @@ export default function InventoryManagementCard() {
 
   const [synced, setSynced] = useState<{
     syncing: boolean;
-    clean?: number;
-    hidded?: number;
-    fetched?: BoardGame.BoardGameCol[];
+    fetched?: number;
+    error?: string;
     menuSynced?: boolean;
     menuError?: string;
   }>({ syncing: false });
@@ -50,40 +48,37 @@ export default function InventoryManagementCard() {
     try {
       setSynced({ syncing: true });
 
-      const page = _.range(0, 100);
-      const reqChunks = _.chunk(page, 20);
-      const date = Date.now();
-
-      const fetched: BoardGame.BoardGameCol[] = [];
-
-      for await (const chunk of reqChunks) {
-        const { data } = await client.mutate({
-          mutation: SyncOwnedBoardGamesDocument,
-          variables: {
-            pageFrom: chunk.at(0)!,
-            pageTo: chunk.at(-1)!,
-            date,
+      const outcome = await runBoardGameSync(
+        {
+          syncPage: async (variables) => {
+            const { data } = await client.mutate({
+              mutation: SyncOwnedBoardGamesDocument,
+              variables,
+            });
+            return (
+              data?.syncOwnedBoardGames ?? {
+                success: false,
+                message: "桌游同步未返回结果",
+                processed: null,
+              }
+            );
           },
-        });
-
-        const patch = data.syncOwnedBoardGames;
-        const fetchedItems = patch.fetched as
-          | BoardGame.BoardGameCol[]
-          | undefined;
-
-        if (!fetchedItems || fetchedItems.length === 0) break;
-
-        fetched.unshift(...fetchedItems);
-        setSynced({ syncing: true, fetched });
-      }
-
-      const { data: wakeData } = await client.mutate({
-        mutation: WakeOwnedBoardGamesDocument,
-        variables: { date },
-      });
-
-      const clean = wakeData.wakeOwnedBoardGames.clean as number | undefined;
-      const hidded = wakeData.wakeOwnedBoardGames.hidded as number | undefined;
+          wake: async (date) => {
+            const { data } = await client.mutate({
+              mutation: WakeOwnedBoardGamesDocument,
+              variables: { date },
+            });
+            return (
+              data?.wakeOwnedBoardGames ?? {
+                success: false,
+                message: "启用桌游批次未返回结果",
+                processed: null,
+              }
+            );
+          },
+        },
+        (fetched) => setSynced({ syncing: true, fetched }),
+      );
 
       let menuSynced = false;
       let menuError: string | undefined;
@@ -103,15 +98,16 @@ export default function InventoryManagementCard() {
 
       setSynced({
         syncing: false,
-        clean,
-        hidded,
-        fetched,
+        fetched: outcome.fetched,
         menuSynced,
         menuError,
       });
       fetch();
-    } catch {
-      setSynced({ syncing: false });
+    } catch (error) {
+      setSynced({
+        syncing: false,
+        error: error instanceof Error ? error.message : "桌游同步失败",
+      });
     }
   }, [fetch, synced.syncing, client]);
 
@@ -120,11 +116,7 @@ export default function InventoryManagementCard() {
   }, [fetch]);
 
   const hasResults =
-    synced.clean ||
-    synced.hidded ||
-    synced.fetched?.length ||
-    synced.menuSynced ||
-    synced.menuError;
+    synced.fetched || synced.error || synced.menuSynced || synced.menuError;
 
   return (
     <div className="space-y-2">
@@ -156,22 +148,16 @@ export default function InventoryManagementCard() {
       </div>
       {hasResults && (
         <ul className="flex flex-col gap-1 text-xs pl-1">
-          {synced.clean != null && synced.clean > 0 && (
+          {synced.error && (
             <li>
-              <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              清理了过期数据 {synced.clean} 项
+              <WarningIcon className="size-3.5 me-1.5 inline-block text-error" />
+              同步失败: {synced.error}
             </li>
           )}
-          {synced.hidded != null && synced.hidded > 0 && (
+          {synced.fetched != null && synced.fetched > 0 && (
             <li>
               <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              移动 {synced.hidded} 项到回收站
-            </li>
-          )}
-          {synced.fetched && synced.fetched.length > 0 && (
-            <li>
-              <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              爬取了 {synced.fetched.length} 项数据
+              爬取了 {synced.fetched} 项数据
             </li>
           )}
           {synced.menuSynced && (

@@ -13,8 +13,11 @@ import { zodToGraphQLError } from "../validate";
 
 type InventoryRow = typeof storeInventoryTable.$inferSelect;
 type GameRow = typeof boardGamesTable.$inferSelect;
+type GameSummaryRow = Omit<GameRow, "content"> & {
+  content?: GameRow["content"];
+};
 
-function toGame(game: GameRow | null | undefined) {
+function toGame(game: GameSummaryRow | null | undefined) {
   if (!game) return null;
   return {
     id: game.id,
@@ -36,7 +39,7 @@ function toGame(game: GameRow | null | undefined) {
   };
 }
 
-function toEntry(row: InventoryRow, game: GameRow | null | undefined) {
+function toEntry(row: InventoryRow, game: GameSummaryRow | null | undefined) {
   return {
     id: row.id,
     storeId: row.store_id,
@@ -74,7 +77,7 @@ export const inventoryResolvers: ResolverMap = {
       const tdb = dbFactory(ctx.env.DB);
       const rows = await tdb.query.storeInventoryTable.findMany({
         where: (i, { eq }) => eq(i.store_id, storeId),
-        with: { boardGame: true },
+        with: { boardGame: { columns: { content: false } } },
         orderBy: (i, { desc }) => desc(i.created_at),
       });
       return rows.map((row) => toEntry(row, row.boardGame));
@@ -282,7 +285,7 @@ export async function storeInventoryMode(
     where: (s, { eq }) => eq(s.id, storeId),
     columns: { inventory_mode: true, is_active: true },
   });
-  if (!row || row.is_active === 0) return null;
+  if (row?.is_active !== 1) return null;
   return row.inventory_mode === "managed" ? "managed" : "shared";
 }
 

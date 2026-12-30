@@ -277,7 +277,7 @@ async function validateActiveState(
       columns: { id: true, is_active: true },
     });
     if (!store) throw validationError("storeId", "门店不存在");
-    if (store.is_active === 0)
+    if (store.is_active !== 1)
       throw validationError("storeId", "门店暂停营业，暂不能发起约局");
   }
 
@@ -461,7 +461,7 @@ async function fetchActive(
   const row = await tdb.query.activesTable.findFirst({
     where: (a, { eq }) => eq(a.id, id),
     with: {
-      boardGame: true,
+      boardGame: { columns: { content: false } },
       creator: {
         columns: { id: true, name: true, image: true, role: true },
         with: { userInfo: { columns: { nickname: true, avatar_url: true } } },
@@ -1257,7 +1257,7 @@ export const activesResolvers = {
         where: (a) =>
           drizzle.sql`${a.id} IN (SELECT value FROM json_each(${JSON.stringify(input.ids)}))`,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1354,7 +1354,7 @@ export const activesResolvers = {
         limit: limit + 1,
         offset,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1433,7 +1433,7 @@ export const activesResolvers = {
         limit: input.limit,
         offset: input.offset,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1537,7 +1537,7 @@ export const activesResolvers = {
           where: storeId ? (a, { eq }) => eq(a.store_id, storeId) : undefined,
           orderBy: (a, { desc }) => desc(a.create_at),
           with: {
-            boardGame: true,
+            boardGame: { columns: { content: false } },
             creator: {
               columns: { id: true, name: true, image: true, role: true },
               with: {
@@ -1644,7 +1644,7 @@ export const activesResolvers = {
         },
         limit,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {

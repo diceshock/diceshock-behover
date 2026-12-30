@@ -32,6 +32,7 @@ function InventoryPage() {
   const [quantity, setQuantity] = useState("1");
   const [status, setStatus] = useState("available");
   const [editingId, setEditingId] = useState("");
+  const [saving, setSaving] = useState(false);
   const [searchGames, { data: gameResults }] =
     useDashBoardGamesSearchLazyQuery();
   const [upsert] = useUpsertStoreInventoryMutation({
@@ -106,10 +107,12 @@ function InventoryPage() {
   }
 
   async function save() {
+    if (saving) return;
     if (!effectiveStore || !gameId) {
       msg.error("请选择门店和桌游");
       return;
     }
+    setSaving(true);
     try {
       await upsert({
         variables: {
@@ -126,6 +129,8 @@ function InventoryPage() {
       resetForm();
     } catch (error) {
       msg.error(error instanceof Error ? error.message : "保存失败");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -160,7 +165,9 @@ function InventoryPage() {
           <select
             className="select select-bordered select-sm"
             value={effectiveStore}
+            disabled={saving}
             onChange={(event) => {
+              if (saving) return;
               if (event.target.value === effectiveStore) return;
               // Editing state belongs to the previous store: clearing it
               // prevents saving an A-store row id as a B-store inventory move.
@@ -268,14 +275,16 @@ function InventoryPage() {
           <button
             type="button"
             className="btn btn-primary btn-sm"
+            disabled={saving}
             onClick={() => void save()}
           >
-            {editingId ? "保存修改" : "添加库存"}
+            {saving ? "保存中…" : editingId ? "保存修改" : "添加库存"}
           </button>
           {editingId ? (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
+              disabled={saving}
               onClick={resetForm}
             >
               取消
@@ -311,6 +320,7 @@ function InventoryPage() {
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
+                      disabled={saving}
                       onClick={() => editRow(row)}
                     >
                       编辑
@@ -318,6 +328,7 @@ function InventoryPage() {
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost text-error"
+                      disabled={saving}
                       onClick={() => void removeRow(row.id)}
                     >
                       <TrashIcon className="size-4" />

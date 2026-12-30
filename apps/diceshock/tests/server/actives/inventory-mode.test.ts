@@ -532,3 +532,48 @@ it("an explicit missing or closed store returns an empty library instead of the 
     ),
   ).rejects.toThrow("门店暂停营业");
 });
+
+it("treats empty store ids and non-active (including NULL) store statuses as empty libraries", async () => {
+  addStore("s2");
+  fixture.sqlite
+    .prepare("UPDATE stores SET is_active=0 WHERE id='s2'")
+    .run();
+  addStore("s3");
+  fixture.sqlite
+    .prepare("UPDATE stores SET is_active=NULL WHERE id='s3'")
+    .run();
+  const request = async (storeId: string) =>
+    (await ownedBoardGames(
+      null,
+      { input: { storeId, pagination: { offset: 0, limit: 20 } } },
+      context(),
+    )) as Array<{ id: string }>;
+
+  expect(await request("")).toEqual([]);
+  expect(await request("   ")).toEqual([]);
+  expect(await request("s2")).toEqual([]);
+  expect(await request("s3")).toEqual([]);
+  expect(await request("missing-store")).toEqual([]);
+
+  // Omitting the store still means the shared library.
+  const allShared = (await ownedBoardGames(
+    null,
+    { input: { pagination: { offset: 0, limit: 20 } } },
+    context(),
+  )) as Array<{ id: string }>;
+  expect(allShared.map((game) => game.id).sort()).toEqual(["g1", "g2"]);
+
+  await expect(
+    create(
+      null,
+      {
+        input: boardInput({
+          title: "null-active store",
+          storeId: "s3",
+          boardGameId: "g1",
+        }),
+      },
+      context(),
+    ),
+  ).rejects.toThrow("门店暂停营业");
+});

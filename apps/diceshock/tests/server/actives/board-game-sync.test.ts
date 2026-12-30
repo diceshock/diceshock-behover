@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
+import { inventoryResolvers } from "@/server/graphql/resolvers/inventory";
 import { usersResolvers } from "@/server/graphql/resolvers/users";
 import { createActiveDatabase } from "./database";
 
@@ -37,6 +38,8 @@ const syncOwnedBoardGames = usersResolvers.Mutation
   .syncOwnedBoardGames as unknown as Resolver;
 const wakeOwnedBoardGames = usersResolvers.Mutation
   .wakeOwnedBoardGames as unknown as Resolver;
+const storeInventory = inventoryResolvers.Query
+  .storeInventory as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -66,6 +69,20 @@ function stubGameFetch(games: Record<number, ReturnType<typeof gamePayload>>) {
       return {
         json: async () => ({
           data: { game_list: game ? [game] : [] },
+        }),
+      } as unknown as Response;
+    }),
+  );
+}
+
+function stubGameFetchList(games: ReturnType<typeof gamePayload>[]) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
+      return {
+        json: async () => ({
+          data: { game_list: body.page === 0 ? games : [] },
         }),
       } as unknown as Response;
     }),
@@ -134,10 +151,13 @@ it("keeps the active id and inventory when the same game is re-synced, so existi
   expect(await listGamesWithStore()).toEqual([
     expect.objectContaining({ id: "g1", schName: "Updated Game", stock: 2 }),
   ]);
-
-  // The test SQLite adapter cannot serialize drizzle's blob-json `content`
-  // inside a relational JSON query; content is not what this regression checks.
-  fixture.sqlite.exec("UPDATE board_games_table SET content=NULL");
+  const stockEntries = (await storeInventory(
+    null,
+    { storeId: "s1" },
+    context("staff"),
+  )) as Array<{ boardGame: { id: string } | null }>;
+  expect(stockEntries).toHaveLength(1);
+  expect(stockEntries[0]?.boardGame?.id).toBe("g1");
 
   // The existing active still points at the stable game id and can be edited.
   await update(
@@ -204,10 +224,15 @@ it("migrates inventory and active references from an older hidden batch row to t
   expect(
     fixture.sqlite
       .prepare(
-        "SELECT board_game_id, quantity FROM store_inventory WHERE id='inv-old-646'",
+        "SELECT board_game_id, quantity FROM store_inventory WHERE board_game_id=?",
       )
-      .get(),
+      .get(canonical?.id),
   ).toEqual({ board_game_id: canonical?.id, quantity: 3 });
+  expect(
+    fixture.sqlite
+      .prepare("SELECT id FROM store_inventory WHERE id='inv-old-646'")
+      .get(),
+  ).toBeUndefined();
   expect(
     fixture.sqlite
       .prepare("SELECT board_game_id FROM actives WHERE id='legacy-646'")
@@ -217,7 +242,6 @@ it("migrates inventory and active references from an older hidden batch row to t
   expect(await listGamesWithStore()).toEqual([
     expect.objectContaining({ id: canonical?.id, schName: "Game 646", stock: 3 }),
   ]);
-  fixture.sqlite.exec("UPDATE board_games_table SET content=NULL");
   await update(
     null,
     { input: { id: "legacy-646", title: "legacy active edited" } },
@@ -254,5 +278,383 @@ it("merges inventory rows when both the active id and a hidden duplicate were st
   ]);
   expect(await listGamesWithStore()).toEqual([
     expect.objectContaining({ id: "g1", stock: 6 }),
+  ]);
+});
+
+it("treats empty, unknown and repeated wake batches as no-ops so the library stays active", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  const activeIds = () =>
+    (
+      fixture.sqlite
+        .prepare(
+          "SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id",
+        )
+        .all() as Array<{ id: string }>
+    ).map((row) => row.id);
+  const gameCount = () =>
+    (
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM board_games_table")
+        .get() as { n: number }
+    ).n;
+  expect(activeIds()).toEqual(["g1", "g2"]);
+
+  const date = Date.now();
+  await wakeOwnedBoardGames(
+    null,
+    { date: new Date(date + 1000).toISOString() },
+    context("staff"),
+  );
+  expect(activeIds()).toEqual(["g1", "g2"]);
+
+  stubGameFetch({ 0: gamePayload(645, "Updated Game") });
+  const iso = new Date(date).toISOString();
+  const result = (await syncOwnedBoardGames(
+    null,
+    { pageFrom: 0, pageTo: 1, date: iso },
+    context("staff"),
+  )) as { processed: number | null };
+  expect(result.processed).toBe(1);
+  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+  // g1 is in the new batch; g2 is not and is hidden as before.
+  expect(activeIds()).toEqual(["g1"]);
+
+  const afterFirstWake = gameCount();
+  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+  await wakeOwnedBoardGames(
+    null,
+    { date: new Date(date + 60000).toISOString() },
+    context("staff"),
+  );
+  expect(activeIds()).toEqual(["g1"]);
+  expect(gameCount()).toBe(afterFirstWake);
+
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 1, pageTo: 1, date: iso },
+      context("staff"),
+    ),
+  ).rejects.toThrow("pageTo");
+});
+
+it("rejects an invalid gstone id before staging any row", async () => {
+  const countRows = () =>
+    (
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM board_games_table")
+        .get() as { n: number }
+    ).n;
+  const before = countRows();
+  stubGameFetch({ 1: gamePayload(0, "Broken Game") });
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 1, pageTo: 2, date: new Date().toISOString() },
+      context("staff"),
+    ),
+  ).rejects.toThrow("gstone id");
+  expect(countRows()).toBe(before);
+});
+
+it("rejects mixed positive stock statuses instead of promoting availability", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    UPDATE store_inventory SET quantity=2, status='available' WHERE id='inv1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-damaged','Old damaged','Old damaged EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-damaged','s1','old-damaged',4,'damaged');
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+
+  await expect(runSync(Date.now())).rejects.toThrow("门店库存状态冲突");
+
+  const inventory = fixture.sqlite
+    .prepare(
+      "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1' ORDER BY board_game_id",
+    )
+    .all() as Array<{
+    board_game_id: string;
+    quantity: number;
+    status: string;
+  }>;
+  expect(inventory).toEqual([
+    { board_game_id: "g1", quantity: 2, status: "available" },
+    { board_game_id: "old-damaged", quantity: 4, status: "damaged" },
+  ]);
+  expect(
+    fixture.sqlite
+      .prepare("SELECT removeDate FROM board_games_table WHERE id='g1'")
+      .get(),
+  ).toEqual({ removeDate: 0 });
+  expect(await listGamesWithStore()).toEqual([
+    expect.objectContaining({ id: "g1", stock: 2 }),
+  ]);
+});
+
+it("merges zero available with unavailable stock without promoting availability", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    UPDATE store_inventory SET quantity=0, status='available' WHERE id='inv1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-unavail','Old unavailable','Old unavailable EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-unavail','s1','old-unavail',4,'unavailable');
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  await runSync(Date.now());
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1' AND board_game_id='g1'",
+      )
+      .get(),
+  ).toEqual({ board_game_id: "g1", quantity: 4, status: "unavailable" });
+  expect(await listGamesWithStore()).toEqual([]);
+});
+
+it("merges into the live inventory quantity when the target is edited during the batch", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,'available');
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare("UPDATE store_inventory SET quantity=99 WHERE id='inv1'")
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await runSync(Date.now());
+  d1.batch = originalBatch;
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1'",
+      )
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 103, status: "available" },
+  ]);
+});
+
+it("recreates the canonical inventory row when the target is deleted during the batch", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,'available');
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare("DELETE FROM store_inventory WHERE id='inv1'")
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await runSync(Date.now());
+  d1.batch = originalBatch;
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1'",
+      )
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 4, status: "available" },
+  ]);
+});
+
+it("does not collapse distinct NULL-gstone staged rows during wake", async () => {
+  const date = Date.now();
+  fixture.sqlite
+    .prepare(
+      `INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,removeDate)
+       VALUES ('null-1','Null 1','N1',NULL,?),('null-2','Null 2','N2',NULL,?)`,
+    )
+    .run(date, date);
+  await wakeOwnedBoardGames(
+    null,
+    { date: new Date(date).toISOString() },
+    context("staff"),
+  );
+
+  const rows = fixture.sqlite
+    .prepare(
+      "SELECT id FROM board_games_table WHERE id IN ('null-1','null-2') AND removeDate=0 ORDER BY id",
+    )
+    .all() as Array<{ id: string }>;
+  expect(rows.map((row) => row.id)).toEqual(["null-1", "null-2"]);
+});
+
+it("keeps a large batch with historical duplicates correct", async () => {
+  const count = 300;
+  const activeValues = Array.from(
+    { length: count },
+    (_, i) =>
+      `('bulk-${i}','Old ${i}','Old ${i} EN',${1000 + i},'[2,3,4]','[3]',0)`,
+  ).join(",");
+  const historyValues = Array.from(
+    { length: count },
+    (_, i) =>
+      `('bulk-old-${i}','Hist ${i}','Hist ${i} EN',${1000 + i},'[2,3,4]','[3]',1700000000000)`,
+  ).join(",");
+  fixture.sqlite.exec(
+    `INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate) VALUES ${activeValues},${historyValues};`,
+  );
+  stubGameFetchList(
+    Array.from({ length: count }, (_, i) =>
+      gamePayload(1000 + i, `New ${i}`),
+    ),
+  );
+  const iso = new Date().toISOString();
+  const result = (await syncOwnedBoardGames(
+    null,
+    { pageFrom: 0, pageTo: 1, date: iso },
+    context("staff"),
+  )) as { processed: number | null };
+  expect(result.processed).toBe(count);
+  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+
+  const rows = fixture.sqlite
+    .prepare(
+      "SELECT id, sch_name FROM board_games_table WHERE gstone_id BETWEEN 1000 AND 1299 AND removeDate=0",
+    )
+    .all() as Array<{ id: string; sch_name: string }>;
+  expect(rows).toHaveLength(count);
+  expect(
+    rows.every(
+      (row) => row.id.startsWith("bulk-") && row.sch_name.startsWith("New "),
+    ),
+  ).toBe(true);
+});
+
+it("does not hide the library when a fetch chunk fails and the batch stays unknown", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { page?: number };
+      if (body.page === 1)
+        return {
+          json: async () => ({
+            data: { game_list: [gamePayload(645, "Updated Game")] },
+          }),
+        } as unknown as Response;
+      throw new Error("upstream failed");
+    }),
+  );
+  const iso = new Date().toISOString();
+  await expect(
+    syncOwnedBoardGames(
+      null,
+      { pageFrom: 1, pageTo: 3, date: iso },
+      context("staff"),
+    ),
+  ).rejects.toThrow("upstream failed");
+
+  const activeIds = () =>
+    (
+      fixture.sqlite
+        .prepare(
+          "SELECT id FROM board_games_table WHERE removeDate=0 ORDER BY id",
+        )
+        .all() as Array<{ id: string }>
+    ).map((row) => row.id);
+  expect(activeIds()).toEqual(["g1", "g2"]);
+  await wakeOwnedBoardGames(null, { date: iso }, context("staff"));
+  expect(activeIds()).toEqual(["g1", "g2"]);
+});
+
+it("rolls back the whole wake batch when one statement fails", async () => {
+  fixture.sqlite.exec(`
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,'available');
+    CREATE TRIGGER fail_sync_batch BEFORE UPDATE OF removeDate ON board_games_table
+      WHEN OLD.removeDate = 0 AND NEW.removeDate = -1
+      BEGIN SELECT RAISE(ABORT, 'forced sync failure'); END;
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  await expect(runSync(Date.now())).rejects.toThrow("forced sync failure");
+
+  expect(
+    fixture.sqlite
+      .prepare("SELECT id, sch_name, removeDate FROM board_games_table WHERE id='g1'")
+      .get(),
+  ).toEqual({ id: "g1", sch_name: "Test Game", removeDate: 0 });
+  expect(
+    fixture.sqlite
+      .prepare("SELECT board_game_id, quantity, status FROM store_inventory WHERE store_id='s1' ORDER BY board_game_id")
+      .all(),
+  ).toEqual([
+    { board_game_id: "g1", quantity: 2, status: "available" },
+    { board_game_id: "old-645", quantity: 4, status: "available" },
+  ]);
+});
+
+it("moves a concurrently transferred inventory row using its live store", async () => {
+  fixture.sqlite.exec(`
+    INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES ('s2','s2','Store Two',1,'managed');
+    UPDATE board_games_table SET gstone_id=645 WHERE id='g1';
+    INSERT INTO board_games_table(id,sch_name,eng_name,gstone_id,player_num,best_player_num,removeDate)
+      VALUES ('old-645','Old 645','Old 645 EN',645,'[2,3,4]','[3]',1700000000000);
+    INSERT INTO store_inventory(id,store_id,board_game_id,quantity,status)
+      VALUES ('inv-old-645','s1','old-645',4,'available');
+  `);
+  stubGameFetch({ 1: gamePayload(645, "Updated Game") });
+  const d1 = fixture.d1 as unknown as {
+    batch: (statements: unknown[]) => Promise<unknown>;
+  };
+  const originalBatch = d1.batch.bind(d1);
+  let injected = false;
+  d1.batch = async (statements) => {
+    if (!injected) {
+      injected = true;
+      fixture.sqlite
+        .prepare("UPDATE store_inventory SET store_id='s2' WHERE id='inv-old-645'")
+        .run();
+    }
+    return originalBatch(statements);
+  };
+  await runSync(Date.now());
+  d1.batch = originalBatch;
+
+  expect(
+    fixture.sqlite
+      .prepare(
+        "SELECT store_id, board_game_id, quantity, status FROM store_inventory ORDER BY store_id, board_game_id",
+      )
+      .all(),
+  ).toEqual([
+    { store_id: "s1", board_game_id: "g1", quantity: 2, status: "available" },
+    { store_id: "s2", board_game_id: "g1", quantity: 4, status: "available" },
   ]);
 });

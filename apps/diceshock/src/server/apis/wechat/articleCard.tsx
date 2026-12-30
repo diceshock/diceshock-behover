@@ -207,7 +207,7 @@ export async function fetchActiveArticleData(
     where: eq(activesTable.id, activeId),
     with: {
       creator: true,
-      boardGame: true,
+      boardGame: { columns: { content: false } },
       store: true,
       registrations: { with: { user: true } },
     },
