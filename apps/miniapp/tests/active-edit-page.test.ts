@@ -3207,6 +3207,102 @@ describe("active edit draft isolation", () => {
     page.onUnload();
   });
 
+  it("requires confirmation when a prefilled store disappears and later returns", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    let storeIds = ["store-a", "store-b"];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse(storeIds),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({ storeId: "store-a" });
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storeIndex).toBe(1));
+    editField(page, "title", "预选门店失效后重新确认");
+    storeIds = [];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storePreselectMissing).toBe(true));
+    expect(page.data.storeIndex).toBe(0);
+    storeIds = ["store-a", "store-b"];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.storeIndex).toBe(0);
+    expect(page.data.storePreselectMissing).toBe(true);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("预选门店");
+    page.chooseNoStore();
+    expect(page.data.storePreselectMissing).toBe(false);
+    page.submit();
+    await vi.waitFor(() =>
+      expect(hasMutation(CreateActiveDocument.toString())).toBe(true),
+    );
+    expect(
+      mutationInput(CreateActiveDocument.toString())?.storeId,
+    ).toBeUndefined();
+    page.onUnload();
+  });
+
+  it("requires confirmation when a manually selected store disappears and later returns", async () => {
+    saveToken("token-A");
+    const page = await loadPage();
+    let storeIds = ["store-a", "store-b"];
+    wx.request.mockImplementation((options: RequestOptions) => {
+      requests.push(options);
+      if (options.data.query === StoresDocument.toString()) {
+        options.success({
+          statusCode: 200,
+          data: storeListResponse(storeIds),
+        });
+        return;
+      }
+      respond(options);
+    });
+    page.onLoad({});
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    editField(page, "title", "手动选店失效后重新确认");
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 1 },
+    });
+    expect(page.data.storeChoiceMissing).toBe(false);
+    storeIds = [];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.storeChoiceMissing).toBe(true));
+    expect(page.data.storeIndex).toBe(0);
+    storeIds = ["store-a", "store-b"];
+    page.onShow();
+    await vi.waitFor(() => expect(page.data.stores).toHaveLength(3));
+    expect(page.data.storeIndex).toBe(0);
+    expect(page.data.storeChoiceMissing).toBe(true);
+    page.submit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(hasMutation(CreateActiveDocument.toString())).toBe(false);
+    expect(page.data.error).toContain("所选门店");
+    page.pick({
+      currentTarget: { dataset: { key: "storeIndex" } },
+      detail: { value: 1 },
+    });
+    expect(page.data.storeChoiceMissing).toBe(false);
+    page.submit();
+    await vi.waitFor(() =>
+      expect(hasMutation(CreateActiveDocument.toString())).toBe(true),
+    );
+    expect(mutationInput(CreateActiveDocument.toString())).toMatchObject({
+      storeId: "store-a",
+    });
+    page.onUnload();
+  });
+
   it("allows an explicit no-store choice after a selected store disappears and preserves it on refresh", async () => {
     saveToken("token-A");
     const page = await loadPage();

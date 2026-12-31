@@ -498,7 +498,7 @@ describe("player-organized actives", () => {
     await setInventoryMode(
       null,
       { storeId: "s2", mode: "managed" },
-      context({ userId: "staff", role: "staff" }),
+      context({ userId: "admin", role: "admin" }),
     );
     expect(
       (

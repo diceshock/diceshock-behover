@@ -28,6 +28,7 @@ function context({ userId = "alice", role = "customer" } = {}) {
 }
 
 const staffContext = () => context({ userId: "staff", role: "staff" });
+const adminContext = () => context({ userId: "admin", role: "admin" });
 const create = activesResolvers.Mutation.createActive as unknown as Resolver;
 const ownedBoardGames = usersResolvers.Query
   .ownedBoardGames as unknown as Resolver;
@@ -107,7 +108,7 @@ it("inserting inventory into a shared store keeps shared mode until an admin ena
   await setInventoryMode(
     null,
     { storeId: "s2", mode: "managed" },
-    staffContext(),
+    adminContext(),
   );
   expect(await storeMode("s2")).toBe("managed");
   expect(await listGameIds("s2")).toEqual(["g1"]);
@@ -119,13 +120,47 @@ it("inserting inventory into a shared store keeps shared mode until an admin ena
   expect(games).toEqual([expect.objectContaining({ id: "g1", stock: 1 })]);
 });
 
+it("only admins can switch inventory mode and rejected switches leave it unchanged", async () => {
+  addStore("s2");
+  await expect(
+    setInventoryMode(
+      null,
+      { storeId: "s2", mode: "managed" },
+      staffContext(),
+    ),
+  ).rejects.toThrow("Admin access required");
+  expect(await storeMode("s2")).toBe("shared");
+
+  await setInventoryMode(
+    null,
+    { storeId: "s2", mode: "managed" },
+    adminContext(),
+  );
+  expect(await storeMode("s2")).toBe("managed");
+  await expect(
+    setInventoryMode(
+      null,
+      { storeId: "s2", mode: "shared" },
+      staffContext(),
+    ),
+  ).rejects.toThrow("Admin access required");
+  expect(await storeMode("s2")).toBe("managed");
+
+  await setInventoryMode(
+    null,
+    { storeId: "s2", mode: "shared" },
+    adminContext(),
+  );
+  expect(await storeMode("s2")).toBe("shared");
+});
+
 it("keeps a managed store empty after deleting its last row until shared mode is explicitly restored", async () => {
   addStore("s2");
   await addInventory("s2", "g1");
   await setInventoryMode(
     null,
     { storeId: "s2", mode: "managed" },
-    staffContext(),
+    adminContext(),
   );
   const rows = (await storeInventory(
     null,
@@ -152,7 +187,7 @@ it("keeps a managed store empty after deleting its last row until shared mode is
   await setInventoryMode(
     null,
     { storeId: "s2", mode: "shared" },
-    staffContext(),
+    adminContext(),
   );
   expect(await storeMode("s2")).toBe("shared");
   expect(await listGameIds("s2")).toEqual(["g1", "g2"]);
@@ -165,7 +200,7 @@ it("refuses restoring shared mode while inventory rows exist", async () => {
     setInventoryMode(
       null,
       { storeId: "s2", mode: "shared" },
-      staffContext(),
+      adminContext(),
     ),
   ).rejects.toThrow("请先清空该门店的库存记录");
   expect(await storeMode("s2")).toBe("managed");
@@ -363,6 +398,18 @@ it("keeps the scraped cover for historical games without a usable gstone id", as
     boardGame: { gstoneId: number | null; coverUrl: string | null };
   };
   expect(created.boardGame).toMatchObject({ gstoneId: null, coverUrl: cover });
+  const second = (await create(
+    null,
+    {
+      input: boardInput({
+        title: "历史桌游封面二",
+        date: future(8),
+        storeId: "s1",
+        boardGameId: "g1",
+      }),
+    },
+    context(),
+  )) as { id: string };
 
   const listed = (await actives(
     null,
@@ -374,10 +421,11 @@ it("keeps the scraped cover for historical games without a usable gstone id", as
       boardGame: { coverUrl: string | null };
     }>;
   };
-  expect(listed.items).toEqual([
-    expect.objectContaining({
-      id: created.id,
-      boardGame: expect.objectContaining({ coverUrl: cover }),
-    }),
-  ]);
+  expect(listed.items).toHaveLength(2);
+  expect(new Set(listed.items.map((item) => item.id))).toEqual(
+    new Set([created.id, second.id]),
+  );
+  expect(listed.items.every((item) => item.boardGame.coverUrl === cover)).toBe(
+    true,
+  );
 });

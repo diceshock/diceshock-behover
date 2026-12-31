@@ -1,33 +1,181 @@
 import type { D1Database } from "@cloudflare/workers-types";
-import db, { boardGamesTable, drizzle } from "@lib/db";
 import dayjs from "dayjs";
 import _ from "lodash";
-
-import type { BoardGameCol } from "./types";
 
 export * from "./types";
 
 const headers = new Headers();
 headers.append("Content-Type", "application/x-www-form-urlencoded");
+const encoder = new TextEncoder();
 
-function gameFields(g: BoardGameCol) {
-  return {
-    sch_name: g.sch_name,
-    eng_name: g.eng_name,
-    gstone_id: g.id,
-    gstone_rating: g.gstone_rating,
-    category: g.category,
-    mode: g.mode,
-    player_num: g.player_num
-      .map((n, i) => ({ n, i }))
-      .filter(({ n }) => n > 0)
-      .map(({ i }) => i),
-    best_player_num: g.player_num
-      .map((n, i) => ({ n, i }))
-      .filter(({ n }) => n > 1)
-      .map(({ i }) => i),
-    content: g,
+type PreparedGame = {
+  gstoneId: number;
+  fields: {
+    sch_name: string | null;
+    eng_name: string | null;
+    gstone_id: number;
+    gstone_rating: number | null;
+    category: string;
+    mode: string;
+    player_num: string;
+    best_player_num: string;
+    content: Uint8Array;
   };
+};
+
+function gameLabel(game: Record<string, unknown>): string {
+  if (typeof game.sch_name === "string" && game.sch_name) return game.sch_name;
+  if (typeof game.eng_name === "string" && game.eng_name) return game.eng_name;
+  if (typeof game.id === "number") return String(game.id);
+  return "未知桌游";
+}
+
+/** Validate and convert the whole response before the first database write. */
+function prepareGame(value: unknown): PreparedGame {
+  if (!value || typeof value !== "object")
+    throw new Error("桌游同步返回数据格式异常");
+  const game = value as Record<string, unknown>;
+  const label = gameLabel(game);
+  const gstoneId = game.id;
+  if (
+    typeof gstoneId !== "number" ||
+    !Number.isSafeInteger(gstoneId) ||
+    gstoneId <= 0
+  )
+    throw new Error(`桌游同步数据缺少有效的 gstone id: ${label}`);
+  if (!Array.isArray(game.player_num))
+    throw new Error(`桌游同步数据缺少有效的人数配置: ${label}`);
+  const players: unknown[] = game.player_num;
+  if (
+    players.some(
+      (count) => typeof count !== "number" || !Number.isFinite(count),
+    )
+  )
+    throw new Error(`桌游同步数据缺少有效的人数配置: ${label}`);
+  const numbered = (players as number[]).map((count, index) => ({
+    count,
+    index,
+  }));
+  return {
+    gstoneId,
+    fields: {
+      sch_name: typeof game.sch_name === "string" ? game.sch_name : null,
+      eng_name: typeof game.eng_name === "string" ? game.eng_name : null,
+      gstone_id: gstoneId,
+      gstone_rating:
+        typeof game.gstone_rating === "number" &&
+        Number.isFinite(game.gstone_rating)
+          ? game.gstone_rating
+          : null,
+      category: JSON.stringify(game.category ?? null),
+      mode: JSON.stringify(game.mode ?? null),
+      player_num: JSON.stringify(
+        numbered.filter(({ count }) => count > 0).map(({ index }) => index),
+      ),
+      best_player_num: JSON.stringify(
+        numbered.filter(({ count }) => count > 1).map(({ index }) => index),
+      ),
+      content: encoder.encode(JSON.stringify(game)),
+    },
+  };
+}
+
+function gameValues(game: PreparedGame) {
+  const fields = game.fields;
+  return [
+    fields.sch_name,
+    fields.eng_name,
+    fields.gstone_id,
+    fields.gstone_rating,
+    fields.category,
+    fields.mode,
+    fields.player_num,
+    fields.best_player_num,
+    fields.content,
+  ] as const;
+}
+
+async function findTarget(
+  d1: D1Database,
+  gstoneId: number,
+): Promise<{ id: string; active: boolean } | null> {
+  const active = await d1
+    .prepare(
+      `SELECT id FROM board_games_table
+        WHERE gstone_id = ? AND removeDate = 0
+        ORDER BY id LIMIT 1`,
+    )
+    .bind(gstoneId)
+    .first<{ id: string }>();
+  if (active) return { id: active.id, active: true };
+  const hidden = await d1
+    .prepare(
+      `SELECT id FROM board_games_table
+        WHERE gstone_id = ? AND (removeDate IS NULL OR removeDate <> 0)
+        ORDER BY COALESCE(removeDate, 0) DESC, id LIMIT 1`,
+    )
+    .bind(gstoneId)
+    .first<{ id: string }>();
+  return hidden ? { id: hidden.id, active: false } : null;
+}
+
+async function updateExisting(
+  d1: D1Database,
+  game: PreparedGame,
+  target: { id: string; active: boolean },
+): Promise<boolean> {
+  let sql = `UPDATE board_games_table SET
+      sch_name = ?, eng_name = ?, gstone_id = ?, gstone_rating = ?,
+      category = ?, mode = ?, player_num = ?, best_player_num = ?,
+      content = ?, removeDate = 0
+    WHERE id = ? AND gstone_id = ?`;
+  const params: (string | number | Uint8Array | null)[] = [
+    ...gameValues(game),
+    target.id,
+    game.gstoneId,
+  ];
+  if (!target.active) {
+    sql += ` AND NOT EXISTS (
+      SELECT 1 FROM board_games_table active
+       WHERE active.gstone_id = ? AND active.removeDate = 0
+         AND active.id <> ?
+    )`;
+    params.push(game.gstoneId, target.id);
+  }
+  const result = await d1
+    .prepare(sql)
+    .bind(...params)
+    .run();
+  return Number(result.meta.changes ?? 0) > 0;
+}
+
+async function insertNew(d1: D1Database, game: PreparedGame): Promise<boolean> {
+  const result = await d1
+    .prepare(
+      `INSERT INTO board_games_table
+        (id, sch_name, eng_name, gstone_id, gstone_rating, category, mode,
+         player_num, best_player_num, content, removeDate)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0
+        WHERE NOT EXISTS (
+          SELECT 1 FROM board_games_table
+           WHERE gstone_id = ? AND removeDate = 0
+        )`,
+    )
+    .bind(crypto.randomUUID(), ...gameValues(game), game.gstoneId)
+    .run();
+  return Number(result.meta.changes ?? 0) > 0;
+}
+
+async function refreshGame(d1: D1Database, game: PreparedGame): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const target = await findTarget(d1, game.gstoneId);
+    if (target) {
+      if (await updateExisting(d1, game, target)) return;
+      continue;
+    }
+    if (await insertNew(d1, game)) return;
+  }
+  throw new Error("桌游同步并发写入冲突，请重试");
 }
 
 /**
@@ -61,66 +209,14 @@ export async function fetchToDb(
       };
       const list = payload?.data?.game_list;
       if (!Array.isArray(list)) throw new Error("桌游同步返回数据格式异常");
-      return list as BoardGameCol[];
+      return list;
     }),
   );
   const fetched = chunkResults.flat();
 
   if (!fetched.length) return null;
-  const invalid = fetched.find(
-    (game) =>
-      typeof game.id !== "number" ||
-      !Number.isSafeInteger(game.id) ||
-      game.id <= 0,
-  );
-  if (invalid)
-    throw new Error(
-      `桌游同步数据缺少有效的 gstone id: ${invalid.sch_name ?? invalid.eng_name ?? "未知桌游"}`,
-    );
-
-  const q = await db(d1);
-  for (const chunk of _.chunk(fetched, 5)) {
-    const ids = chunk.map((game) => game.id);
-    const existing = await q
-      .select()
-      .from(boardGamesTable)
-      .where(drizzle.inArray(boardGamesTable.gstone_id, ids));
-    const byGstone = new Map<number, typeof existing>();
-    for (const row of existing) {
-      if (row.gstone_id == null) continue;
-      const list = byGstone.get(row.gstone_id) ?? [];
-      list.push(row);
-      byGstone.set(row.gstone_id, list);
-    }
-    const targetByGstone = new Map<number, string>();
-    for (const [gstoneId, rows] of byGstone) {
-      const active = rows.find((row) => row.removeDate?.getTime() === 0);
-      const fallback = [...rows].sort(
-        (a, b) =>
-          (b.removeDate?.getTime() ?? 0) - (a.removeDate?.getTime() ?? 0),
-      )[0];
-      const target = active ?? fallback;
-      if (target) targetByGstone.set(gstoneId, target.id);
-    }
-    for (const game of chunk) {
-      const targetId = targetByGstone.get(game.id);
-      const fields = gameFields(game);
-      if (targetId) {
-        await q
-          .update(boardGamesTable)
-          .set({ ...fields, removeDate: new Date(0) })
-          .where(drizzle.eq(boardGamesTable.id, targetId));
-      } else {
-        const id = crypto.randomUUID();
-        await q.insert(boardGamesTable).values({
-          id,
-          ...fields,
-          removeDate: new Date(0),
-        });
-        targetByGstone.set(game.id, id);
-      }
-    }
-  }
+  const prepared = fetched.map(prepareGame);
+  for (const game of prepared) await refreshGame(d1, game);
 
   console.log(fetched.length, " fetched items refreshed");
   return { fetched };

@@ -1,3 +1,4 @@
+import { useSession } from "@hono/auth-js/react";
 import { TrashIcon } from "@phosphor-icons/react/dist/ssr";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
@@ -33,6 +34,8 @@ function statusText(status: string): string {
 
 function InventoryPage() {
   const msg = useMsg();
+  const { data: session } = useSession();
+  const isAdmin = session?.user?.role === "admin";
   const [storeId, setStoreId] = useState("");
   const stores = useDashStoresQuery();
   const effectiveStore = storeId || (stores.data?.trpgStores?.[0]?.id ?? "");
@@ -91,6 +94,10 @@ function InventoryPage() {
 
   async function restoreSharedLibrary() {
     if (!effectiveStore) return;
+    if (!isAdmin) {
+      msg.error("仅管理员可切换门店库存模式");
+      return;
+    }
     if (
       !window.confirm(
         "恢复共享桌游库？恢复后小程序会重新展示网页端全部桌游；当前门店库存清单为空。",
@@ -109,6 +116,10 @@ function InventoryPage() {
 
   async function enableManagedInventory() {
     if (!effectiveStore) return;
+    if (!isAdmin) {
+      msg.error("仅管理员可切换门店库存模式");
+      return;
+    }
     if (
       !window.confirm(
         "启用门店库存？启用后小程序只展示本店库存清单，未录入库存的桌游将暂时不显示。",
@@ -226,21 +237,27 @@ function InventoryPage() {
             <p>
               当前门店使用共享桌游库，小程序展示网页端全部桌游；录入库存不会自动切换模式。
             </p>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={saving}
-              onClick={() => void enableManagedInventory()}
-            >
-              启用门店库存
-            </button>
+            {isAdmin ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={saving}
+                onClick={() => void enableManagedInventory()}
+              >
+                启用门店库存
+              </button>
+            ) : (
+              <span className="text-xs text-base-content/60">
+                仅管理员可启用门店库存
+              </span>
+            )}
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p>
               当前门店使用门店库存清单：小程序只展示这里的可借桌游，空仓时不会回退到共享库。
             </p>
-            {!inventory.loading && rows.length === 0 ? (
+            {isAdmin && !inventory.loading && rows.length === 0 ? (
               <button
                 type="button"
                 className="btn btn-sm"
@@ -249,6 +266,10 @@ function InventoryPage() {
               >
                 恢复共享桌游库
               </button>
+            ) : !isAdmin && !inventory.loading && rows.length === 0 ? (
+              <span className="text-xs text-base-content/60">
+                仅管理员可恢复共享桌游库
+              </span>
             ) : null}
           </div>
         )}

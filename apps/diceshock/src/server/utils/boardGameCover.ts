@@ -44,7 +44,7 @@ export async function hydrateBoardGameCoverContent(
   db: Database,
   boardGames: Array<Record<string, unknown> | null | undefined>,
 ): Promise<void> {
-  const targets = new Map<string, Record<string, unknown>>();
+  const targets = new Map<string, Record<string, unknown>[]>();
   for (const game of boardGames) {
     if (
       !game ||
@@ -53,7 +53,9 @@ export async function hydrateBoardGameCoverContent(
       hasUsableGstoneId(game.gstone_id ?? game.gstoneId)
     )
       continue;
-    targets.set(game.id, game);
+    const rows = targets.get(game.id) ?? [];
+    rows.push(game);
+    targets.set(game.id, rows);
   }
   if (targets.size === 0) return;
   const ids = [...targets.keys()];
@@ -66,8 +68,9 @@ export async function hydrateBoardGameCoverContent(
       columns: { id: true, content: true },
     });
     for (const row of rows) {
-      const target = targets.get(row.id);
-      if (target) target.content = row.content;
+      for (const target of targets.get(row.id) ?? []) {
+        target.content = row.content;
+      }
     }
   }
 }

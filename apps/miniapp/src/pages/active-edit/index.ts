@@ -38,13 +38,20 @@ type StoreSelectionState = {
   error: string;
 };
 
+type StoreSelectionSource =
+  | "route"
+  | "manual"
+  | "none"
+  | "invalid-route"
+  | "invalid-manual";
+
 function resolveStoreSelection(input: {
   stores: StoreOption[];
   editingId: string;
   editingStoreId: string;
   storeIdParam: string;
   chosenStoreId: string;
-  explicit: boolean;
+  source: StoreSelectionSource;
   storesLoaded: boolean;
   storeLoadFailed: boolean;
 }): StoreSelectionState {
@@ -62,8 +69,22 @@ function resolveStoreSelection(input: {
   }
   const matchStore = (id: string) =>
     id ? input.stores.findIndex((store) => store.id === id) : -1;
+  if (input.source === "invalid-route")
+    return {
+      ...none,
+      preselectMissing: true,
+      error:
+        "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+    };
+  if (input.source === "invalid-manual")
+    return {
+      ...none,
+      choiceMissing: true,
+      error:
+        "所选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+    };
   if (!input.storesLoaded) {
-    if (!input.explicit && input.storeIdParam)
+    if (input.source === "route" && input.storeIdParam)
       return {
         ...none,
         error: input.storeLoadFailed
@@ -72,30 +93,16 @@ function resolveStoreSelection(input: {
       };
     return none;
   }
-  if (input.explicit) {
-    if (!input.chosenStoreId) return none;
-    const matched = matchStore(input.chosenStoreId);
-    if (matched >= 0) return { ...none, storeIndex: matched };
+  if (input.source === "none") return none;
+  const matched = matchStore(input.chosenStoreId);
+  if (matched >= 0) return { ...none, storeIndex: matched };
+  if (input.source === "manual")
     return {
       ...none,
       choiceMissing: true,
       error:
         "所选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
     };
-  }
-  if (!input.storeIdParam) return none;
-  // An invalidated route preselection must not come back on a later refresh.
-  // loadStores clears chosenStoreId when the preselection misses, so an empty
-  // chosen id here means the user must confirm the store again.
-  if (!input.chosenStoreId)
-    return {
-      ...none,
-      preselectMissing: true,
-      error:
-        "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
-    };
-  const matched = matchStore(input.chosenStoreId);
-  if (matched >= 0) return { ...none, storeIndex: matched };
   return {
     ...none,
     preselectMissing: true,
@@ -168,7 +175,7 @@ definePage({
   },
   detailLoaded: false,
   storesLoaded: false,
-  storeSelectionExplicit: false,
+  storeSelectionSource: "none" as StoreSelectionSource,
   chosenStoreId: "",
   draftOwner: "",
   draftEpoch: 0,
@@ -202,7 +209,7 @@ definePage({
       boardGameName,
     };
     this.chosenStoreId = options.storeId ?? "";
-    this.storeSelectionExplicit = false;
+    this.storeSelectionSource = options.storeId ? "route" : "none";
     this.pickFlowId = newPickFlowId();
     this.setData({
       editingId: id,
@@ -241,7 +248,7 @@ definePage({
     this.navigationPending = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
-    this.storeSelectionExplicit = false;
+    this.storeSelectionSource = "none";
     this.chosenStoreId = "";
     this.draftOwner = "";
     this.loginRequested = false;
@@ -595,7 +602,7 @@ definePage({
         editingStoreId,
         storeIdParam: this.data.storeIdParam,
         chosenStoreId: this.chosenStoreId,
-        explicit: this.storeSelectionExplicit,
+        source: this.storeSelectionSource,
         storesLoaded: true,
         storeLoadFailed: false,
       });
@@ -613,12 +620,17 @@ definePage({
       editingStoreId: "",
       storeIdParam: this.data.storeIdParam,
       chosenStoreId: this.chosenStoreId,
-      explicit: this.storeSelectionExplicit,
+      source: this.storeSelectionSource,
       storesLoaded: true,
       storeLoadFailed: false,
     });
-    if (!this.storeSelectionExplicit && state.preselectMissing)
+    if (state.preselectMissing && this.storeSelectionSource === "route") {
+      this.storeSelectionSource = "invalid-route";
       this.chosenStoreId = "";
+    } else if (state.choiceMissing && this.storeSelectionSource === "manual") {
+      this.storeSelectionSource = "invalid-manual";
+      this.chosenStoreId = "";
+    }
     this.storesLoaded = true;
     this.setData({
       stores,
@@ -735,7 +747,7 @@ definePage({
         this.data.storePreselectMissing ||
         this.data.storeChoiceMissing ||
         this.data.storeLoadFailed;
-      this.storeSelectionExplicit = true;
+      this.storeSelectionSource = chosenStoreId ? "manual" : "none";
       this.chosenStoreId = chosenStoreId;
       this.setData({
         storeIndex,
@@ -752,7 +764,7 @@ definePage({
   },
   chooseNoStore() {
     if (this.disposed || this.data.editingId || !this.canEditDraft()) return;
-    this.storeSelectionExplicit = true;
+    this.storeSelectionSource = "none";
     this.chosenStoreId = "";
     this.setData({
       storeIndex: 0,
@@ -941,7 +953,7 @@ definePage({
       editingStoreId: d.stores[d.storeIndex]?.id ?? d.storeIdParam,
       storeIdParam: d.storeIdParam,
       chosenStoreId: this.chosenStoreId,
-      explicit: this.storeSelectionExplicit,
+      source: this.storeSelectionSource,
       storesLoaded: this.storesLoaded,
       storeLoadFailed: d.storeLoadFailed,
     });

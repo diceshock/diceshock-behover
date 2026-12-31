@@ -10,7 +10,7 @@ import {
 } from "@/server/utils/boardGameCover";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
-import { requireAuth, requireStaff } from "../guards";
+import { requireAdmin, requireAuth, requireStaff } from "../guards";
 import type { ResolverMap } from "../schema";
 import { zodToGraphQLError } from "../validate";
 
@@ -227,8 +227,7 @@ export const inventoryResolvers: ResolverMap = {
       args: Record<string, unknown>,
       ctx: GQLContext,
     ) {
-      requireAuth(ctx);
-      requireStaff(ctx);
+      requireAdmin(ctx);
       const input = zodToGraphQLError(inventoryModeSchema, args);
       const tdb = dbFactory(ctx.env.DB);
       const store = await tdb.query.storesTable.findFirst({

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BoardGame } from "@lib/utils";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
 import { usersResolvers } from "@/server/graphql/resolvers/users";
@@ -33,6 +34,8 @@ const create = activesResolvers.Mutation.createActive as unknown as Resolver;
 const update = activesResolvers.Mutation.updateActive as unknown as Resolver;
 const ownedBoardGames = usersResolvers.Query
   .ownedBoardGames as unknown as Resolver;
+const ownedBoardGame = usersResolvers.Query
+  .ownedBoardGame as unknown as Resolver;
 const syncOwnedBoardGames = usersResolvers.Mutation
   .syncOwnedBoardGames as unknown as Resolver;
 const wakeOwnedBoardGames = usersResolvers.Mutation
@@ -57,7 +60,7 @@ function gamePayload(gstoneId: number, name: string) {
   };
 }
 
-function stubGameFetch(gamesByPage: Record<number, ReturnType<typeof gamePayload>[]>) {
+function stubGameFetch(gamesByPage: Record<number, unknown[]>) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_url: unknown, init?: { body?: string }) => {
@@ -70,6 +73,50 @@ function stubGameFetch(gamesByPage: Record<number, ReturnType<typeof gamePayload
       } as unknown as Response;
     }),
   );
+}
+
+type FixtureD1 = typeof fixture.d1;
+
+function gateBoardGameWrites(inner: FixtureD1, parties: number): FixtureD1 {
+  let arrived = 0;
+  let release: () => void = () => {};
+  const ready = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const waitForPeers = async () => {
+    arrived += 1;
+    if (arrived >= parties) release();
+    await ready;
+  };
+  const prepare: FixtureD1["prepare"] = (query) => {
+    const statement = inner.prepare(query);
+    if (
+      !/^\s*(INSERT|UPDATE)\b/i.test(query) ||
+      !query.includes("board_games_table")
+    )
+      return statement;
+    const wrap = (current: typeof statement): typeof statement =>
+      new Proxy(current, {
+        get(target, prop) {
+          if (prop === "bind") {
+            const bind = target.bind.bind(target);
+            return (...args: Parameters<typeof target.bind>) =>
+              wrap(bind(...args));
+          }
+          if (prop === "run") {
+            const run = target.run.bind(target);
+            return async () => {
+              await waitForPeers();
+              return run();
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    return wrap(statement);
+  };
+  return { ...inner, prepare } as FixtureD1;
 }
 
 async function syncPage(date: string, pageFrom = 0, pageTo = 1) {
@@ -179,6 +226,63 @@ it("does not auto-delist games missing from a refresh and tolerates duplicate pa
       .prepare("SELECT count(*) AS n FROM board_games_table WHERE gstone_id=645")
       .get(),
   ).toEqual({ n: 1 });
+});
+
+it("creates only one active row when the same new game is synced concurrently", async () => {
+  const d1 = gateBoardGameWrites(fixture.d1, 2);
+  stubGameFetch({ 0: [gamePayload(700, "Concurrent Game")] });
+  await Promise.all([
+    BoardGame.fetchToDb(d1, 0, 1, Date.now()),
+    BoardGame.fetchToDb(d1, 0, 1, Date.now()),
+  ]);
+
+  const rows = fixture.sqlite
+    .prepare(
+      "SELECT id, removeDate FROM board_games_table WHERE gstone_id=700",
+    )
+    .all() as Array<{ id: string; removeDate: number }>;
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.removeDate).toBe(0);
+  const inserted = (await ownedBoardGame(
+    null,
+    { id: rows[0]?.id ?? "" },
+    context(),
+  )) as {
+    schName: string | null;
+    gstoneId: number | null;
+    content: string | null;
+    removeDate: string | null;
+  };
+  expect(inserted).toMatchObject({
+    schName: "Concurrent Game",
+    gstoneId: 700,
+    removeDate: new Date(0).toISOString(),
+  });
+  expect(inserted.content).not.toBeNull();
+});
+
+it("writes nothing when any game in the response has invalid player data", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  const snapshot = () =>
+    fixture.sqlite
+      .prepare(
+        "SELECT id, gstone_id, sch_name, removeDate FROM board_games_table ORDER BY id",
+      )
+      .all();
+  const before = snapshot();
+  stubGameFetch({
+    0: [
+      gamePayload(645, "Must not be written"),
+      { ...gamePayload(701, "Missing player data"), player_num: undefined },
+    ],
+  });
+
+  await expect(
+    BoardGame.fetchToDb(fixture.d1, 0, 1, Date.now()),
+  ).rejects.toThrow("人数配置");
+  expect(snapshot()).toEqual(before);
 });
 
 it("cleans only old hidden games with no inventory or active references", async () => {
