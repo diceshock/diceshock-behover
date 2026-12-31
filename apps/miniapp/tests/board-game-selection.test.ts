@@ -2079,4 +2079,31 @@ describe("pending board game selection ownership", () => {
     expect(games.data.hasMore).toBe(false);
     games.onUnload();
   });
+
+  it("carries the selected store into a game detail page", async () => {
+    saveToken("token-A");
+    respondGamesRequests();
+    const games = await loadGamesPage();
+    games.onLoad({});
+    games.onShow();
+    await vi.waitFor(() => expect(games.data.storeChips).toHaveLength(2));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+
+    games.pickStore({
+      currentTarget: { dataset: { id: "store-b" } },
+    });
+    await vi.waitFor(() => expect(games.data.storeId).toBe("store-b"));
+    await vi.waitFor(() => expect(games.data.games).toHaveLength(1));
+    games.open({
+      currentTarget: {
+        dataset: { id: "game-store-b", name: "卡坦岛乙", cover: "" },
+      },
+    });
+
+    const navigation = wx.navigateTo.mock.calls.at(-1)?.[0] as { url: string };
+    const params = new URL(navigation.url, "https://example.test").searchParams;
+    expect(params.get("id")).toBe("game-store-b");
+    expect(params.get("storeId")).toBe("store-b");
+    games.onUnload();
+  });
 });

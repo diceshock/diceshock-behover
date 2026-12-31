@@ -38,7 +38,9 @@ export function boardGameCoverUrl(
  * Relational queries exclude the BLOB `content` column (SQLite JSON
  * aggregation rejects BLOBs). Historical games without a usable gstone id
  * still need their scraped content covers, so load that content separately
- * only for those rows.
+ * only for those rows. This is a cover-only fallback; clients read full board
+ * game content through ownedBoardGame/ownedBoardGames instead of nested
+ * summary relations.
  */
 export async function hydrateBoardGameCoverContent(
   db: Database,

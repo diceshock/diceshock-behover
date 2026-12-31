@@ -698,6 +698,7 @@ export const activesResolvers = {
       const activeId = crypto.randomUUID();
       const registrationId = crypto.randomUUID();
       const now = Date.now();
+      const today = storeToday();
       const validity = activeWriteValiditySql(state);
       const results = await ctx.env.DB.batch([
         ctx.env.DB.prepare(
@@ -727,7 +728,7 @@ export const activesResolvers = {
           now,
           isStaff ? 1 : 0,
           ctx.userId,
-          storeToday(),
+          today,
           ...validity.params,
         ),
         ctx.env.DB.prepare(
@@ -737,13 +738,22 @@ export const activesResolvers = {
            WHERE EXISTS (SELECT 1 FROM actives WHERE id = ?)`,
         ).bind(registrationId, activeId, ctx.userId, now, activeId),
       ]);
-      if (!Number(results[0]?.meta.changes ?? 0))
-        throw state.storeId || state.boardGameId
-          ? validationError("input", "约局信息已变化，请刷新后重试")
-          : validationError(
+      if (!Number(results[0]?.meta.changes ?? 0)) {
+        if (!isStaff) {
+          const current = await ctx.env.DB.prepare(
+            `SELECT COUNT(*) AS n FROM actives
+              WHERE creator_id = ? AND date >= ? AND hidden_at IS NULL`,
+          )
+            .bind(ctx.userId, today)
+            .first<{ n: number }>();
+          if ((current?.n ?? 0) >= PLAYER_ACTIVE_LIMIT)
+            throw validationError(
               "active",
               `同时最多发起 ${PLAYER_ACTIVE_LIMIT} 个未开始的局`,
             );
+        }
+        throw validationError("input", "约局信息已变化，请刷新后重试");
+      }
       if (!Number(results[1]?.meta.changes ?? 0))
         throw new Error("创建者报名写入失败");
 

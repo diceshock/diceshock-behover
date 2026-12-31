@@ -374,6 +374,8 @@ definePage({
       wx.navigateBack();
       return;
     }
-    wx.navigateTo({ url: `/pages/game/index?id=${encodeURIComponent(id)}` });
+    wx.navigateTo({
+      url: `/pages/game/index?id=${encodeURIComponent(id)}&storeId=${encodeURIComponent(this.data.storeId)}`,
+    });
   },
 });

@@ -196,6 +196,24 @@ describe("player-organized actives", () => {
     );
   });
 
+  it("5b | reports the active limit when the fourth group also names a store and game", async () => {
+    const refs = { storeId: "s1", boardGameId: "g1" };
+    await createBoard({ title: "A", ...refs });
+    await createBoard({ title: "B", date: future(8), ...refs });
+    await createBoard({ title: "C", date: future(9), ...refs });
+    await expect(
+      createBoard({ title: "D", date: future(10), ...refs }),
+    ).rejects.toThrow("同时最多");
+    await expect(
+      createBoard({ title: "E", date: future(10) }),
+    ).rejects.toThrow("同时最多");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM actives WHERE creator_id='alice'")
+        .get(),
+    ).toEqual({ n: 3 });
+  });
+
   it("6 | filters the public list by kind", async () => {
     await createBoard({ title: "board group" });
     await create(

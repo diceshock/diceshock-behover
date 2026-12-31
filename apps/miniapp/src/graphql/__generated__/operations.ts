@@ -121,7 +121,7 @@ export type SessionsQuery = { trpgStores: Array<{ id: string, name: string, addr
 export type StoresQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type StoresQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number }> };
+export type StoresQuery = { trpgStores: Array<{ id: string, name: string, address: string | null, upcoming: number, inventoryMode: string }> };
 
 export type SessionQueryVariables = Exact<{
   id: string | number;
@@ -600,6 +600,7 @@ export const StoresDocument = new TypedDocumentString(`
     name
     address
     upcoming
+    inventoryMode
   }
 }
     `) as unknown as TypedDocumentString<StoresQuery, StoresQueryVariables>;
