@@ -7,6 +7,10 @@ export * from "./types";
 const headers = new Headers();
 headers.append("Content-Type", "application/x-www-form-urlencoded");
 const encoder = new TextEncoder();
+// schema.graphql exposes gstoneId as GraphQL Int; D1 rows are capped at 2 MB.
+const MAX_GSTONE_ID = 2_147_483_647;
+const MAX_D1_ROW_BYTES = 2_000_000;
+const D1_ROW_OVERHEAD_BYTES = 1024;
 
 type PreparedGame = {
   gstoneId: number;
@@ -40,9 +44,10 @@ function prepareGame(value: unknown): PreparedGame {
   if (
     typeof gstoneId !== "number" ||
     !Number.isSafeInteger(gstoneId) ||
-    gstoneId <= 0
+    gstoneId <= 0 ||
+    gstoneId > MAX_GSTONE_ID
   )
-    throw new Error(`桌游同步数据缺少有效的 gstone id: ${label}`);
+    throw new Error(`桌游同步数据的 gstone id 无效或超出范围: ${label}`);
   if (!Array.isArray(game.player_num))
     throw new Error(`桌游同步数据缺少有效的人数配置: ${label}`);
   const players: unknown[] = game.player_num;
@@ -56,26 +61,44 @@ function prepareGame(value: unknown): PreparedGame {
     count,
     index,
   }));
+  const schName = typeof game.sch_name === "string" ? game.sch_name : null;
+  const engName = typeof game.eng_name === "string" ? game.eng_name : null;
+  const category = JSON.stringify(game.category ?? null);
+  const mode = JSON.stringify(game.mode ?? null);
+  const playerNum = JSON.stringify(
+    numbered.filter(({ count }) => count > 0).map(({ index }) => index),
+  );
+  const bestPlayerNum = JSON.stringify(
+    numbered.filter(({ count }) => count > 1).map(({ index }) => index),
+  );
+  const content = encoder.encode(JSON.stringify(game));
+  const rowBytes =
+    encoder.encode(schName ?? "").length +
+    encoder.encode(engName ?? "").length +
+    encoder.encode(category).length +
+    encoder.encode(mode).length +
+    encoder.encode(playerNum).length +
+    encoder.encode(bestPlayerNum).length +
+    content.length +
+    D1_ROW_OVERHEAD_BYTES;
+  if (rowBytes > MAX_D1_ROW_BYTES)
+    throw new Error(`桌游同步数据超过 D1 单行 2 MB 上限: ${label}`);
   return {
     gstoneId,
     fields: {
-      sch_name: typeof game.sch_name === "string" ? game.sch_name : null,
-      eng_name: typeof game.eng_name === "string" ? game.eng_name : null,
+      sch_name: schName,
+      eng_name: engName,
       gstone_id: gstoneId,
       gstone_rating:
         typeof game.gstone_rating === "number" &&
         Number.isFinite(game.gstone_rating)
           ? game.gstone_rating
           : null,
-      category: JSON.stringify(game.category ?? null),
-      mode: JSON.stringify(game.mode ?? null),
-      player_num: JSON.stringify(
-        numbered.filter(({ count }) => count > 0).map(({ index }) => index),
-      ),
-      best_player_num: JSON.stringify(
-        numbered.filter(({ count }) => count > 1).map(({ index }) => index),
-      ),
-      content: encoder.encode(JSON.stringify(game)),
+      category,
+      mode,
+      player_num: playerNum,
+      best_player_num: bestPlayerNum,
+      content,
     },
   };
 }

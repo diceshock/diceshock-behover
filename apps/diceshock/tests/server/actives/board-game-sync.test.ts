@@ -60,6 +60,14 @@ function gamePayload(gstoneId: number, name: string) {
   };
 }
 
+function databaseSnapshot() {
+  return fixture.sqlite
+    .prepare(
+      "SELECT id, gstone_id, sch_name, removeDate FROM board_games_table ORDER BY id",
+    )
+    .all();
+}
+
 function stubGameFetch(gamesByPage: Record<number, unknown[]>) {
   vi.stubGlobal(
     "fetch",
@@ -265,13 +273,7 @@ it("writes nothing when any game in the response has invalid player data", async
   fixture.sqlite.exec(
     "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
   );
-  const snapshot = () =>
-    fixture.sqlite
-      .prepare(
-        "SELECT id, gstone_id, sch_name, removeDate FROM board_games_table ORDER BY id",
-      )
-      .all();
-  const before = snapshot();
+  const before = databaseSnapshot();
   stubGameFetch({
     0: [
       gamePayload(645, "Must not be written"),
@@ -282,7 +284,66 @@ it("writes nothing when any game in the response has invalid player data", async
   await expect(
     BoardGame.fetchToDb(fixture.d1, 0, 1, Date.now()),
   ).rejects.toThrow("人数配置");
-  expect(snapshot()).toEqual(before);
+  expect(databaseSnapshot()).toEqual(before);
+});
+
+it("rejects a gstone id above GraphQL Int and writes nothing", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  const before = databaseSnapshot();
+  stubGameFetch({
+    0: [
+      gamePayload(645, "Must not be written"),
+      gamePayload(2_147_483_648, "Out of range"),
+    ],
+  });
+
+  await expect(
+    BoardGame.fetchToDb(fixture.d1, 0, 1, Date.now()),
+  ).rejects.toThrow("gstone id");
+  expect(databaseSnapshot()).toEqual(before);
+});
+
+it("accepts the maximum GraphQL Int gstone id", async () => {
+  stubGameFetch({ 0: [gamePayload(2_147_483_647, "Max Int Game")] });
+  await BoardGame.fetchToDb(fixture.d1, 0, 1, Date.now());
+
+  const row = fixture.sqlite
+    .prepare(
+      "SELECT id, gstone_id, removeDate FROM board_games_table WHERE gstone_id=2147483647",
+    )
+    .get() as
+    | { id: string; gstone_id: number; removeDate: number }
+    | undefined;
+  expect(row).toMatchObject({ gstone_id: 2_147_483_647, removeDate: 0 });
+  const game = (await ownedBoardGame(
+    null,
+    { id: row?.id ?? "" },
+    context(),
+  )) as { gstoneId: number | null; schName: string | null };
+  expect(game).toMatchObject({
+    gstoneId: 2_147_483_647,
+    schName: "Max Int Game",
+  });
+});
+
+it("writes nothing when an encoded row exceeds D1's single-row limit", async () => {
+  fixture.sqlite.exec(
+    "UPDATE board_games_table SET gstone_id=645 WHERE id='g1'",
+  );
+  const before = databaseSnapshot();
+  stubGameFetch({
+    0: [
+      gamePayload(645, "Must not be written"),
+      { ...gamePayload(701, "Oversized"), oversized: "x".repeat(2_100_000) },
+    ],
+  });
+
+  await expect(
+    BoardGame.fetchToDb(fixture.d1, 0, 1, Date.now()),
+  ).rejects.toThrow("D1 单行");
+  expect(databaseSnapshot()).toEqual(before);
 });
 
 it("cleans only old hidden games with no inventory or active references", async () => {
