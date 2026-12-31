@@ -167,6 +167,29 @@ it("keeps the selected shared store without inventing a stock quantity", async (
   expect(navigateStoreId()).toBe("s2");
 });
 
+it("shows registered stock for a shared store without blocking the selected store", async () => {
+  respondWith(
+    gameResponse([
+      {
+        storeId: "s2",
+        storeName: "共享门店",
+        quantity: 2,
+        status: "available",
+      },
+    ]),
+  );
+  const page = await loadGamePage();
+  page.onLoad({ id: "g1", storeId: "s2" });
+  page.onShow();
+  await vi.waitFor(() => expect(page.data.name).toBe("卡坦岛"));
+
+  expect(page.data.storeName).toBe("共享门店");
+  expect(page.data.storeNote).toBe("共享桌游库，已登记 2 套");
+  expect(page.data.storeBlocked).toBe(false);
+  page.start();
+  expect(navigateStoreId()).toBe("s2");
+});
+
 it("keeps the selected shared store even when no stock records exist", async () => {
   respondWith({ ...gameResponse([]), id: "g2" });
   const page = await loadGamePage();

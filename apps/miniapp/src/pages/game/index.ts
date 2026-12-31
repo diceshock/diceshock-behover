@@ -125,7 +125,10 @@ definePage({
       } else {
         storeName = selectedStore.name;
         if (selectedStore.inventoryMode === "shared") {
-          storeNote = "共享桌游库，未登记具体库存数量";
+          storeNote =
+            selectedStock && selectedStock.quantity > 0
+              ? `共享桌游库，已登记 ${selectedStock.quantity} 套`
+              : "共享桌游库，未登记具体库存数量";
         } else if (selectedStock && selectedStock.quantity > 0) {
           storeNote = `在店 ${selectedStock.quantity} 套`;
         } else {
