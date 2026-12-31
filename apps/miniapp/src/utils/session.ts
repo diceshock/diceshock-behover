@@ -1,7 +1,4 @@
-import type {
-  BookingFieldsFragment,
-  SessionFieldsFragment,
-} from "../graphql/__generated__/operations";
+import type { SessionFieldsFragment } from "../graphql/__generated__/operations";
 import { pricingFor } from "./pricing";
 
 const labels: Record<string, string> = {
@@ -12,7 +9,10 @@ const labels: Record<string, string> = {
   withdrawn: "报名已取消",
 };
 
-export type SessionRow = SessionFieldsFragment & Partial<BookingFieldsFragment>;
+/** The home list only needs the booking status; other queries may add more fields. */
+export type SessionRow = SessionFieldsFragment & {
+  booking?: { status: string } | null;
+};
 
 export type SessionView<T extends SessionRow = SessionRow> = T & {
   timeText: string;

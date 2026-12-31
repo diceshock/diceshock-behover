@@ -291,7 +291,11 @@ export async function listStores(db: Database, actor?: Operator) {
     .orderBy(asc(storesTable.name));
   return rows
     .filter((s) => !actor || canHost(actor, s.id))
-    .map((s) => ({ ...s, canReview: !!actor && canReview(actor, s.id) }));
+    .map((s) => ({
+      ...s,
+      inventoryMode: s.inventory_mode,
+      canReview: !!actor && canReview(actor, s.id),
+    }));
 }
 export async function listTables(
   db: Database,
@@ -334,37 +338,69 @@ export async function playerRecords(
     .orderBy(desc(sessions.createdAt), asc(sessions.id))
     .limit(PAGE_SIZE + 1)
     .offset(offset);
-  const items = await Promise.all(
-    rows.slice(0, PAGE_SIZE).map(async (row) => ({
-      ...present(row),
-      booking: await personalBooking(db, row.id, userId),
-    })),
-  );
+  // Do not preload booking per record here: that was a 30-query N+1 and the
+  // TrpgSession.booking resolver already batches for the current request user.
+  // This also keeps trpgMemberHistory's booking scoped to the requesting admin
+  // (ctx.userId), never to the member whose history is being viewed.
+  const items = rows.slice(0, PAGE_SIZE).map((row) => present(row));
   return { items, hasMore: rows.length > PAGE_SIZE };
 }
-export async function personalBooking(
+export type PersonalBooking = {
+  id: string;
+  status: string;
+  reason: string | null;
+};
+
+/**
+ * Batch variant of the single-session booking lookup. It keeps the exact same
+ * ordering: active registrations first, newest created_at/id first. Session
+ * ids are chunked so the query stays well below D1's bound parameter limit.
+ */
+export async function personalBookings(
   db: Database,
-  id: string,
+  sessionIds: string[],
   userId: string,
-) {
-  return (
-    (await db
+): Promise<Map<string, PersonalBooking>> {
+  const bookings = new Map<string, PersonalBooking>();
+  for (let start = 0; start < sessionIds.length; start += 50) {
+    const chunk = sessionIds.slice(start, start + 50);
+    const rows = await db
       .select({
         id: registrations.id,
+        sessionId: registrations.sessionId,
         status: registrations.status,
         reason: registrations.reason,
       })
       .from(registrations)
       .where(
-        and(eq(registrations.sessionId, id), eq(registrations.userId, userId)),
+        and(
+          eq(registrations.userId, userId),
+          inArray(registrations.sessionId, chunk),
+        ),
       )
       .orderBy(
         sql`${registrations.status} IN ('interested','pending','confirmed') DESC`,
         desc(registrations.createdAt),
         desc(registrations.id),
-      )
-      .get()) ?? null
-  );
+      );
+    for (const row of rows) {
+      if (!bookings.has(row.sessionId))
+        bookings.set(row.sessionId, {
+          id: row.id,
+          status: row.status,
+          reason: row.reason,
+        });
+    }
+  }
+  return bookings;
+}
+
+export async function personalBooking(
+  db: Database,
+  id: string,
+  userId: string,
+) {
+  return (await personalBookings(db, [id], userId)).get(id) ?? null;
 }
 export async function roster(
   db: Database,

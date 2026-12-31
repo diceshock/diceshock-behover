@@ -77,6 +77,11 @@ export function WeekSchedule({
                       {t("trpg.pendingCount")}：{s.pendingCount}
                     </p>
                   )}
+                  {s.interestedCount > 0 && (
+                    <p className="text-xs font-medium">
+                      {t("trpg.interestedCount")}：{s.interestedCount}
+                    </p>
+                  )}
                 </button>
               ))}
               {items.length === 0 && (

@@ -1,17 +1,18 @@
 import { useApolloClient } from "@apollo/client";
-import type { BoardGame } from "@lib/utils";
 import {
   ArrowsClockwiseIcon,
   CheckIcon,
   WarningIcon,
 } from "@phosphor-icons/react/dist/ssr";
-import _ from "lodash";
 import { useCallback, useEffect, useState } from "react";
 import {
   SyncOwnedBoardGamesDocument,
   useGetOwnedBoardGameCountQuery,
   WakeOwnedBoardGamesDocument,
 } from "@/client/graphql/__generated__";
+
+const PAGE_SIZE = 20;
+const MAX_PAGES = 100;
 
 export default function InventoryManagementCard() {
   const [count, setCount] = useState<{
@@ -38,8 +39,8 @@ export default function InventoryManagementCard() {
   const [synced, setSynced] = useState<{
     syncing: boolean;
     clean?: number;
-    hidded?: number;
-    fetched?: BoardGame.BoardGameCol[];
+    fetched?: number;
+    error?: string;
     menuSynced?: boolean;
     menuError?: string;
   }>({ syncing: false });
@@ -49,41 +50,41 @@ export default function InventoryManagementCard() {
 
     try {
       setSynced({ syncing: true });
+      const date = new Date().toISOString();
+      let fetched = 0;
+      let completed = false;
 
-      const page = _.range(0, 100);
-      const reqChunks = _.chunk(page, 20);
-      const date = Date.now();
-
-      const fetched: BoardGame.BoardGameCol[] = [];
-
-      for await (const chunk of reqChunks) {
+      for (let pageFrom = 0; pageFrom < MAX_PAGES; pageFrom += PAGE_SIZE) {
+        const pageTo = Math.min(pageFrom + PAGE_SIZE, MAX_PAGES);
         const { data } = await client.mutate({
           mutation: SyncOwnedBoardGamesDocument,
-          variables: {
-            pageFrom: chunk.at(0)!,
-            pageTo: chunk.at(-1)!,
-            date,
-          },
+          variables: { pageFrom, pageTo, date },
         });
-
-        const patch = data.syncOwnedBoardGames;
-        const fetchedItems = patch.fetched as
-          | BoardGame.BoardGameCol[]
-          | undefined;
-
-        if (!fetchedItems || fetchedItems.length === 0) break;
-
-        fetched.unshift(...fetchedItems);
+        const patch = data?.syncOwnedBoardGames;
+        if (!patch?.success)
+          throw new Error(patch?.message || "桌游同步失败，已保留现有桌游库");
+        if (
+          typeof patch.processed !== "number" ||
+          !Number.isInteger(patch.processed) ||
+          patch.processed < 0
+        )
+          throw new Error("桌游同步返回了无效数量，已保留现有桌游库");
+        fetched += patch.processed;
+        if (patch.processed === 0) {
+          completed = true;
+          break;
+        }
         setSynced({ syncing: true, fetched });
       }
+      if (!completed) throw new Error("桌游分页超过安全上限，已保留现有桌游库");
 
       const { data: wakeData } = await client.mutate({
         mutation: WakeOwnedBoardGamesDocument,
         variables: { date },
       });
-
-      const clean = wakeData.wakeOwnedBoardGames.clean as number | undefined;
-      const hidded = wakeData.wakeOwnedBoardGames.hidded as number | undefined;
+      if (!wakeData?.wakeOwnedBoardGames?.success)
+        throw new Error("清理过期桌游数据失败，请稍后重试");
+      const clean = wakeData.wakeOwnedBoardGames.processed ?? undefined;
 
       let menuSynced = false;
       let menuError: string | undefined;
@@ -104,14 +105,16 @@ export default function InventoryManagementCard() {
       setSynced({
         syncing: false,
         clean,
-        hidded,
         fetched,
         menuSynced,
         menuError,
       });
       fetch();
-    } catch {
-      setSynced({ syncing: false });
+    } catch (error) {
+      setSynced({
+        syncing: false,
+        error: error instanceof Error ? error.message : "桌游同步失败",
+      });
     }
   }, [fetch, synced.syncing, client]);
 
@@ -121,8 +124,8 @@ export default function InventoryManagementCard() {
 
   const hasResults =
     synced.clean ||
-    synced.hidded ||
-    synced.fetched?.length ||
+    synced.fetched ||
+    synced.error ||
     synced.menuSynced ||
     synced.menuError;
 
@@ -159,19 +162,19 @@ export default function InventoryManagementCard() {
           {synced.clean != null && synced.clean > 0 && (
             <li>
               <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              清理了过期数据 {synced.clean} 项
+              清理了过期桌游数据 {synced.clean} 项
             </li>
           )}
-          {synced.hidded != null && synced.hidded > 0 && (
+          {synced.fetched != null && synced.fetched > 0 && (
             <li>
               <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              移动 {synced.hidded} 项到回收站
+              刷新了 {synced.fetched} 项桌游数据
             </li>
           )}
-          {synced.fetched && synced.fetched.length > 0 && (
+          {synced.error && (
             <li>
-              <CheckIcon className="size-3.5 me-1.5 inline-block text-success" />
-              爬取了 {synced.fetched.length} 项数据
+              <WarningIcon className="size-3.5 me-1.5 inline-block text-error" />
+              同步失败: {synced.error}
             </li>
           )}
           {synced.menuSynced && (

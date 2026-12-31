@@ -31,6 +31,85 @@ type RoutePrefill = {
   boardGameName: string;
 };
 
+type StoreSelectionState = {
+  storeIndex: number;
+  preselectMissing: boolean;
+  choiceMissing: boolean;
+  error: string;
+};
+
+type StoreSelectionSource =
+  | "route"
+  | "manual"
+  | "none"
+  | "invalid-route"
+  | "invalid-manual";
+
+function resolveStoreSelection(input: {
+  stores: StoreOption[];
+  editingId: string;
+  editingStoreId: string;
+  storeIdParam: string;
+  chosenStoreId: string;
+  source: StoreSelectionSource;
+  storesLoaded: boolean;
+  storeLoadFailed: boolean;
+}): StoreSelectionState {
+  const none: StoreSelectionState = {
+    storeIndex: 0,
+    preselectMissing: false,
+    choiceMissing: false,
+    error: "",
+  };
+  if (input.editingId) {
+    const matched = input.editingStoreId
+      ? input.stores.findIndex((store) => store.id === input.editingStoreId)
+      : -1;
+    return { ...none, storeIndex: matched >= 0 ? matched : 0 };
+  }
+  const matchStore = (id: string) =>
+    id ? input.stores.findIndex((store) => store.id === id) : -1;
+  if (input.source === "invalid-route")
+    return {
+      ...none,
+      preselectMissing: true,
+      error:
+        "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+    };
+  if (input.source === "invalid-manual")
+    return {
+      ...none,
+      choiceMissing: true,
+      error:
+        "所选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+    };
+  if (!input.storesLoaded) {
+    if (input.source === "route" && input.storeIdParam)
+      return {
+        ...none,
+        error: input.storeLoadFailed
+          ? "门店信息加载失败，请重试加载或选择「不指定门店」后再提交"
+          : "正在加载门店信息，请稍候",
+      };
+    return none;
+  }
+  if (input.source === "none") return none;
+  const matched = matchStore(input.chosenStoreId);
+  if (matched >= 0) return { ...none, storeIndex: matched };
+  if (input.source === "manual")
+    return {
+      ...none,
+      choiceMissing: true,
+      error:
+        "所选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+    };
+  return {
+    ...none,
+    preselectMissing: true,
+    error: "预选门店不存在或已停用，请重新选择门店或选择「不指定门店」后再提交",
+  };
+}
+
 const MAHJONG_FORMATS = ["东风", "半庄"];
 const MAHJONG_FORMAT_OPTIONS = ["未设置", ...MAHJONG_FORMATS];
 const DAY_MS = 86400000;
@@ -91,10 +170,13 @@ definePage({
     createCompleted: false,
     navigationFailed: false,
     storeLoadFailed: false,
+    storePreselectMissing: false,
+    storeChoiceMissing: false,
   },
   detailLoaded: false,
   storesLoaded: false,
-  storeSelectionExplicit: false,
+  storeSelectionSource: "none" as StoreSelectionSource,
+  chosenStoreId: "",
   draftOwner: "",
   draftEpoch: 0,
   loginRequested: false,
@@ -126,6 +208,8 @@ definePage({
       boardGameId: options.boardGameId ?? "",
       boardGameName,
     };
+    this.chosenStoreId = options.storeId ?? "";
+    this.storeSelectionSource = options.storeId ? "route" : "none";
     this.pickFlowId = newPickFlowId();
     this.setData({
       editingId: id,
@@ -164,7 +248,8 @@ definePage({
     this.navigationPending = false;
     this.detailLoaded = false;
     this.storesLoaded = false;
-    this.storeSelectionExplicit = false;
+    this.storeSelectionSource = "none";
+    this.chosenStoreId = "";
     this.draftOwner = "";
     this.loginRequested = false;
     removePendingPick();
@@ -182,6 +267,8 @@ definePage({
       createCompleted: false,
       navigationFailed: false,
       storeLoadFailed: false,
+      storePreselectMissing: false,
+      storeChoiceMissing: false,
       busy: false,
       error: "登录已过期，请重新登录",
     });
@@ -505,21 +592,54 @@ definePage({
       { id: "", name: "不指定门店" },
       ...trpgStores.map((store) => ({ id: store.id, name: store.name })),
     ];
-    // After the first load keep whatever the page is showing; a reload on
-    // onShow must not snap the picker back to the initial route parameter.
-    // "不指定门店" is a real choice and must be preserved too.
-    const preferredStoreId =
-      this.storesLoaded || this.storeSelectionExplicit
+    if (this.data.editingId) {
+      const editingStoreId = this.storesLoaded
         ? (this.data.stores[this.data.storeIndex]?.id ?? "")
         : this.data.storeIdParam;
-    const storeIndex = preferredStoreId
-      ? Math.max(
-          0,
-          stores.findIndex((store) => store.id === preferredStoreId),
-        )
-      : 0;
+      const state = resolveStoreSelection({
+        stores,
+        editingId: this.data.editingId,
+        editingStoreId,
+        storeIdParam: this.data.storeIdParam,
+        chosenStoreId: this.chosenStoreId,
+        source: this.storeSelectionSource,
+        storesLoaded: true,
+        storeLoadFailed: false,
+      });
+      this.storesLoaded = true;
+      this.setData({
+        stores,
+        storeIndex: state.storeIndex,
+        storeLoadFailed: false,
+      });
+      return;
+    }
+    const state = resolveStoreSelection({
+      stores,
+      editingId: "",
+      editingStoreId: "",
+      storeIdParam: this.data.storeIdParam,
+      chosenStoreId: this.chosenStoreId,
+      source: this.storeSelectionSource,
+      storesLoaded: true,
+      storeLoadFailed: false,
+    });
+    if (state.preselectMissing && this.storeSelectionSource === "route") {
+      this.storeSelectionSource = "invalid-route";
+      this.chosenStoreId = "";
+    } else if (state.choiceMissing && this.storeSelectionSource === "manual") {
+      this.storeSelectionSource = "invalid-manual";
+      this.chosenStoreId = "";
+    }
     this.storesLoaded = true;
-    this.setData({ stores, storeIndex, storeLoadFailed: false });
+    this.setData({
+      stores,
+      storeIndex: state.storeIndex,
+      storeLoadFailed: false,
+      storePreselectMissing: state.preselectMissing,
+      storeChoiceMissing: state.choiceMissing,
+      ...(state.error ? { error: state.error } : {}),
+    });
   },
   async loadActive(initId?: number) {
     const initSequence = initId ?? this.initSeq;
@@ -607,8 +727,35 @@ definePage({
     if (!this.canEditDraft()) return;
     const key = e.currentTarget.dataset.key;
     if (key === "storeIndex") {
-      this.storeSelectionExplicit = true;
-      this.setData({ storeIndex: Number(e.detail.value) });
+      const rawStoreIndex = e.detail.value;
+      const storeIndex =
+        typeof rawStoreIndex === "number"
+          ? rawStoreIndex
+          : typeof rawStoreIndex === "string" && rawStoreIndex.trim() !== ""
+            ? Number(rawStoreIndex)
+            : Number.NaN;
+      if (
+        !Number.isInteger(storeIndex) ||
+        storeIndex < 0 ||
+        storeIndex >= this.data.stores.length
+      ) {
+        this.setData({ error: "门店选择无效，请重新选择门店" });
+        return;
+      }
+      const chosenStoreId = this.data.stores[storeIndex]?.id ?? "";
+      const hadStoreIssue =
+        this.data.storePreselectMissing ||
+        this.data.storeChoiceMissing ||
+        this.data.storeLoadFailed;
+      this.storeSelectionSource = chosenStoreId ? "manual" : "none";
+      this.chosenStoreId = chosenStoreId;
+      this.setData({
+        storeIndex,
+        storePreselectMissing: false,
+        storeChoiceMissing: false,
+        storeLoadFailed: false,
+        ...(hadStoreIssue ? { error: "" } : {}),
+      });
     }
     if (key === "formatIndex")
       this.setData({ formatIndex: Number(e.detail.value) });
@@ -617,8 +764,15 @@ definePage({
   },
   chooseNoStore() {
     if (this.disposed || this.data.editingId || !this.canEditDraft()) return;
-    this.storeSelectionExplicit = true;
-    this.setData({ storeIndex: 0, error: "" });
+    this.storeSelectionSource = "none";
+    this.chosenStoreId = "";
+    this.setData({
+      storeIndex: 0,
+      storePreselectMissing: false,
+      storeChoiceMissing: false,
+      storeLoadFailed: false,
+      error: "",
+    });
   },
   field(
     e: WechatMiniprogram.Input & {
@@ -793,16 +947,21 @@ definePage({
       return;
     }
     const d = this.data;
-    if (
-      !d.editingId &&
-      d.storeIdParam &&
-      !this.storesLoaded &&
-      !this.storeSelectionExplicit
-    ) {
+    const storeSelection = resolveStoreSelection({
+      stores: d.stores,
+      editingId: d.editingId,
+      editingStoreId: d.stores[d.storeIndex]?.id ?? d.storeIdParam,
+      storeIdParam: d.storeIdParam,
+      chosenStoreId: this.chosenStoreId,
+      source: this.storeSelectionSource,
+      storesLoaded: this.storesLoaded,
+      storeLoadFailed: d.storeLoadFailed,
+    });
+    if (!d.editingId && storeSelection.error) {
       this.setData({
-        error: this.data.storeLoadFailed
-          ? "门店信息加载失败，请重试加载或选择「不指定门店」后再提交"
-          : "正在加载门店信息，请稍候",
+        storePreselectMissing: storeSelection.preselectMissing,
+        storeChoiceMissing: storeSelection.choiceMissing,
+        error: storeSelection.error,
       });
       return;
     }

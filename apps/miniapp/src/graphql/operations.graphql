@@ -21,6 +21,7 @@ fragment SessionFields on TrpgSession {
   remaining
   confirmedCount
   pendingCount
+  interestedCount
   timeHint
   tags
   registrationOpen
@@ -43,6 +44,12 @@ fragment BookingFields on TrpgSession {
   }
 }
 
+fragment BookingStatusFields on TrpgSession {
+  booking {
+    status
+  }
+}
+
 query Sessions($filters: TrpgFilters) {
   trpgStores {
     id
@@ -53,6 +60,7 @@ query Sessions($filters: TrpgFilters) {
   trpgSessions(filters: $filters) {
     items {
       ...SessionFields
+      ...BookingStatusFields
     }
     hasMore
   }
@@ -64,6 +72,7 @@ query Stores {
     name
     address
     upcoming
+    inventoryMode
   }
 }
 

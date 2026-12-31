@@ -1284,7 +1284,7 @@ export type GetEventQuery = { event: { id: string, title: string, description: s
 export type DashStoresQueryVariables = Exact<{ [key: string]: never; }>;
 
 
-export type DashStoresQuery = { trpgStores: Array<{ id: string, name: string }> };
+export type DashStoresQuery = { trpgStores: Array<{ id: string, name: string, inventoryMode: string }> };
 
 export type DashStoreInventoryQueryVariables = Exact<{
   storeId: string | number;
@@ -1313,6 +1313,14 @@ export type RemoveStoreInventoryMutationVariables = Exact<{
 
 
 export type RemoveStoreInventoryMutation = { removeStoreInventory: { success: boolean } };
+
+export type SetStoreInventoryModeMutationVariables = Exact<{
+  storeId: string | number;
+  mode: string;
+}>;
+
+
+export type SetStoreInventoryModeMutation = { setStoreInventoryMode: { success: boolean } };
 
 export type GetMyPpStatsQueryVariables = Exact<{
   storeId?: string | number | null | undefined;
@@ -6673,6 +6681,7 @@ export const DashStoresDocument = gql`
   trpgStores {
     id
     name
+    inventoryMode
   }
 }
     `;
@@ -6872,6 +6881,40 @@ export function useRemoveStoreInventoryMutation(baseOptions?: Apollo.MutationHoo
 export type RemoveStoreInventoryMutationHookResult = ReturnType<typeof useRemoveStoreInventoryMutation>;
 export type RemoveStoreInventoryMutationResult = Apollo.MutationResult<Types.RemoveStoreInventoryMutation>;
 export type RemoveStoreInventoryMutationOptions = Apollo.BaseMutationOptions<Types.RemoveStoreInventoryMutation, Types.RemoveStoreInventoryMutationVariables>;
+export const SetStoreInventoryModeDocument = gql`
+    mutation SetStoreInventoryMode($storeId: ID!, $mode: String!) {
+  setStoreInventoryMode(storeId: $storeId, mode: $mode) {
+    success
+  }
+}
+    `;
+export type SetStoreInventoryModeMutationFn = Apollo.MutationFunction<Types.SetStoreInventoryModeMutation, Types.SetStoreInventoryModeMutationVariables>;
+
+/**
+ * __useSetStoreInventoryModeMutation__
+ *
+ * To run a mutation, you first call `useSetStoreInventoryModeMutation` within a React component and pass it any options that fit your needs.
+ * When your component renders, `useSetStoreInventoryModeMutation` returns a tuple that includes:
+ * - A mutate function that you can call at any time to execute the mutation
+ * - An object with fields that represent the current status of the mutation's execution
+ *
+ * @param baseOptions options that will be passed into the mutation, supported options are listed on: https://www.apollographql.com/docs/react/api/react-hooks/#options-2;
+ *
+ * @example
+ * const [setStoreInventoryModeMutation, { data, loading, error }] = useSetStoreInventoryModeMutation({
+ *   variables: {
+ *      storeId: // value for 'storeId'
+ *      mode: // value for 'mode'
+ *   },
+ * });
+ */
+export function useSetStoreInventoryModeMutation(baseOptions?: Apollo.MutationHookOptions<Types.SetStoreInventoryModeMutation, Types.SetStoreInventoryModeMutationVariables>) {
+        const options = {...defaultOptions, ...baseOptions}
+        return Apollo.useMutation<Types.SetStoreInventoryModeMutation, Types.SetStoreInventoryModeMutationVariables>(SetStoreInventoryModeDocument, options);
+      }
+export type SetStoreInventoryModeMutationHookResult = ReturnType<typeof useSetStoreInventoryModeMutation>;
+export type SetStoreInventoryModeMutationResult = Apollo.MutationResult<Types.SetStoreInventoryModeMutation>;
+export type SetStoreInventoryModeMutationOptions = Apollo.BaseMutationOptions<Types.SetStoreInventoryModeMutation, Types.SetStoreInventoryModeMutationVariables>;
 export const GetMyPpStatsDocument = gql`
     query GetMyPPStats($storeId: ID) {
   myPPStats(storeId: $storeId) {

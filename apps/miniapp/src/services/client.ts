@@ -114,6 +114,7 @@ export const saveToken = (value: string) => {
   sessionMarkerValue = "";
   sessionVersion += 1;
   loginAttemptSeq += 1;
+  notifySessionChanged();
 };
 
 function invalidateStoredToken() {
@@ -140,6 +141,7 @@ function invalidateStoredToken() {
   sessionMarkerToken = "";
   sessionMarkerValue = "";
   sessionVersion += 1;
+  notifySessionChanged();
 }
 
 export const clearToken = () => {
@@ -177,6 +179,31 @@ export function currentSessionMarker(): string {
 
 type SessionExpiredListener = () => void;
 const sessionExpiredListeners = new Set<SessionExpiredListener>();
+type SessionChangedListener = () => void;
+const sessionChangedListeners = new Set<SessionChangedListener>();
+
+/**
+ * Subscribe to any session identity change: explicit logout (clearToken),
+ * login/account switch (saveToken) and expiry. Pages that keep personal data
+ * in memory use this to drop it immediately, while the authoritative
+ * onSessionExpired listeners keep their "please sign in again" messaging.
+ */
+export function onSessionChanged(listener: SessionChangedListener) {
+  sessionChangedListeners.add(listener);
+  return () => {
+    sessionChangedListeners.delete(listener);
+  };
+}
+
+function notifySessionChanged() {
+  for (const listener of [...sessionChangedListeners]) {
+    try {
+      listener();
+    } catch {
+      // One page's cleanup must not prevent other pages from clearing state.
+    }
+  }
+}
 
 /** Subscribe to an authoritative HTTP 401/GraphQL UNAUTHORIZED invalidation. */
 export function onSessionExpired(listener: SessionExpiredListener) {
@@ -224,6 +251,14 @@ export function sessionBoundState(
   return session.status === "authenticated" && session.token === sessionToken
     ? "current"
     : "changed";
+}
+
+export function sessionSnapshotState(
+  snapshot: SessionSnapshot,
+): SessionBoundState {
+  if (snapshot.version !== sessionVersion) return "changed";
+  if (!snapshot.token) return "current";
+  return sessionBoundState(snapshot.token, snapshot.version);
 }
 
 /** Absolute media URL for avatars and other /cdn assets served by the Worker. */
@@ -339,18 +374,12 @@ function requestOutcome<T>(
             );
           // Logout intentionally returns 204 No Content.
           if (path === "/api/miniapp/logout" && status === 204) {
-            if (sessionToken) {
-              const state = sessionBoundState(
-                sessionToken,
-                requestSessionVersion,
-              );
-              if (state === "changed")
-                return reject(new Error("登录已过期，请重新登录"));
-              if (state === "unavailable")
-                return resolve({ body: {} as T, session: null });
-            }
-            const rejection = sessionRejection(sessionToken);
-            if (rejection) return reject(new Error(rejection));
+            if (
+              sessionToken &&
+              sessionBoundState(sessionToken, requestSessionVersion) ===
+                "changed"
+            )
+              return reject(new Error("登录已过期，请重新登录"));
             return resolve({ body: {} as T, session: null });
           }
           if (

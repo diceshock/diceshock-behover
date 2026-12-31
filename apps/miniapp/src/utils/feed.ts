@@ -18,6 +18,8 @@ export interface FeedCard {
   statusKind: FeedStatusKind;
   systemShort: string;
   cover: string;
+  /** "已登记意向" / "待审核" / "报名已确认" for the current account, if any. */
+  bookingText: string;
 }
 
 export interface FeedGroup {
@@ -136,6 +138,7 @@ function activeCard(
     statusKind,
     systemShort: isMahjong ? "日麻" : gameName ? gameName.slice(0, 2) : "桌游",
     cover: active.boardGame?.coverUrl ?? "",
+    bookingText: "",
   };
 }
 
@@ -181,6 +184,7 @@ export function buildFeed(options: {
         statusKind: card.statusKind,
         systemShort: card.systemShort,
         cover: card.cover,
+        bookingText: card.bookingText,
       });
     }
   }

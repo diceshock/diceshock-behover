@@ -8,7 +8,7 @@ export function createDatabase() {
   sqlite.exec(`PRAGMA foreign_keys=ON;
  CREATE TABLE "user" (id TEXT PRIMARY KEY,name TEXT,email TEXT,emailVerified INTEGER,image TEXT,role TEXT NOT NULL DEFAULT 'customer',disabled INTEGER NOT NULL DEFAULT 0,auth_version INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE user_info (id TEXT PRIMARY KEY REFERENCES "user"(id),uid TEXT NOT NULL,nickname TEXT NOT NULL,phone TEXT,points INTEGER,create_at INTEGER,avatar_url TEXT,meta TEXT,preferred_store_id TEXT,preferred_locale TEXT,preferred_theme TEXT);
- CREATE TABLE stores (id TEXT PRIMARY KEY,code TEXT,name TEXT NOT NULL,address TEXT,is_active INTEGER,created_at INTEGER);
+ CREATE TABLE stores (id TEXT PRIMARY KEY,code TEXT,name TEXT NOT NULL,address TEXT,is_active INTEGER,inventory_mode TEXT NOT NULL DEFAULT 'shared',created_at INTEGER);
  CREATE TABLE tables (id TEXT PRIMARY KEY,name TEXT,store_id TEXT REFERENCES stores(id),capacity INTEGER,status TEXT,scope TEXT,type TEXT,description TEXT,code TEXT,create_at INTEGER,update_at INTEGER);
  CREATE TABLE user_membership_plans (id TEXT,user_id TEXT,plan_type TEXT,amount INTEGER,points INTEGER,note TEXT,order_id TEXT,start_date INTEGER NOT NULL DEFAULT 0,end_date INTEGER,create_at INTEGER,update_at INTEGER);
  CREATE TABLE table_occupancy (id TEXT PRIMARY KEY,table_id TEXT,user_id TEXT,temp_id TEXT,seats INTEGER,status TEXT,start_at INTEGER,end_at INTEGER,settled_at INTEGER,pricing_snapshot_id TEXT,final_price INTEGER,final_points INTEGER,settled_price INTEGER,settled_points INTEGER,note TEXT);

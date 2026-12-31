@@ -18,6 +18,7 @@ import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
+import { storeInventoryMode } from "./inventory";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -145,7 +146,7 @@ const ownedGameByIdSchema = z.object({
 });
 
 const syncOwnedSchema = z.object({
-  pageFrom: z.number().int().min(1),
+  pageFrom: z.number().int().min(0),
   pageTo: z.number().int().min(1),
   date: z.string().min(1),
 });
@@ -153,6 +154,15 @@ const syncOwnedSchema = z.object({
 const wakeOwnedSchema = z.object({
   date: z.string().min(1),
 });
+
+function parseSyncBatchDate(value: string): number {
+  const parsed = /^\d+$/.test(value)
+    ? Number(value)
+    : new Date(value).getTime();
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 8640000000000000)
+    throw validationError("date", "同步批次日期格式无效");
+  return parsed;
+}
 
 // ─── TypeDefs ──────────────────────────────────────────────────────────────
 
@@ -706,11 +716,25 @@ export const usersResolvers = {
         ? (input.numOfPlayers ?? undefined)
         : undefined;
 
-      const stockRows = input.storeId
+      // Shared-mode stores keep using the web board-game library. Managed
+      // stores filter by their own stock list even when it is empty (out of
+      // stock), so deleting the last row never re-opens the shared library.
+      // An explicit store that is missing or closed must not fall back to the
+      // shared library either: it has no library to show.
+      let storeId: string | undefined;
+      if (input.storeId !== undefined && input.storeId !== null) {
+        const requestedStoreId = input.storeId.trim();
+        if (!requestedStoreId) return [];
+        const mode = await storeInventoryMode(tdb, requestedStoreId);
+        if (!mode) return [];
+        storeId = mode === "managed" ? requestedStoreId : undefined;
+      }
+
+      const stockRows = storeId
         ? await tdb.query.storeInventoryTable.findMany({
             where: (i, { eq, and, gte }) =>
               and(
-                eq(i.store_id, input.storeId as string),
+                eq(i.store_id, storeId),
                 eq(i.status, "available"),
                 gte(i.quantity, 1),
               ),
@@ -723,7 +747,7 @@ export const usersResolvers = {
           stockMap.set(row.board_game_id, row.quantity ?? 0);
       }
       const stockedIds = [...stockMap.keys()];
-      if (input.storeId && stockedIds.length === 0) return [];
+      if (storeId && stockedIds.length === 0) return [];
 
       const games = await tdb.query.boardGamesTable.findMany({
         where: (game, { like, or, and, eq }) =>
@@ -759,11 +783,11 @@ export const usersResolvers = {
             bestPlayerNum === undefined
               ? undefined
               : like(game.best_player_num, `%${bestPlayerNum}%`),
-            input.storeId
+            storeId
               ? drizzle.sql`EXISTS (
                   SELECT 1 FROM store_inventory si
                   WHERE si.board_game_id = ${game.id}
-                    AND si.store_id = ${input.storeId}
+                    AND si.store_id = ${storeId}
                     AND si.status = 'available'
                     AND si.quantity > 0
                 )`
@@ -788,7 +812,7 @@ export const usersResolvers = {
           : null,
         content: g.content ? JSON.stringify(g.content) : null,
         coverUrl: boardGameCoverUrl(g.content, g.gstone_id),
-        stock: input.storeId ? (stockMap.get(g.id) ?? null) : null,
+        stock: storeId ? (stockMap.get(g.id) ?? null) : null,
         stocks: [],
         removeDate: g.removeDate ? toIsoString(g.removeDate) : null,
       }));
@@ -1142,9 +1166,15 @@ export const usersResolvers = {
       requireStaff(ctx);
       const input = zodToGraphQLError(syncOwnedSchema, args);
 
-      const dateValue = new Date(input.date).getTime();
+      if (input.pageTo <= input.pageFrom)
+        throw validationError("pageTo", "pageTo 必须大于 pageFrom");
+      if (input.pageTo > 100)
+        throw validationError("pageTo", "最多同步 100 页");
+      if (input.pageTo - input.pageFrom > 20)
+        throw validationError("pageTo", "每次最多同步 20 页");
+      const dateValue = parseSyncBatchDate(input.date);
 
-      await BoardGame.fetchToDb(
+      const result = await BoardGame.fetchToDb(
         ctx.env.DB,
         input.pageFrom,
         input.pageTo,
@@ -1154,7 +1184,7 @@ export const usersResolvers = {
       return {
         success: true,
         message: null,
-        processed: input.pageTo - input.pageFrom + 1,
+        processed: result?.fetched.length ?? 0,
       };
     },
 
@@ -1166,14 +1196,14 @@ export const usersResolvers = {
       requireStaff(ctx);
       const input = zodToGraphQLError(wakeOwnedSchema, args);
 
-      const dateValue = new Date(input.date).getTime();
+      const dateValue = parseSyncBatchDate(input.date);
 
-      await BoardGame.setDateToCurry(ctx.env.DB, dateValue);
+      const result = await BoardGame.setDateToCurry(ctx.env.DB, dateValue);
 
       return {
         success: true,
         message: null,
-        processed: 0,
+        processed: result.clean,
       };
     },
   },

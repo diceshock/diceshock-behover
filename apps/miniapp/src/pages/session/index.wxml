@@ -33,6 +33,7 @@
           <text>{{session.seatLine}}</text>
           <text class="{{session.confirmedCount >= session.minimum ? 'is-ok' : 'is-warn'}}">{{session.progressText}}</text>
         </view>
+        <view wx:if="{{session.interestedCount}}" class="muted">已有 {{session.interestedCount}} 人登记意向</view>
       </view>
 
       <view wx:if="{{session.startsAt}}" class="muted">报名截止：{{session.deadlineText}}</view>

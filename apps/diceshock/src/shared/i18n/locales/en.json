@@ -1252,6 +1252,7 @@
     "staff": "Store reviewer",
     "state": "Status",
     "pendingCount": "Pending registrations",
+    "interestedCount": "Interested",
     "sessions": "Sessions",
     "noSessions": "No sessions. Select a store to create one.",
     "details": "Details",

@@ -2,10 +2,16 @@ import { storeMedia } from "../../config";
 import {
   ActivesDocument,
   type ActivesQuery,
-  type SessionFieldsFragment,
   SessionsDocument,
+  type SessionsQuery,
 } from "../../graphql/__generated__/operations";
-import { graphql } from "../../services/client";
+import {
+  graphql,
+  onSessionChanged,
+  SESSION_UNAVAILABLE_MESSAGE,
+  sessionSnapshotState,
+  snapshotSession,
+} from "../../services/client";
 import { recruitmentBoard } from "../../utils/board";
 import {
   type ActiveItem,
@@ -26,6 +32,20 @@ type Branch = {
 
 type DateTabKey = "" | "today" | "tomorrow" | "weekend";
 type KindKey = "" | "trpg" | "board" | "mahjong";
+
+/** At most one automatic retry after a response was discarded as stale. */
+const STALE_RELOAD_LIMIT = 1;
+
+type SessionSnapshot = ReturnType<typeof snapshotSession>;
+type SessionPhase = "current" | "changed" | "unavailable";
+
+function sessionPhase(snapshot: SessionSnapshot): SessionPhase {
+  const state = sessionSnapshotState(snapshot);
+  if (state === "changed") return "changed";
+  if (state === "unavailable" || snapshot.status === "unavailable")
+    return "unavailable";
+  return "current";
+}
 
 definePage({
   data: {
@@ -58,7 +78,7 @@ definePage({
     queryTag: "",
     queryAvailable: false,
     filtersOpen: false,
-    sessions: [] as SessionFieldsFragment[],
+    sessions: [] as SessionsQuery["trpgSessions"]["items"],
     actives: [] as ActiveItem[],
     feed: [] as FeedGroup[],
     feedTotal: 0,
@@ -66,8 +86,47 @@ definePage({
     activesHasMore: false,
   },
   activesOffset: 0,
+  feedSessionVersion: -1,
+  sessionChangedStop: null as (() => void) | null,
+  onLoad() {
+    this.sessionChangedStop?.();
+    // clearToken() (normal logout) and saveToken() (account switch) notify
+    // this immediately, even without an HTTP 401 and before the next onShow.
+    this.sessionChangedStop = onSessionChanged(() => {
+      if (this.disposed) return;
+      this.feedSessionVersion = -1;
+      this.clearFeedBookings();
+    });
+  },
+  onUnload() {
+    this.sessionChangedStop?.();
+    this.sessionChangedStop = null;
+  },
   onShow() {
+    const snapshot = snapshotSession();
+    if (
+      this.feedSessionVersion !== -1 &&
+      this.feedSessionVersion !== snapshot.version
+    ) {
+      // Account switched (or signed out) while this tab stayed loaded. Strip
+      // the previous account's booking labels before fetching the next page.
+      this.clearFeedBookings();
+    }
     this.load(false);
+  },
+  clearFeedBookings() {
+    if (this.disposed) return;
+    this.setData({
+      sessions: this.data.sessions.map((session) => ({
+        ...session,
+        booking: null,
+      })),
+    });
+    this.rebuildFeed();
+  },
+  clearSession() {
+    this.feedSessionVersion = -1;
+    this.clearFeedBookings();
   },
   onPullDownRefresh() {
     this.load(false).finally(() => wx.stopPullDownRefresh());
@@ -104,8 +163,11 @@ definePage({
       feedTotal: feed.reduce((sum, group) => sum + group.cards.length, 0),
     });
   },
-  load(append: boolean) {
-    return this.run(async () => {
+  load(append: boolean, retry = 0): Promise<void> {
+    let stale = false;
+    const task = this.run(async () => {
+      const sessionSnapshot = snapshotSession();
+      const sessionEpoch = this.sessionEpoch;
       const d = this.data;
       // TRPG takes an exclusive dateTo; actives take an inclusive one.
       const filters = dateTabFilters(d.dateTab);
@@ -144,8 +206,17 @@ definePage({
       const activeValue =
         activeResult.status === "fulfilled" ? activeResult.value : null;
       // 跑团或桌游任一侧失败都不该打挂整个首页；两边都失败才算错误。
-      if (!sessionValue && !activeValue)
+      if (!sessionValue && !activeValue) {
+        const phase = sessionPhase(sessionSnapshot);
+        if (sessionEpoch !== this.sessionEpoch || phase === "changed") {
+          // Both requests were rejected because the account changed in flight.
+          stale = true;
+          return;
+        }
+        if (phase === "unavailable")
+          throw new Error(SESSION_UNAVAILABLE_MESSAGE);
         throw new Error("加载失败，请稍后重试");
+      }
       const sessions = [
         ...(append ? d.sessions : []),
         ...(sessionValue?.trpgSessions.items ?? []),
@@ -155,9 +226,9 @@ definePage({
           ? [...d.actives, ...activeValue.actives.items]
           : activeValue.actives.items
         : (d.actives as ActivesQuery["actives"]["items"]);
-      if (activeValue)
-        this.activesOffset =
-          (append ? this.activesOffset : 0) + activeValue.actives.items.length;
+      const nextActivesOffset = activeValue
+        ? (append ? this.activesOffset : 0) + activeValue.actives.items.length
+        : this.activesOffset;
       // 规则下拉：从已加载场次里去重，按名称排序（"全部规则" 固定第一项）
       const ruleLabels = ["全部规则"];
       for (const s of sessions) {
@@ -184,6 +255,15 @@ definePage({
         cover: storeMedia[s.id]?.cover || "",
       }));
       if (this.disposed) return;
+      const phase = sessionPhase(sessionSnapshot);
+      if (sessionEpoch !== this.sessionEpoch || phase === "changed") {
+        stale = true;
+        return;
+      }
+      if (phase === "unavailable") throw new Error(SESSION_UNAVAILABLE_MESSAGE);
+      // Only commit the pagination position after every session/storage check
+      // passed, so a discarded response never advances activesOffset.
+      this.activesOffset = nextActivesOffset;
       this.setData({
         sessions,
         actives,
@@ -199,7 +279,15 @@ definePage({
         storeLabel:
           branches.find((s) => s.id === this.data.branch)?.name ?? "全部门店",
       });
+      this.feedSessionVersion = sessionSnapshot.version;
       this.rebuildFeed();
+    });
+    return task.then(async () => {
+      // The session changed while a request was in flight (its result was
+      // discarded). Retry once for the new account after run() releases busy;
+      // a bounded retry avoids an endless loop if the identity keeps changing.
+      if (stale && !this.disposed && retry < STALE_RELOAD_LIMIT)
+        await this.load(false, retry + 1);
     });
   },
   refresh() {

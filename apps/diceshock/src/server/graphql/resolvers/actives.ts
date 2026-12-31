@@ -7,13 +7,16 @@ import dbFactory, {
 import { z } from "zod/v4";
 import { hasRole } from "@/server/apis/wechat/graphql/permissions";
 import { assertPublicText, UGC_LIMITS } from "@/server/services/ugc";
-import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
+import {
+  boardGameCoverUrl,
+  hydrateBoardGameCoverContent,
+} from "@/server/utils/boardGameCover";
 import { cfImageUrl } from "@/shared/utils/cfImage";
 import type { GQLContext } from "../context";
 import { forbidden, notFound, validationError } from "../errors";
 import { requireAuth, requireOwner, requireStaff } from "../guards";
 import { zodToGraphQLError } from "../validate";
-import { gameStockAtStore } from "./inventory";
+import { gameStockAtStore, storeInventoryMode } from "./inventory";
 import { notifyUserSafe } from "./notifications";
 
 const PLAYER_ACTIVE_LIMIT = 3;
@@ -147,7 +150,7 @@ const createActiveSchema = z.object({
     .max(UGC_LIMITS.title, "标题过长"),
   kind: z.enum(["board", "mahjong"]).default("board"),
   format: z.string().trim().max(10).nullish(),
-  boardGameId: z.string().nullable().optional(),
+  boardGameId: z.string().trim().min(1, "桌游不能为空").nullable().optional(),
   date: z.string().min(1, "请选择日期"),
   time: z.string().nullable().optional(),
   maxPlayers: z.number().int().min(2).max(100),
@@ -158,7 +161,7 @@ const createActiveSchema = z.object({
     .nullable()
     .optional(),
   isGame: z.boolean().default(true),
-  storeId: z.string().nullable().optional(),
+  storeId: z.string().trim().min(1, "门店不能为空").nullable().optional(),
 });
 
 const joinActiveSchema = z.object({
@@ -174,7 +177,7 @@ const updateActiveSchema = z.object({
   id: z.string().min(1),
   title: z.string().trim().min(1).max(UGC_LIMITS.title).optional(),
   format: z.string().trim().max(10).nullish(),
-  boardGameId: z.string().nullable().optional(),
+  boardGameId: z.string().trim().min(1, "桌游不能为空").nullable().optional(),
   date: z.string().optional(),
   time: z.string().nullable().optional(),
   maxPlayers: z.number().int().min(2).max(100).optional(),
@@ -233,6 +236,99 @@ type ActiveState = {
 };
 
 /**
+ * Live write-time predicate shared by create/update and notification fan-out.
+ * Re-checks the store, board game and managed-store stock at the moment of the
+ * write so changes after validateActiveState cannot slip through.
+ */
+function activeWriteValiditySql(state: {
+  storeId: string | null;
+  boardGameId: string | null;
+}): { sql: string; params: SqlValue[] } {
+  let sql = "";
+  const params: SqlValue[] = [];
+  if (state.storeId) {
+    sql += " AND EXISTS (SELECT 1 FROM stores WHERE id = ? AND is_active = 1)";
+    params.push(state.storeId);
+  }
+  if (state.boardGameId) {
+    sql +=
+      " AND EXISTS (SELECT 1 FROM board_games_table WHERE id = ? AND removeDate = 0)";
+    params.push(state.boardGameId);
+    if (state.storeId) {
+      sql += ` AND (
+        NOT EXISTS (SELECT 1 FROM stores WHERE id = ? AND inventory_mode = 'managed')
+        OR EXISTS (
+          SELECT 1 FROM store_inventory
+           WHERE store_id = ? AND board_game_id = ?
+             AND status = 'available' AND quantity > 0
+        )
+      )`;
+      params.push(state.storeId, state.storeId, state.boardGameId);
+    }
+  }
+  return { sql, params };
+}
+
+/**
+ * Update-time validity predicate. When the request does not change the board
+ * game, validate the live actives.board_game_id instead of a stale snapshot so
+ * a concurrent game change (or stock change on that new game) cannot slip by.
+ */
+function activeUpdateValiditySql(
+  changingBoardGameId: boolean,
+  boardGameId: string | null,
+): { sql: string; params: SqlValue[] } {
+  let sql = ` AND (
+    actives.store_id IS NULL
+    OR EXISTS (SELECT 1 FROM stores WHERE id = actives.store_id AND is_active = 1)
+  )`;
+  const params: SqlValue[] = [];
+  if (changingBoardGameId) {
+    if (boardGameId === null) return { sql, params };
+    sql +=
+      " AND EXISTS (SELECT 1 FROM board_games_table bg WHERE bg.id = ? AND bg.removeDate = 0)";
+    params.push(boardGameId);
+    sql += ` AND (
+      actives.store_id IS NULL
+      OR NOT EXISTS (
+        SELECT 1 FROM stores st
+         WHERE st.id = actives.store_id AND st.inventory_mode = 'managed'
+      )
+      OR EXISTS (
+        SELECT 1 FROM store_inventory si
+         WHERE si.store_id = actives.store_id
+           AND si.board_game_id = ?
+           AND si.status = 'available' AND si.quantity > 0
+      )
+    )`;
+    params.push(boardGameId);
+    return { sql, params };
+  }
+  sql += ` AND (
+    actives.board_game_id IS NULL
+    OR EXISTS (
+      SELECT 1 FROM board_games_table bg
+       WHERE bg.id = actives.board_game_id AND bg.removeDate = 0
+    )
+  )`;
+  sql += ` AND (
+    actives.store_id IS NULL
+    OR actives.board_game_id IS NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM stores st
+       WHERE st.id = actives.store_id AND st.inventory_mode = 'managed'
+    )
+    OR EXISTS (
+      SELECT 1 FROM store_inventory si
+       WHERE si.store_id = actives.store_id
+         AND si.board_game_id = actives.board_game_id
+         AND si.status = 'available' AND si.quantity > 0
+    )
+  )`;
+  return { sql, params };
+}
+
+/**
  * Shared domain validation for create and update. Concurrency-sensitive checks
  * (capacity, rate limit) are also enforced by conditional SQL below; this
  * function keeps the business rules identical between both mutations.
@@ -277,17 +373,25 @@ async function validateActiveState(
       columns: { id: true, is_active: true },
     });
     if (!store) throw validationError("storeId", "门店不存在");
-    if (store.is_active === 0)
+    if (store.is_active !== 1)
       throw validationError("storeId", "门店暂停营业，暂不能发起约局");
   }
 
   if (state.boardGameId) {
     const game = await tdb.query.boardGamesTable.findFirst({
       where: (g, { eq }) => eq(g.id, state.boardGameId as string),
-      columns: { id: true },
+      columns: { id: true, removeDate: true },
     });
     if (!game) throw validationError("boardGameId", "桌游不存在");
-    if (state.storeId) {
+    // The shared library only lists games whose removeDate is the epoch; a
+    // removed game must not come back through a stale cache or a direct
+    // GraphQL create/update either.
+    if (game.removeDate?.getTime() !== 0)
+      throw validationError("boardGameId", "这款桌游已下架，不能发起约局");
+    if (
+      state.storeId &&
+      (await storeInventoryMode(tdb, state.storeId)) === "managed"
+    ) {
       const stock = await gameStockAtStore(
         tdb,
         state.storeId,
@@ -453,7 +557,7 @@ async function fetchActive(
   const row = await tdb.query.activesTable.findFirst({
     where: (a, { eq }) => eq(a.id, id),
     with: {
-      boardGame: true,
+      boardGame: { columns: { content: false } },
       creator: {
         columns: { id: true, name: true, image: true, role: true },
         with: { userInfo: { columns: { nickname: true, avatar_url: true } } },
@@ -477,6 +581,10 @@ async function fetchActive(
       },
     },
   });
+  if (row)
+    await hydrateBoardGameCoverContent(tdb, [
+      row.boardGame as Record<string, unknown> | null | undefined,
+    ]);
   return (row as Record<string, unknown> | null) ?? null;
 }
 
@@ -487,6 +595,16 @@ async function fetchActiveOrThrow(
   const active = await fetchActive(tdb, id);
   if (!active) throw notFound("约局不存在或已下架");
   return active;
+}
+
+async function hydrateActiveCovers(
+  tdb: ReturnType<typeof dbFactory>,
+  rows: Record<string, unknown>[],
+): Promise<void> {
+  await hydrateBoardGameCoverContent(
+    tdb,
+    rows.map((row) => row.boardGame as Record<string, unknown> | null),
+  );
 }
 
 /**
@@ -580,6 +698,8 @@ export const activesResolvers = {
       const activeId = crypto.randomUUID();
       const registrationId = crypto.randomUUID();
       const now = Date.now();
+      const today = storeToday();
+      const validity = activeWriteValiditySql(state);
       const results = await ctx.env.DB.batch([
         ctx.env.DB.prepare(
           `INSERT INTO actives
@@ -589,7 +709,8 @@ export const activesResolvers = {
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?
            WHERE (? = 1 OR
              (SELECT COUNT(*) FROM actives
-              WHERE creator_id = ? AND date >= ? AND hidden_at IS NULL) < ${PLAYER_ACTIVE_LIMIT})`,
+              WHERE creator_id = ? AND date >= ? AND hidden_at IS NULL) < ${PLAYER_ACTIVE_LIMIT})
+             ${validity.sql}`,
         ).bind(
           activeId,
           ctx.userId,
@@ -607,7 +728,8 @@ export const activesResolvers = {
           now,
           isStaff ? 1 : 0,
           ctx.userId,
-          storeToday(),
+          today,
+          ...validity.params,
         ),
         ctx.env.DB.prepare(
           `INSERT INTO active_registrations
@@ -616,11 +738,22 @@ export const activesResolvers = {
            WHERE EXISTS (SELECT 1 FROM actives WHERE id = ?)`,
         ).bind(registrationId, activeId, ctx.userId, now, activeId),
       ]);
-      if (!Number(results[0]?.meta.changes ?? 0))
-        throw validationError(
-          "active",
-          `同时最多发起 ${PLAYER_ACTIVE_LIMIT} 个未开始的局`,
-        );
+      if (!Number(results[0]?.meta.changes ?? 0)) {
+        if (!isStaff) {
+          const current = await ctx.env.DB.prepare(
+            `SELECT COUNT(*) AS n FROM actives
+              WHERE creator_id = ? AND date >= ? AND hidden_at IS NULL`,
+          )
+            .bind(ctx.userId, today)
+            .first<{ n: number }>();
+          if ((current?.n ?? 0) >= PLAYER_ACTIVE_LIMIT)
+            throw validationError(
+              "active",
+              `同时最多发起 ${PLAYER_ACTIVE_LIMIT} 个未开始的局`,
+            );
+        }
+        throw validationError("input", "约局信息已变化，请刷新后重试");
+      }
       if (!Number(results[1]?.meta.changes ?? 0))
         throw new Error("创建者报名写入失败");
 
@@ -957,7 +1090,7 @@ export const activesResolvers = {
           fields.boardGameId !== undefined
             ? fields.boardGameId
             : ((active.board_game_id as string | null) ?? null),
-        storeId: (active.store_id as string | null) ?? null,
+        storeId: (active.store_id as string | null)?.trim() || null,
         isGame: fields.isGame ?? Boolean(active.is_game ?? true),
       };
       await validateActiveState(tdb, merged, {
@@ -1002,6 +1135,12 @@ export const activesResolvers = {
           " AND ? >= (SELECT COUNT(*) FROM active_registrations WHERE active_registrations.active_id = ? AND active_registrations.is_watching = 0)";
         whereParams.push(fields.maxPlayers, id);
       }
+      const validity = activeUpdateValiditySql(
+        fields.boardGameId !== undefined,
+        merged.boardGameId,
+      );
+      where += validity.sql;
+      whereParams.push(...validity.params);
 
       const importantChanged =
         merged.date !== old.date ||
@@ -1041,9 +1180,16 @@ export const activesResolvers = {
       const results = await ctx.env.DB.batch(statements);
       const result = results[statements.length - 1];
       if (!Number(result?.meta.changes ?? 0)) {
-        if (fields.maxPlayers !== undefined)
-          throw validationError("maxPlayers", "名额已变化，请刷新后重试");
-        throw notFound("约局不存在或已下架");
+        const current = await tdb.query.activesTable.findFirst({
+          where: (a, { eq }) => eq(a.id, id),
+          columns: { id: true, hidden_at: true, creator_id: true },
+        });
+        if (
+          !current ||
+          (!isStaff && (current.hidden_at || current.creator_id !== ctx.userId))
+        )
+          throw notFound("约局不存在或已下架");
+        throw validationError("input", "约局信息已变化，请刷新后重试");
       }
 
       const updated = await fetchActiveOrThrow(tdb, id);
@@ -1249,7 +1395,7 @@ export const activesResolvers = {
         where: (a) =>
           drizzle.sql`${a.id} IN (SELECT value FROM json_each(${JSON.stringify(input.ids)}))`,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1294,7 +1440,9 @@ export const activesResolvers = {
           }),
         );
 
-      return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+      const result = rows as Record<string, unknown>[];
+      await hydrateActiveCovers(tdb, result);
+      return result.map((r) => toGqlActive(r));
     },
   },
   Query: {
@@ -1346,7 +1494,7 @@ export const activesResolvers = {
         limit: limit + 1,
         offset,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1374,10 +1522,10 @@ export const activesResolvers = {
       });
       const hasMore = rows.length > limit;
       const items = rows.slice(0, limit);
+      const hydrated = items as Record<string, unknown>[];
+      await hydrateActiveCovers(tdb, hydrated);
       return {
-        items: (items as Record<string, unknown>[]).map((row) =>
-          toGqlActive(row),
-        ),
+        items: hydrated.map((row) => toGqlActive(row)),
         pageInfo: {
           offset,
           limit,
@@ -1425,7 +1573,7 @@ export const activesResolvers = {
         limit: input.limit,
         offset: input.offset,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1451,7 +1599,9 @@ export const activesResolvers = {
           },
         },
       });
-      return (rows as Record<string, unknown>[]).map((row) => toGqlActive(row));
+      const result = rows as Record<string, unknown>[];
+      await hydrateActiveCovers(tdb, result);
+      return result.map((row) => toGqlActive(row));
     },
     async activeParticipants(
       _source: unknown,
@@ -1529,7 +1679,7 @@ export const activesResolvers = {
           where: storeId ? (a, { eq }) => eq(a.store_id, storeId) : undefined,
           orderBy: (a, { desc }) => desc(a.create_at),
           with: {
-            boardGame: true,
+            boardGame: { columns: { content: false } },
             creator: {
               columns: { id: true, name: true, image: true, role: true },
               with: {
@@ -1556,7 +1706,9 @@ export const activesResolvers = {
           },
         });
 
-        return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+        const result = rows as Record<string, unknown>[];
+        await hydrateActiveCovers(tdb, result);
+        return result.map((r) => toGqlActive(r));
       }
 
       // ── DB-level filtering (relational query API with dynamic where) ──
@@ -1636,7 +1788,7 @@ export const activesResolvers = {
         },
         limit,
         with: {
-          boardGame: true,
+          boardGame: { columns: { content: false } },
           creator: {
             columns: { id: true, name: true, image: true, role: true },
             with: {
@@ -1663,7 +1815,9 @@ export const activesResolvers = {
         },
       });
 
-      return rows.map((r) => toGqlActive(r as Record<string, unknown>));
+      const result = rows as Record<string, unknown>[];
+      await hydrateActiveCovers(tdb, result);
+      return result.map((r) => toGqlActive(r));
     },
 
     async managedActive(

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GQLContext } from "@/server/graphql/context";
 import { activesResolvers } from "@/server/graphql/resolvers/actives";
+import { inventoryResolvers } from "@/server/graphql/resolvers/inventory";
 import { notificationResolvers } from "@/server/graphql/resolvers/notifications";
 import { usersResolvers } from "@/server/graphql/resolvers/users";
 import { createActiveDatabase } from "./database";
@@ -64,6 +65,12 @@ const markRead = notificationResolvers.Mutation
   .markNotificationsRead as unknown as Resolver;
 const ownedBoardGames = usersResolvers.Query
   .ownedBoardGames as unknown as Resolver;
+const upsertInventory = inventoryResolvers.Mutation
+  .upsertStoreInventory as unknown as Resolver;
+const removeInventory = inventoryResolvers.Mutation
+  .removeStoreInventory as unknown as Resolver;
+const setInventoryMode = inventoryResolvers.Mutation
+  .setStoreInventoryMode as unknown as Resolver;
 
 const DAY = 86400000;
 function future(days: number): string {
@@ -187,6 +194,24 @@ describe("player-organized actives", () => {
     await expect(createBoard({ title: "D", date: future(10) })).rejects.toThrow(
       "同时最多",
     );
+  });
+
+  it("5b | reports the active limit when the fourth group also names a store and game", async () => {
+    const refs = { storeId: "s1", boardGameId: "g1" };
+    await createBoard({ title: "A", ...refs });
+    await createBoard({ title: "B", date: future(8), ...refs });
+    await createBoard({ title: "C", date: future(9), ...refs });
+    await expect(
+      createBoard({ title: "D", date: future(10), ...refs }),
+    ).rejects.toThrow("同时最多");
+    await expect(
+      createBoard({ title: "E", date: future(10) }),
+    ).rejects.toThrow("同时最多");
+    expect(
+      fixture.sqlite
+        .prepare("SELECT count(*) AS n FROM actives WHERE creator_id='alice'")
+        .get(),
+    ).toEqual({ n: 3 });
   });
 
   it("6 | filters the public list by kind", async () => {
@@ -427,6 +452,88 @@ describe("player-organized actives", () => {
           input: boardInput({
             title: "no stock group",
             storeId: "s1",
+            boardGameId: "g2",
+          }),
+        },
+        context(),
+      ),
+    ).rejects.toThrow("没有这款桌游的库存");
+  });
+
+  it("16b | inventory entries do not auto-switch a shared store until managed mode is enabled explicitly", async () => {
+    fixture.sqlite.exec(
+      "INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES ('s2','s2','Store Two',1,'shared');",
+    );
+    const games = (await ownedBoardGames(
+      null,
+      { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+      context(),
+    )) as Array<Record<string, unknown>>;
+    expect(games.map((game) => game.id).sort()).toEqual(["g1", "g2"]);
+    expect(games.every((game) => game.stock === null)).toBe(true);
+
+    const active = (await create(
+      null,
+      {
+        input: boardInput({
+          title: "shared library group",
+          storeId: "s2",
+          boardGameId: "g2",
+        }),
+      },
+      context(),
+    )) as Record<string, unknown>;
+    expect(active.id).toBeTruthy();
+
+    // Recording inventory keeps the store in shared mode until an admin
+    // explicitly enables per-store inventory.
+    await upsertInventory(
+      null,
+      {
+        input: {
+          storeId: "s2",
+          boardGameId: "g1",
+          quantity: 1,
+          status: "available",
+        },
+      },
+      context({ userId: "staff", role: "staff" }),
+    );
+    expect(
+      fixture.sqlite
+        .prepare("SELECT inventory_mode FROM stores WHERE id='s2'")
+        .get(),
+    ).toEqual({ inventory_mode: "shared" });
+    expect(
+      (
+        (await ownedBoardGames(
+          null,
+          { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+          context(),
+        )) as Array<Record<string, unknown>>
+      ).map((game) => game.id),
+    ).toEqual(["g1", "g2"]);
+    await setInventoryMode(
+      null,
+      { storeId: "s2", mode: "managed" },
+      context({ userId: "admin", role: "admin" }),
+    );
+    expect(
+      (
+        (await ownedBoardGames(
+          null,
+          { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+          context(),
+        )) as Array<Record<string, unknown>>
+      ).map((game) => game.id),
+    ).toEqual(["g1"]);
+    await expect(
+      create(
+        null,
+        {
+          input: boardInput({
+            title: "now needs stock",
+            storeId: "s2",
             boardGameId: "g2",
           }),
         },

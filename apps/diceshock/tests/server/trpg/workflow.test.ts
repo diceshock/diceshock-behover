@@ -5,6 +5,7 @@ import { mergeTrpgAccount } from "@/server/services/trpg/mergeAccount";
 import {
   listSessions,
   listStores,
+  personalBooking,
   playerRecords,
   publicSession,
   roster,
@@ -174,8 +175,11 @@ describe("TRPG workflow", () => {
       "",
     );
     await joinSession(fixture.db, pending.id, "p1");
-    expect((await playerRecords(fixture.db, "p1", false, 0)).items[0].booking?.status).toBe(
-      "interested",
+    expect(
+      (await personalBooking(fixture.db, pending.id, "p1"))?.status,
+    ).toBe("interested");
+    expect((await playerRecords(fixture.db, "p1", false, 0)).items).toHaveLength(
+      1,
     );
     await expect(joinSession(fixture.db, pending.id, "host")).rejects.toThrow(
       "主持人无需报名",
@@ -283,8 +287,7 @@ describe("TRPG workflow", () => {
       "",
     );
     expect(
-      (await playerRecords(fixture.db, "p1", false, 0)).items[0].booking
-        ?.status,
+      (await personalBooking(fixture.db, session.id, "p1"))?.status,
     ).toBe("confirmed");
   });
   it("validates schedule, capacity, active store and returned-session edits", async () => {

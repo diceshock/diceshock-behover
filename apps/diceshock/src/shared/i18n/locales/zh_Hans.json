@@ -1341,6 +1341,7 @@
     "staff": "此店审核员",
     "state": "状态",
     "pendingCount": "待审核报名",
+    "interestedCount": "意向报名",
     "sessions": "场次列表",
     "noSessions": "暂无场次，请选择门店后新建。",
     "details": "查看详情",

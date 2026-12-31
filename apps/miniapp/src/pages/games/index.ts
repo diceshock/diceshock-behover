@@ -122,6 +122,7 @@ definePage({
     promise: Promise<void>;
   } | null,
   storesSeq: 0,
+  storeState: "idle" as "idle" | "loading" | "ready" | "failed",
   listQueryKey: "",
   onLoad(options: Record<string, string | undefined>) {
     const stored = readStorePreference();
@@ -151,6 +152,7 @@ definePage({
   },
   async ensureStores() {
     const requestId = ++this.storesSeq;
+    if (this.storeState !== "ready") this.storeState = "loading";
     try {
       const { trpgStores } = await graphql(StoresDocument);
       if (this.disposed || requestId !== this.storesSeq) return;
@@ -172,27 +174,24 @@ definePage({
       );
       const firstPageKey = boardRequestKey(currentListKey, 0);
       const reuseActive = this.activeLoad?.key === firstPageKey;
-      const clearList =
-        storeChanged || !storeId || this.listQueryKey !== currentListKey;
+      const clearList = storeChanged || this.listQueryKey !== currentListKey;
       if (!reuseActive) {
         this.loadSeq += 1;
         this.activeLoad = null;
-        this.listQueryKey = "";
-      } else if (clearList) {
-        this.listQueryKey = "";
       }
+      if (clearList) this.listQueryKey = "";
+      this.storeState = "ready";
       this.setData({
         storeChips: chips,
         storeId,
         ...(clearList ? { games: [], hasMore: false } : {}),
-        ...(!storeId ? { busy: false, error: "" } : {}),
       });
       writeStorePreference(storeId);
       this.clearSearchTimer();
-      if (!storeId) return;
       await this.load(false);
     } catch (error) {
       if (this.disposed || requestId !== this.storesSeq) return;
+      if (this.storeState !== "ready") this.storeState = "failed";
       this.setData({
         error: error instanceof Error ? error.message : "门店加载失败",
       });
@@ -230,8 +229,8 @@ definePage({
   },
   load(append: boolean) {
     if (this.disposed) return Promise.resolve();
+    if (this.storeState !== "ready") return Promise.resolve();
     const storeId = this.data.storeId;
-    if (!storeId) return Promise.resolve();
     const searchWords = this.data.search.trim();
     const numOfPlayers = this.data.player
       ? Number(this.data.player)
@@ -243,6 +242,8 @@ definePage({
     }
     const offset = append ? this.data.games.length : 0;
     const key = boardRequestKey(criteriaKey, offset);
+    if (append && this.activeLoad?.key === boardRequestKey(criteriaKey, 0))
+      return Promise.resolve();
     if (this.activeLoad?.key === key) return this.activeLoad.promise;
     const requestId = ++this.loadSeq;
     const previous = append ? [...this.data.games] : [];
@@ -296,7 +297,6 @@ definePage({
   search() {
     if (this.disposed) return Promise.resolve();
     this.clearSearchTimer();
-    if (!this.data.storeId) return Promise.resolve();
     this.listQueryKey = "";
     this.setData({ games: [], hasMore: false });
     return this.load(false);
@@ -324,7 +324,6 @@ definePage({
   },
   more() {
     if (this.disposed || this.searchTimer || !this.data.hasMore) return;
-    if (!this.data.storeId) return;
     const criteriaKey = listCriteriaKey(
       this.data.storeId,
       this.data.search.trim(),
@@ -375,6 +374,8 @@ definePage({
       wx.navigateBack();
       return;
     }
-    wx.navigateTo({ url: `/pages/game/index?id=${encodeURIComponent(id)}` });
+    wx.navigateTo({
+      url: `/pages/game/index?id=${encodeURIComponent(id)}&storeId=${encodeURIComponent(this.data.storeId)}`,
+    });
   },
 });

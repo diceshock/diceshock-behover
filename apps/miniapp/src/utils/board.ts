@@ -1,5 +1,10 @@
 import type { SessionFieldsFragment } from "../graphql/__generated__/operations";
-import { localTime, type SessionView, sessionView } from "./session";
+import {
+  localTime,
+  type SessionRow,
+  type SessionView,
+  sessionView,
+} from "./session";
 
 export type BoardStatusKind = "open" | "hot" | "done" | "closed" | "tbd";
 
@@ -40,7 +45,7 @@ function recruitmentStatus(row: SessionFieldsFragment): {
   return { label: "招募中", kind: "open" };
 }
 
-export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
+export function recruitmentBoard(rows: SessionRow[]): BoardGroup[] {
   const groups = new Map<string, BoardGroup>();
   for (const row of rows) {
     const s = sessionView(row);
@@ -75,7 +80,11 @@ export function recruitmentBoard(rows: SessionFieldsFragment[]): BoardGroup[] {
       timeLabel: row.startsAt
         ? `${s.timeText.slice(11)}–${end.slice(0, 10) !== date ? "次日 " : ""}${end.slice(11)}`
         : (row.timeHint ?? ""),
-      seatLabel: row.startsAt ? `余 ${row.remaining} 位` : "开放意向登记",
+      seatLabel: row.startsAt
+        ? `余 ${row.remaining} 位`
+        : row.interestedCount > 0
+          ? `已有 ${row.interestedCount} 人登记意向`
+          : "开放意向登记",
       countLabel: row.startsAt ? s.progressText : "时间确定后优先确认",
       systemShort: (row.gameSystem || "TRPG").slice(0, 4),
       statusLabel: status.label,

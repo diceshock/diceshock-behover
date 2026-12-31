@@ -22,12 +22,86 @@ import type { ResolverMap } from "../schema";
 import { zodToGraphQLError as parse } from "../validate";
 import { notifyUserSafe } from "./notifications";
 
-async function actor(ctx: GQLContext) {
+async function loadActor(ctx: GQLContext) {
   requireAuth(ctx);
   const current = await access.operator(ctx.db, ctx.userId);
   // Authorization must use the authenticated token version, never the latest
   // version reread from the database after authentication.
   return { ...current, auth_version: ctx.authVersion ?? -1 };
+}
+
+type TrpgActor = Awaited<ReturnType<typeof loadActor>>;
+// Cache the actor lookup for one GraphQL request only. The WeakMap key is the
+// per-request context object, so different users/requests never share it.
+const actorsByRequest = new WeakMap<GQLContext, Promise<TrpgActor>>();
+
+function actor(ctx: GQLContext): Promise<TrpgActor> {
+  let cached = actorsByRequest.get(ctx);
+  if (!cached) {
+    cached = loadActor(ctx);
+    actorsByRequest.set(ctx, cached);
+  }
+  return cached;
+}
+
+type BookingWaiter = {
+  resolve: (booking: queries.PersonalBooking | null) => void;
+  reject: (error: unknown) => void;
+};
+
+type BookingQueue = {
+  ids: Set<string>;
+  waiters: Map<string, BookingWaiter[]>;
+  scheduled: boolean;
+};
+
+const bookingQueuesByRequest = new WeakMap<GQLContext, BookingQueue>();
+
+function loadBooking(
+  ctx: GQLContext,
+  sessionId: string,
+): Promise<queries.PersonalBooking | null> {
+  if (!ctx.userId) return Promise.resolve(null);
+  let queue = bookingQueuesByRequest.get(ctx);
+  if (!queue) {
+    queue = { ids: new Set(), waiters: new Map(), scheduled: false };
+    bookingQueuesByRequest.set(ctx, queue);
+  }
+  const activeQueue = queue;
+  return new Promise((resolve, reject) => {
+    const waiters = activeQueue.waiters.get(sessionId);
+    if (waiters) waiters.push({ resolve, reject });
+    else activeQueue.waiters.set(sessionId, [{ resolve, reject }]);
+    activeQueue.ids.add(sessionId);
+    if (activeQueue.scheduled) return;
+    activeQueue.scheduled = true;
+    queueMicrotask(() => {
+      void flushBookings(ctx, activeQueue);
+    });
+  });
+}
+
+async function flushBookings(ctx: GQLContext, queue: BookingQueue) {
+  bookingQueuesByRequest.delete(ctx);
+  const userId = ctx.userId;
+  try {
+    if (!userId) throw new Error("Authentication required");
+    // Validates disabled/deleted accounts even when the page has no bookings.
+    await actor(ctx);
+    const bookings = await queries.personalBookings(
+      ctx.db,
+      [...queue.ids],
+      userId,
+    );
+    for (const [sessionId, waiters] of queue.waiters) {
+      const booking = bookings.get(sessionId) ?? null;
+      for (const waiter of waiters) waiter.resolve(booking);
+    }
+  } catch (error) {
+    for (const waiters of queue.waiters.values()) {
+      for (const waiter of waiters) waiter.reject(error);
+    }
+  }
 }
 const idInput = z.object({ id: trpgId });
 const storeInput = z.object({ storeId: trpgId });
@@ -239,12 +313,7 @@ export const trpgResolvers: ResolverMap = {
   TrpgSession: {
     booking: async (source, _args, ctx) => {
       if (!ctx.userId) return null;
-      await actor(ctx);
-      return queries.personalBooking(
-        ctx.db,
-        (source as { id: string }).id,
-        ctx.userId,
-      );
+      return loadBooking(ctx, (source as { id: string }).id);
     },
   },
   Mutation: {
