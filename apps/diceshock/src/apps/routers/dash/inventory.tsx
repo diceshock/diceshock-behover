@@ -1,12 +1,6 @@
 import { TrashIcon } from "@phosphor-icons/react/dist/ssr";
 import { createFileRoute } from "@tanstack/react-router";
-import { useReducer } from "react";
-import {
-  type InventoryFormStatus,
-  initialInventoryForm,
-  inventoryFormReducer,
-  isInventoryStatus,
-} from "@/client/components/diceshock/inventoryForm";
+import { useState } from "react";
 import { useMsg } from "@/client/components/diceshock/Msg";
 import {
   useDashBoardGamesSearchLazyQuery,
@@ -21,13 +15,25 @@ export const Route = createFileRoute("/dash/inventory")({
   component: InventoryPage,
 });
 
+type InventoryStatus = "available" | "unavailable" | "damaged";
+type InventoryFormStatus = InventoryStatus | "unknown";
+
+function isInventoryStatus(value: string): value is InventoryStatus {
+  return (
+    value === "available" || value === "unavailable" || value === "damaged"
+  );
+}
+
+function statusText(status: string): string {
+  if (status === "available") return "可借";
+  if (status === "unavailable") return "不可借";
+  if (status === "damaged") return "损坏";
+  return "状态异常";
+}
+
 function InventoryPage() {
   const msg = useMsg();
-  const [form, dispatch] = useReducer(
-    inventoryFormReducer,
-    initialInventoryForm,
-  );
-  const { storeId, search, gameId, quantity, status, editingId, saving } = form;
+  const [storeId, setStoreId] = useState("");
   const stores = useDashStoresQuery();
   const effectiveStore = storeId || (stores.data?.trpgStores?.[0]?.id ?? "");
 
@@ -37,6 +43,12 @@ function InventoryPage() {
     fetchPolicy: "network-only",
   });
 
+  const [search, setSearch] = useState("");
+  const [gameId, setGameId] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [status, setStatus] = useState<InventoryFormStatus>("available");
+  const [editingId, setEditingId] = useState("");
+  const [saving, setSaving] = useState(false);
   const [searchGames, { data: gameResults }] =
     useDashBoardGamesSearchLazyQuery();
   const [upsert] = useUpsertStoreInventoryMutation({
@@ -69,6 +81,14 @@ function InventoryPage() {
     storeList.find((store) => store.id === effectiveStore)?.inventoryMode ??
     "shared";
 
+  function resetForm() {
+    setEditingId("");
+    setGameId("");
+    setSearch("");
+    setQuantity("1");
+    setStatus("available");
+  }
+
   async function restoreSharedLibrary() {
     if (!effectiveStore) return;
     if (
@@ -87,6 +107,24 @@ function InventoryPage() {
     }
   }
 
+  async function enableManagedInventory() {
+    if (!effectiveStore) return;
+    if (
+      !window.confirm(
+        "启用门店库存？启用后小程序只展示本店库存清单，未录入库存的桌游将暂时不显示。",
+      )
+    )
+      return;
+    try {
+      await setStoreInventoryMode({
+        variables: { storeId: effectiveStore, mode: "managed" },
+      });
+      msg.success("已启用门店库存");
+    } catch (error) {
+      msg.error(error instanceof Error ? error.message : "启用失败");
+    }
+  }
+
   async function runSearch() {
     try {
       await searchGames({
@@ -102,10 +140,6 @@ function InventoryPage() {
     }
   }
 
-  function resetForm() {
-    dispatch({ type: "resetForm" });
-  }
-
   async function save() {
     if (saving) return;
     if (!effectiveStore || !gameId) {
@@ -116,7 +150,7 @@ function InventoryPage() {
       msg.error("请选择合法的库存状态");
       return;
     }
-    dispatch({ type: "saveStart" });
+    setSaving(true);
     try {
       await upsert({
         variables: {
@@ -130,10 +164,11 @@ function InventoryPage() {
         },
       });
       msg.success("库存已保存");
-      dispatch({ type: "saveSucceeded" });
+      resetForm();
     } catch (error) {
       msg.error(error instanceof Error ? error.message : "保存失败");
-      dispatch({ type: "saveFailed" });
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -148,20 +183,10 @@ function InventoryPage() {
   }
 
   function editRow(row: InventoryRow) {
-    dispatch({
-      type: "editRow",
-      id: row.id,
-      gameId: row.boardGame?.id ?? "",
-      quantity: row.quantity,
-      status: isInventoryStatus(row.status) ? row.status : "unknown",
-    });
-  }
-
-  function statusText(status: string): string {
-    if (status === "available") return "可借";
-    if (status === "unavailable") return "不可借";
-    if (status === "damaged") return "损坏";
-    return "状态异常";
+    setEditingId(row.id);
+    setGameId(row.boardGame?.id ?? "");
+    setQuantity(String(row.quantity));
+    setStatus(isInventoryStatus(row.status) ? row.status : "unknown");
   }
 
   return (
@@ -170,7 +195,7 @@ function InventoryPage() {
         <div>
           <h1 className="text-2xl font-bold">门店桌游库存</h1>
           <p className="mt-1 text-sm text-base-content/70">
-            小程序桌游库按门店展示，只在有库存的门店出现。
+            小程序桌游库按门店展示；共享模式展示网页端全部桌游，门店库存模式只展示本店清单。
           </p>
         </div>
         <label className="flex items-center gap-2 text-sm">
@@ -180,13 +205,10 @@ function InventoryPage() {
             value={effectiveStore}
             disabled={saving}
             onChange={(event) => {
+              if (saving) return;
               if (event.target.value === effectiveStore) return;
-              // Editing state belongs to the previous store: clearing it
-              // prevents saving an A-store row id as a B-store inventory move.
-              dispatch({
-                type: "selectStore",
-                storeId: event.target.value,
-              });
+              resetForm();
+              setStoreId(event.target.value);
             }}
           >
             {storeList.map((store) => (
@@ -200,9 +222,19 @@ function InventoryPage() {
 
       <section className="rounded-box border border-base-300 bg-base-100 p-4 text-sm">
         {storeMode === "shared" ? (
-          <p>
-            当前门店使用共享桌游库：尚未启用门店库存，小程序展示网页端全部桌游。
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p>
+              当前门店使用共享桌游库，小程序展示网页端全部桌游；录入库存不会自动切换模式。
+            </p>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => void enableManagedInventory()}
+            >
+              启用门店库存
+            </button>
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p>
@@ -233,9 +265,7 @@ function InventoryPage() {
               className="input input-bordered input-sm"
               value={search}
               disabled={saving}
-              onChange={(event) =>
-                dispatch({ type: "setSearch", value: event.target.value })
-              }
+              onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") void runSearch();
               }}
@@ -255,10 +285,8 @@ function InventoryPage() {
             <select
               className="select select-bordered select-sm"
               value={gameId}
-              disabled={saving}
-              onChange={(event) =>
-                dispatch({ type: "setGameId", value: event.target.value })
-              }
+              disabled={saving || !!editingId}
+              onChange={(event) => setGameId(event.target.value)}
             >
               <option value="">请选择</option>
               {gameList.map((game) => (
@@ -267,7 +295,10 @@ function InventoryPage() {
                 </option>
               ))}
               {editingId && gameId ? (
-                <option value={gameId}>{gameId}</option>
+                <option value={gameId}>
+                  {gameList.find((game) => game.id === gameId)?.schName ??
+                    gameId}
+                </option>
               ) : null}
             </select>
           </label>
@@ -280,9 +311,7 @@ function InventoryPage() {
               className="input input-bordered input-sm"
               value={quantity}
               disabled={saving}
-              onChange={(event) =>
-                dispatch({ type: "setQuantity", value: event.target.value })
-              }
+              onChange={(event) => setQuantity(event.target.value)}
             />
           </label>
           <label className="flex w-32 flex-col gap-1 text-sm">
@@ -292,10 +321,7 @@ function InventoryPage() {
               value={status}
               disabled={saving}
               onChange={(event) =>
-                dispatch({
-                  type: "setStatus",
-                  value: event.target.value as InventoryFormStatus,
-                })
+                setStatus(event.target.value as InventoryFormStatus)
               }
             >
               {status === "unknown" ? (

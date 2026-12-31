@@ -10,7 +10,7 @@ import {
   graphql,
   mediaUrl,
   qrConfirm,
-  sessionSnapshotState,
+  sessionBoundState,
   snapshotSession,
   token,
   uploadAvatar,
@@ -211,6 +211,7 @@ definePage({
   },
   logout() {
     const session = snapshotSession();
+    const sessionToken = session.token;
     this.run(async () => {
       let failure: unknown;
       try {
@@ -218,7 +219,11 @@ definePage({
       } catch (error) {
         failure = error;
       }
-      if (sessionSnapshotState(session) === "changed") return;
+      if (
+        sessionToken &&
+        sessionBoundState(sessionToken, session.version) === "changed"
+      )
+        return;
       try {
         clearToken();
       } finally {

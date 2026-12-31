@@ -4,7 +4,10 @@ import dbFactory, {
   storeInventoryTable,
 } from "@lib/db";
 import { z } from "zod/v4";
-import { boardGameCoverUrl } from "@/server/utils/boardGameCover";
+import {
+  boardGameCoverUrl,
+  hydrateBoardGameCoverContent,
+} from "@/server/utils/boardGameCover";
 import type { GQLContext } from "../context";
 import { notFound, validationError } from "../errors";
 import { requireAuth, requireStaff } from "../guards";
@@ -16,6 +19,12 @@ type GameRow = typeof boardGamesTable.$inferSelect;
 type GameSummaryRow = Omit<GameRow, "content"> & {
   content?: GameRow["content"];
 };
+
+function isKnownStatus(status: string | null): boolean {
+  return (
+    status === "available" || status === "unavailable" || status === "damaged"
+  );
+}
 
 function toGame(game: GameSummaryRow | null | undefined) {
   if (!game) return null;
@@ -52,15 +61,15 @@ function toEntry(row: InventoryRow, game: GameSummaryRow | null | undefined) {
 
 const inputSchema = z.object({
   id: z.string().min(1).max(100).nullable().optional(),
-  storeId: z.string().min(1).max(100),
-  boardGameId: z.string().min(1).max(100),
+  storeId: z.string().trim().min(1).max(100),
+  boardGameId: z.string().trim().min(1).max(100),
   quantity: z.number().int().min(0).max(999),
   status: z.enum(["available", "unavailable", "damaged"]).optional(),
   notes: z.string().trim().max(500).nullable().optional(),
 });
 
 const inventoryModeSchema = z.object({
-  storeId: z.string().min(1).max(100),
+  storeId: z.string().trim().min(1).max(100),
   mode: z.enum(["shared", "managed"]),
 });
 
@@ -80,6 +89,12 @@ export const inventoryResolvers: ResolverMap = {
         with: { boardGame: { columns: { content: false } } },
         orderBy: (i, { desc }) => desc(i.created_at),
       });
+      await hydrateBoardGameCoverContent(
+        tdb,
+        rows.map(
+          (row) => row.boardGame as unknown as Record<string, unknown> | null,
+        ),
+      );
       return rows.map((row) => toEntry(row, row.boardGame));
     },
   },
@@ -93,6 +108,8 @@ export const inventoryResolvers: ResolverMap = {
       requireStaff(ctx);
       const input = zodToGraphQLError(inputSchema, args.input);
       const tdb = dbFactory(ctx.env.DB);
+      const statusProvided = input.status !== undefined ? 1 : 0;
+      const notesProvided = input.notes !== undefined ? 1 : 0;
       const [store, game] = await Promise.all([
         tdb.query.storesTable.findFirst({
           where: (s, { eq }) => eq(s.id, input.storeId),
@@ -106,58 +123,49 @@ export const inventoryResolvers: ResolverMap = {
       if (!store) throw validationError("storeId", "门店不存在");
       if (!game) throw validationError("boardGameId", "桌游不存在");
       if (game.removeDate?.getTime() !== 0)
-        throw validationError(
-          "boardGameId",
-          "这款桌游已下架或正在同步，暂不能录入库存",
-        );
-      const statusProvided = input.status !== undefined ? 1 : 0;
-      const notesProvided = input.notes !== undefined ? 1 : 0;
+        throw validationError("boardGameId", "这款桌游已下架，暂不能录入库存");
 
-      // Every stock write and the target store's switch to managed run in one
-      // D1 batch (a single transaction), so a failed mode update can never
-      // leave inventory rows behind in a shared-mode store.
-      let statements: D1PreparedStatement[];
       if (input.id) {
         const existing = await tdb.query.storeInventoryTable.findFirst({
           where: (i, { eq }) => eq(i.id, input.id as string),
-          columns: { id: true, store_id: true },
+          columns: { id: true, store_id: true, board_game_id: true },
         });
         if (!existing) throw notFound("库存记录不存在");
-        statements = [
-          ctx.env.DB.prepare(
-            `UPDATE store_inventory
-                SET store_id = ?, board_game_id = ?, quantity = ?,
-                    status = CASE WHEN ? = 1 THEN ? ELSE status END,
-                    notes = CASE WHEN ? = 1 THEN ? ELSE notes END
-              WHERE id = ? AND store_id = ?
-                AND EXISTS (
-                  SELECT 1 FROM board_games_table
-                   WHERE id = ? AND removeDate = 0
-                )`,
-          ).bind(
-            input.storeId,
-            input.boardGameId,
+        if (
+          existing.store_id !== input.storeId ||
+          existing.board_game_id !== input.boardGameId
+        )
+          throw validationError(
+            "input",
+            "库存记录仅支持修改数量、状态和备注，不支持跨店移动或更换桌游",
+          );
+        const result = await ctx.env.DB.prepare(
+          `UPDATE store_inventory
+              SET quantity = ?,
+                  status = CASE WHEN ? = 1 THEN ? ELSE status END,
+                  notes = CASE WHEN ? = 1 THEN ? ELSE notes END
+            WHERE id = ? AND store_id = ? AND board_game_id = ?
+              AND EXISTS (
+                SELECT 1 FROM board_games_table WHERE id = ? AND removeDate = 0
+              )`,
+        )
+          .bind(
             input.quantity,
             statusProvided,
             input.status ?? null,
             notesProvided,
             input.notes ?? null,
             input.id,
-            existing.store_id,
+            input.storeId,
             input.boardGameId,
-          ),
-          // Only switch stores when the guarded UPDATE above actually changed
-          // the row (changes() is the previous statement's affected count).
-          // A stale edit whose source store already moved must not touch the
-          // old source (it may have been explicitly restored to shared) or the
-          // target. The source store of a successful move stays managed too.
-          ctx.env.DB.prepare(
-            `UPDATE stores
-                SET inventory_mode = 'managed'
-              WHERE id IN (?, ?)
-                AND changes() > 0`,
-          ).bind(input.storeId, existing.store_id ?? input.storeId),
-        ];
+            input.boardGameId,
+          )
+          .run();
+        if (!Number(result.meta.changes ?? 0))
+          throw validationError(
+            "input",
+            "库存记录或桌游状态已变化，请刷新后重试",
+          );
       } else {
         const existing = await tdb.query.storeInventoryTable.findFirst({
           where: (i, { and, eq }) =>
@@ -167,30 +175,24 @@ export const inventoryResolvers: ResolverMap = {
             ),
           columns: { id: true, status: true },
         });
-        if (
-          existing &&
-          existing.status !== "available" &&
-          existing.status !== "unavailable" &&
-          existing.status !== "damaged"
-        )
+        if (existing && !isKnownStatus(existing.status))
           throw validationError(
             "boardGameId",
             "该门店存在状态异常的库存记录，请先编辑原记录并选择合法状态",
           );
-        statements = [
-          ctx.env.DB.prepare(
-            `INSERT INTO store_inventory
-               (id, store_id, board_game_id, quantity, status, notes, created_at)
-             SELECT ?, ?, ?, ?, COALESCE(?, 'available'), ?, ?
-              WHERE EXISTS (
-                SELECT 1 FROM board_games_table
-                 WHERE id = ? AND removeDate = 0
-              )
-             ON CONFLICT(store_id, board_game_id) DO UPDATE SET
-               quantity = excluded.quantity,
-               status = CASE WHEN ? = 1 THEN excluded.status ELSE store_inventory.status END,
-               notes = CASE WHEN ? = 1 THEN excluded.notes ELSE store_inventory.notes END`,
-          ).bind(
+        const result = await ctx.env.DB.prepare(
+          `INSERT INTO store_inventory
+             (id, store_id, board_game_id, quantity, status, notes, created_at)
+           SELECT ?, ?, ?, ?, COALESCE(?, 'available'), ?, ?
+            WHERE EXISTS (
+              SELECT 1 FROM board_games_table WHERE id = ? AND removeDate = 0
+            )
+           ON CONFLICT(store_id, board_game_id) DO UPDATE SET
+             quantity = excluded.quantity,
+             status = CASE WHEN ? = 1 THEN excluded.status ELSE store_inventory.status END,
+             notes = CASE WHEN ? = 1 THEN excluded.notes ELSE store_inventory.notes END`,
+        )
+          .bind(
             crypto.randomUUID(),
             input.storeId,
             input.boardGameId,
@@ -201,36 +203,12 @@ export const inventoryResolvers: ResolverMap = {
             input.boardGameId,
             statusProvided,
             notesProvided,
-          ),
-          ctx.env.DB.prepare(
-            `UPDATE stores
-                SET inventory_mode = 'managed'
-              WHERE id = ? AND changes() > 0`,
-          ).bind(input.storeId),
-        ];
+          )
+          .run();
+        if (!Number(result.meta.changes ?? 0))
+          throw validationError("input", "桌游状态已变化，请刷新后重试");
       }
-      const results = await ctx.env.DB.batch(statements);
-      if (!Number(results[0]?.meta.changes ?? 0)) {
-        if (input.id) {
-          const current = await tdb.query.storeInventoryTable.findFirst({
-            where: (i, { eq }) => eq(i.id, input.id as string),
-            columns: { id: true },
-          });
-          if (current)
-            throw validationError("storeId", "库存记录已变化，请刷新后重试");
-          throw notFound("库存记录不存在");
-        }
-        const fresh = await tdb.query.boardGamesTable.findFirst({
-          where: (g, { eq }) => eq(g.id, input.boardGameId),
-          columns: { id: true, removeDate: true },
-        });
-        if (fresh?.removeDate?.getTime() !== 0)
-          throw validationError(
-            "boardGameId",
-            "这款桌游已下架或正在同步，暂不能录入库存",
-          );
-        throw notFound("库存记录保存失败");
-      }
+
       const row = await tdb.query.storeInventoryTable.findFirst({
         where: (i, { and, eq }) =>
           and(
@@ -266,9 +244,6 @@ export const inventoryResolvers: ResolverMap = {
           .run();
         return { success: true };
       }
-      // Atomic guard: a concurrent first inventory insert either wins (the
-      // NOT EXISTS check fails and we report) or happens after this UPDATE
-      // (which itself switches the store back to managed).
       const result = await ctx.env.DB.prepare(
         `UPDATE stores
             SET inventory_mode = 'shared'
@@ -296,11 +271,8 @@ export const inventoryResolvers: ResolverMap = {
             "mode",
             "请先清空该门店的库存记录，再恢复共享桌游库",
           );
-        // Empty inventory alone is not proof of success: the store may still
-        // be managed because its last row was deleted after our UPDATE missed.
         if (storeNow.inventory_mode !== "shared")
           throw validationError("mode", "门店库存模式已变化，请重试");
-        // The store is already shared with no stock rows: idempotent success.
       }
       return { success: true };
     },
@@ -326,8 +298,7 @@ export const inventoryResolvers: ResolverMap = {
 /**
  * Explicit board-game inventory mode for a store. "shared" keeps using the
  * global (web) board-game library; "managed" means the store owns its stock
- * list, even when that list is empty. Missing or inactive stores return null
- * so callers never treat an invalid store as the shared library.
+ * list, even when that list is empty. Missing or inactive stores return null.
  */
 export async function storeInventoryMode(
   tdb: ReturnType<typeof dbFactory>,

@@ -442,7 +442,7 @@ describe("player-organized actives", () => {
     ).rejects.toThrow("没有这款桌游的库存");
   });
 
-  it("16b | a shared-mode store uses the shared library and the first inventory entry makes it managed", async () => {
+  it("16b | inventory entries do not auto-switch a shared store until managed mode is enabled explicitly", async () => {
     fixture.sqlite.exec(
       "INSERT INTO stores(id,code,name,is_active,inventory_mode) VALUES ('s2','s2','Store Two',1,'shared');",
     );
@@ -467,7 +467,8 @@ describe("player-organized actives", () => {
     )) as Record<string, unknown>;
     expect(active.id).toBeTruthy();
 
-    // The first inventory entry switches the store to managed mode.
+    // Recording inventory keeps the store in shared mode until an admin
+    // explicitly enables per-store inventory.
     await upsertInventory(
       null,
       {
@@ -484,7 +485,21 @@ describe("player-organized actives", () => {
       fixture.sqlite
         .prepare("SELECT inventory_mode FROM stores WHERE id='s2'")
         .get(),
-    ).toEqual({ inventory_mode: "managed" });
+    ).toEqual({ inventory_mode: "shared" });
+    expect(
+      (
+        (await ownedBoardGames(
+          null,
+          { input: { storeId: "s2", pagination: { offset: 0, limit: 20 } } },
+          context(),
+        )) as Array<Record<string, unknown>>
+      ).map((game) => game.id),
+    ).toEqual(["g1", "g2"]);
+    await setInventoryMode(
+      null,
+      { storeId: "s2", mode: "managed" },
+      context({ userId: "staff", role: "staff" }),
+    );
     expect(
       (
         (await ownedBoardGames(

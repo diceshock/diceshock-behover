@@ -159,7 +159,7 @@ function parseSyncBatchDate(value: string): number {
   const parsed = /^\d+$/.test(value)
     ? Number(value)
     : new Date(value).getTime();
-  if (!Number.isSafeInteger(parsed) || parsed <= 1 || parsed > 8640000000000000)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 8640000000000000)
     throw validationError("date", "同步批次日期格式无效");
   return parsed;
 }
@@ -1174,23 +1174,17 @@ export const usersResolvers = {
         throw validationError("pageTo", "每次最多同步 20 页");
       const dateValue = parseSyncBatchDate(input.date);
 
-      const result = await BoardGame.syncBoardGamesPage(
+      const result = await BoardGame.fetchToDb(
         ctx.env.DB,
         input.pageFrom,
         input.pageTo,
         dateValue,
       );
 
-      if (result.status === "failed")
-        return {
-          success: false,
-          message: "未获取到桌游数据，已保留现有桌游库",
-          processed: 0,
-        };
       return {
         success: true,
-        message: result.status === "complete" ? "complete" : "staging",
-        processed: result.processed,
+        message: null,
+        processed: result?.fetched.length ?? 0,
       };
     },
 
@@ -1209,7 +1203,7 @@ export const usersResolvers = {
       return {
         success: true,
         message: null,
-        processed: result.wake,
+        processed: result.clean,
       };
     },
   },
